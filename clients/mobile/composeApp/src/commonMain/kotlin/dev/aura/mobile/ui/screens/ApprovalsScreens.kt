@@ -507,10 +507,10 @@ fun ApprovalDetailSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Security details", style = MaterialTheme.typography.bodyMedium, color = c.ink2)
+                    Text("Technical details", style = MaterialTheme.typography.bodyMedium, color = c.ink2)
                     Icon(
                         imageVector = if (showSecurityDetails) AuraIcons.ChevronUp else AuraIcons.ChevronDown,
-                        contentDescription = if (showSecurityDetails) "Collapse security details" else "Expand security details",
+                        contentDescription = if (showSecurityDetails) "Collapse technical details" else "Expand technical details",
                         tint = c.ink3,
                         modifier = Modifier.size(16.dp),
                     )
@@ -546,11 +546,10 @@ fun ApprovalDetailSheet(
             ) {
                 AuraActionButton(
                     label = when {
-                        busy -> "Verifying…"
+                        busy -> "Allowing…"
                         fullViewLoading -> if (loadError != null) "Retry loading details" else "Loading full details…"
                         fullViewBlocked -> "Show everything first"
-                        card.unlockRequired -> "Approve with Biometrics"
-                        else -> "Approve"
+                        else -> "Allow"
                     },
                     variant = AuraButtonVariant.Primary,
                     fullWidth = true,
@@ -561,9 +560,9 @@ fun ApprovalDetailSheet(
                     },
                 )
 
-                if (card.standingAllowed && card.scopedGrantLabel.isNullOrBlank()) {
+                if (card.standingAllowed && card.scopedGrantLabel.isNullOrBlank() && !card.ask?.every.isNullOrBlank()) {
                     AuraActionButton(
-                        label = "Allow without asking",
+                        label = card.ask?.every.orEmpty(),
                         variant = AuraButtonVariant.Secondary,
                         fullWidth = true,
                         enabled = !busy && !fullViewBlocked,
@@ -575,7 +574,7 @@ fun ApprovalDetailSheet(
                 }
 
                 AuraActionButton(
-                    label = "Reject",
+                    label = "Don't allow",
                     variant = AuraButtonVariant.Destructive,
                     fullWidth = true,
                     enabled = !busy,

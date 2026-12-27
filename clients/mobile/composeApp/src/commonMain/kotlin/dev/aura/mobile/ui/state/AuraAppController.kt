@@ -117,6 +117,14 @@ import dev.aura.mobile.protocol.CreateSessionRequest
 import dev.aura.mobile.protocol.FileAttachmentRef
 import dev.aura.mobile.protocol.GovernanceParsers
 import dev.aura.mobile.protocol.HubFrame
+import dev.aura.mobile.protocol.InboxCachedSnapshot
+import dev.aura.mobile.protocol.InboxChangedPayload
+import dev.aura.mobile.protocol.InboxItem
+import dev.aura.mobile.protocol.InboxListResponse
+import dev.aura.mobile.protocol.InboxParsers
+import dev.aura.mobile.protocol.InboxSeenRequest
+import dev.aura.mobile.protocol.InboxStandingRule
+import dev.aura.mobile.protocol.SendMessageAboutPayload
 import dev.aura.mobile.protocol.IssuePairCodeRequest
 import dev.aura.mobile.protocol.ListProjectsResponse
 import dev.aura.mobile.protocol.NativeSessionId
@@ -242,6 +250,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
@@ -394,6 +403,7 @@ data class AuraUiState(
     val commandEntriesBySession: Map<String, List<CommandTimelineEntry>> = emptyMap(),
     val operationsHub: OperationsHubState = OperationsHubState(),
     val inboxTab: InboxTab = InboxTab.NEEDS_YOU,
+    val inbox: InboxUiState = InboxUiState(),
     val broadcastInbox: List<BroadcastInboxItem> = emptyList(),
     val broadcastInboxLoading: Boolean = false,
     val integrationsHub: IntegrationsHubState = IntegrationsHubState(),
@@ -441,14 +451,48 @@ data class AuraUiState(
 ) {
     val isServerApiTooOld: Boolean
         get() = serverCapabilities?.isServerBelowFloor == true
+    val hasApprovalsCapability: Boolean
+        get() = paired == null || paired.capabilities.isEmpty() || paired.capabilities.any { it.equals("approvals", ignoreCase = true) }
+
+    val hasChatCapability: Boolean
+        get() = paired == null || paired.capabilities.isEmpty() || paired.capabilities.any { it.equals("chat", ignoreCase = true) }
+
     val openApprovalsCount: Int
         get() = approvals.count { it.state == "opening" || it.state == "pending" }
 
     val unreadBroadcastCount: Int
         get() = broadcastInbox.count { it.unread }
 
+    val inboxNeedsBadgeCount: Int
+        get() = if (!hasApprovalsCapability) {
+            0
+        } else if (inbox.hasServerCounts) {
+            inbox.needsTotal
+        } else {
+            openApprovalsCount
+        }
+
+    val inboxHasUnseenUpdates: Boolean
+        get() = if (!hasChatCapability) {
+            false
+        } else if (inbox.hasServerCounts) {
+            inbox.updatesUnseen > 0
+        } else {
+            unreadBroadcastCount > 0
+        }
+
     val inboxBadgeCount: Int
-        get() = openApprovalsCount + unreadBroadcastCount
+        get() = if (inbox.hasServerCounts) {
+            inboxNeedsBadgeCount
+        } else {
+            openApprovalsCount + unreadBroadcastCount
+        }
+
+    val activeAskAboutDraft: InboxAskAboutDraft?
+        get() = inbox.askAboutDraftBySession[activeSessionId]
+
+    val activeSessionInboxItems: List<InboxItem>
+        get() = inbox.sessionInboxItems[activeSessionId].orEmpty()
 
     val activeCanvasCount: Int
         get() {
@@ -737,6 +781,18 @@ class AuraAppController(
         val paired = _state.value.paired ?: return@CoalescingRefresher
         refreshSessionsOnly(paired)
     }
+    private val inboxRefresher = CoalescingRefresher(scope) {
+        val paired = _state.value.paired ?: return@CoalescingRefresher
+        refreshInboxCountsAndActiveView(paired)
+    }
+    private val sessionInboxRefresher = CoalescingRefresher(scope) {
+        val paired = _state.value.paired ?: return@CoalescingRefresher
+        val sid = _state.value.activeSessionId
+        if (sid.isNotBlank()) {
+            refreshSessionInboxInternal(paired, sid)
+        }
+    }
+    private val seenSentUpdateIds = mutableSetOf<String>()
     private val pendingDeltaState = MutableStateFlow(PendingDeltaState())
 
     private fun clearPendingStreamingDelta() {
@@ -1019,6 +1075,14 @@ class AuraAppController(
             val cachedClarifications = localStore.listClarifications()
             val cachedActivity = localStore.loadActivitySnapshot()
             val cachedProjects = localStore.loadProjectsSnapshot()
+            val cachedInboxNeeds = localStore.loadInboxSnapshot("needs")
+            val cachedInboxUpdates = localStore.loadInboxSnapshot("updates")
+            val cachedInboxDone = localStore.loadInboxSnapshot("done")
+            val cachedInboxSyncedMs = maxOf(
+                cachedInboxNeeds?.updatedAtMs ?: 0L,
+                cachedInboxUpdates?.updatedAtMs ?: 0L,
+                cachedInboxDone?.updatedAtMs ?: 0L,
+            )
             val seededProjects = cachedProjects?.projects?.let(::sortProjectsForDisplay).orEmpty()
             val seededGeneralCount = cachedProjects?.generalSessionCount ?: 0
             val fallbackPersonas = synthesizeFallbackPersonas(cachedSessions, activePersonaId)
@@ -1049,6 +1113,20 @@ class AuraAppController(
                     outbox = cachedOutbox,
                     approvals = cachedApprovals,
                     clarifications = cachedClarifications,
+                    inbox = if (cachedInboxSyncedMs > 0L) {
+                        it.inbox.copy(
+                            needsItems = cachedInboxNeeds?.items.orEmpty(),
+                            needsTotal = cachedInboxNeeds?.needs ?: 0,
+                            updatesItems = cachedInboxUpdates?.items.orEmpty(),
+                            updatesUnseen = cachedInboxUpdates?.updatesUnseen ?: cachedInboxNeeds?.updatesUnseen ?: 0,
+                            doneItems = cachedInboxDone?.items.orEmpty(),
+                            doneSummary = cachedInboxDone?.doneSummary,
+                            hasServerCounts = true,
+                            lastSyncedAtMs = cachedInboxSyncedMs,
+                        )
+                    } else {
+                        it.inbox
+                    },
                     activity = if (cachedActivity != null) {
                         it.activity.copy(
                             runs = cachedActivity.runs,
@@ -1190,7 +1268,8 @@ class AuraAppController(
             )
         }
         if (route == AppRoute.INBOX) {
-            refreshBroadcastInbox()
+            _state.update { st -> st.copy(inbox = st.inbox.copy(singleItem = null)) }
+            refreshInboxTab(_state.value.inboxTab)
         } else if (route == AppRoute.WORKSPACE_HUB) {
             refreshAstralRemote()
         }
@@ -1198,6 +1277,10 @@ class AuraAppController(
 
     fun navigateBack() {
         val st = _state.value
+        if (st.route == AppRoute.INBOX && st.inbox.singleItem != null) {
+            closeSingleInboxItem()
+            return
+        }
         val target = resolveBackRoute(st.route, st.routeBackParents[st.route])
         if (target != AppRoute.OPERATIONS) {
             stopCronRunPolling()
@@ -1209,7 +1292,7 @@ class AuraAppController(
             )
         }
         if (target == AppRoute.INBOX) {
-            refreshBroadcastInbox()
+            refreshInboxTab(_state.value.inboxTab)
         }
     }
 
@@ -1220,21 +1303,24 @@ class AuraAppController(
             st.copy(
                 route = AppRoute.INBOX,
                 inboxTab = tab,
+                inbox = st.inbox.copy(singleItem = null),
                 broadcastInbox = items,
                 routeBackParents = updatedBackParents(st.routeBackParents, AppRoute.INBOX, returnTo),
             )
         }
-        refreshBroadcastInbox()
+        refreshInboxTab(tab)
     }
 
     fun selectInboxTab(tab: InboxTab) {
         _state.update { st ->
             val items = if (tab == InboxTab.UPDATES) st.broadcastInbox.map { it.copy(unread = false) } else st.broadcastInbox
-            st.copy(inboxTab = tab, broadcastInbox = items)
+            st.copy(
+                inboxTab = tab,
+                inbox = st.inbox.copy(singleItem = null, settledDeepLinkNotice = null),
+                broadcastInbox = items,
+            )
         }
-        if (tab == InboxTab.UPDATES) {
-            refreshBroadcastInbox()
-        }
+        refreshInboxTab(tab)
     }
 
     fun refreshBroadcastInbox() {
@@ -1784,6 +1870,7 @@ class AuraAppController(
             }
             try {
                 refreshSessionEvents(session.id)
+                _state.value.paired?.let { p -> refreshSessionInboxInternal(p, session.id) }
             } finally {
                 _state.update { st ->
                     if (st.loadingSessionId == session.id) st.copy(loadingSessionId = null) else st
@@ -1842,6 +1929,11 @@ class AuraAppController(
         val clean = text.trim()
         val sessionId = _state.value.activeSessionId.ifBlank { NativeSessionId.generate(_state.value.activePersona) }
         val attachments = _state.value.pendingAttachmentsBySession[sessionId].orEmpty()
+        val activeAbout = _state.value.inbox.askAboutDraftBySession[sessionId]?.about
+        if (activeAbout != null && clean.isEmpty()) {
+            showToast("Write a short question first.", isError = true)
+            return
+        }
         if (clean.isEmpty() && attachments.isEmpty()) return
         val tierHint = _state.value.selectedTierHint
         val effortHint = _state.value.selectedEffortHint
@@ -1863,7 +1955,7 @@ class AuraAppController(
             }
         }
 
-        if (attachments.isEmpty() && pinnedSkill.isNullOrBlank() && clean.equals("/rewind", ignoreCase = true)) {
+        if (activeAbout == null && attachments.isEmpty() && pinnedSkill.isNullOrBlank() && clean.equals("/rewind", ignoreCase = true)) {
             _state.update { st ->
                 val nextDrafts = LinkedHashMap<String, String>(st.sessionDrafts).apply { remove(sessionId) }
                 st.copy(activeSessionId = sessionId, sessionDrafts = nextDrafts)
@@ -1872,7 +1964,7 @@ class AuraAppController(
             return
         }
 
-        if (attachments.isEmpty() && pinnedSkill.isNullOrBlank() && SlashCommandEngine.isRecognizedSlashCommand(clean, _state.value.commandCatalog)) {
+        if (activeAbout == null && attachments.isEmpty() && pinnedSkill.isNullOrBlank() && SlashCommandEngine.isRecognizedSlashCommand(clean, _state.value.commandCatalog)) {
             val paired = _state.value.paired
             if (paired != null) {
                 scope.launch {
@@ -1928,16 +2020,19 @@ class AuraAppController(
                 effortHint = effortHint,
                 skill = pinnedSkill,
                 projectId = activeProjectId,
+                about = activeAbout,
             )
             val isOnline = _state.value.connectionState != RealtimeConnectionState.DISCONNECTED
             _state.update {
                 val nextDrafts = LinkedHashMap<String, String>(it.sessionDrafts).apply { remove(sessionId) }
                 val nextPendingAttachments = LinkedHashMap(it.pendingAttachmentsBySession).apply { remove(sessionId) }
+                val nextAbout = it.inbox.askAboutDraftBySession - sessionId
                 it.copy(
                     activeSessionId = sessionId,
                     pendingAttachmentsBySession = nextPendingAttachments,
                     selectedSkill = null,
                     sessionDrafts = nextDrafts,
+                    inbox = it.inbox.copy(askAboutDraftBySession = nextAbout),
                     outbox = localStore.listOutboxForSession(sessionId),
                     streamingBuffer = if (isOnline) "" else it.streamingBuffer,
                     streamRefreshError = null,
@@ -2904,12 +2999,6 @@ class AuraAppController(
                 return@launch
             }
             when (deepLink.eventType) {
-                "approval" -> {
-                    _state.update { it.copy(route = AppRoute.INBOX) }
-                    if (deepLink.refId.isNotBlank()) {
-                        inspectApproval(deepLink.refId)
-                    }
-                }
                 "incoming_call" -> {
                     enterTalkMode()
                 }
@@ -2947,20 +3036,32 @@ class AuraAppController(
                 "estate_checkin_challenge" -> {
                     openFiduciaryCenter(FiduciaryTab.ESTATE, openCheckinSheet = true)
                 }
-                "clarification", "turn_completed" -> {
-                    val target = _state.value.sessions.firstOrNull { it.id == deepLink.refId }
-                    if (target != null) {
-                        openSession(target)
-                    } else {
-                        _state.update { it.copy(route = AppRoute.CHAT) }
-                    }
-                }
-                "proactive_alert" -> {
-                    val target = _state.value.sessions.firstOrNull { it.id == deepLink.refId }
-                    if (target != null) {
-                        openSession(target)
-                    } else {
-                        openInbox(tab = InboxTab.UPDATES)
+                else -> {
+                    val inboxTargets = resolveInboxDeepLinkTargets(deepLink.eventType, deepLink.refId)
+                    val matchingSession = _state.value.sessions.firstOrNull { it.id == deepLink.refId }
+                    when {
+                        deepLink.eventType in setOf("turn_completed", "proactive_alert") && matchingSession != null -> {
+                            openSession(matchingSession)
+                        }
+                        inboxTargets.isNotEmpty() -> {
+                            openInboxDeepLinkInternal(paired, inboxTargets, deepLink)
+                        }
+                        deepLink.eventType == "approval" -> {
+                            openInbox(tab = InboxTab.NEEDS_YOU)
+                        }
+                        deepLink.eventType == "clarification" -> {
+                            if (matchingSession != null) {
+                                openSession(matchingSession)
+                            } else {
+                                openInbox(tab = InboxTab.NEEDS_YOU)
+                            }
+                        }
+                        deepLink.eventType == "turn_completed" -> {
+                            _state.update { it.copy(route = AppRoute.CHAT) }
+                        }
+                        deepLink.eventType in setOf("proactive_alert", "reminder", "update_failed", "job_failed") -> {
+                            openInbox(tab = InboxTab.UPDATES)
+                        }
                     }
                 }
             }
@@ -3958,6 +4059,9 @@ class AuraAppController(
             approvalsRefresher.cancel()
             clarificationsRefresher.cancel()
             sessionsRefresher.cancel()
+            inboxRefresher.cancel()
+            sessionInboxRefresher.cancel()
+            seenSentUpdateIds.clear()
             lastBackgroundedAtMs = null
             _talkMicRmsFlow.value = 0f
             _talkPlaybackRmsFlow.value = 0f
@@ -4314,6 +4418,15 @@ class AuraAppController(
                         null to (e.message?.takeIf { it.isNotBlank() } ?: "Failed to load projects")
                     }
                 }
+                val inboxDeferred = async {
+                    refreshInboxCountsAndActiveView(paired)
+                }
+                val activeSidForInbox = _state.value.activeSessionId
+                val sessionInboxDeferred = async {
+                    if (activeSidForInbox.isNotBlank()) {
+                        refreshSessionInboxInternal(paired, activeSidForInbox)
+                    }
+                }
                 val sessionsResp = sessionsDeferred.await()
                 val approvals = approvalsDeferred.await()
                 val clarifications = clarificationsDeferred.await()
@@ -4322,6 +4435,8 @@ class AuraAppController(
                 val activityResp = activityDeferred.await()
                 val nodeTargetsResp = nodeTargetsDeferred.await()
                 val (projectsResp, projectsErr) = projectsDeferred.await()
+                inboxDeferred.await()
+                sessionInboxDeferred.await()
                 if (projectsResp != null) {
                     val sortedProjects = sortProjectsForDisplay(projectsResp.projects)
                     persistProjectsSnapshot(sortedProjects, projectsResp.generalSessionCount)
@@ -5022,6 +5137,9 @@ class AuraAppController(
                     sendAppForegroundFrame(appInForeground)
                     if (paired != null) {
                         flushOutboxSafe()
+                        inboxRefresher.trigger()
+                        sessionInboxRefresher.trigger()
+                        sessionsRefresher.trigger()
                     }
                     recoverTalkSessionAfterReconnect()
                 }
@@ -5048,6 +5166,7 @@ class AuraAppController(
         when (frame.stream) {
             "system" -> {
                 when (frame.type) {
+                    "inbox.changed" -> handleInboxChangedRawFrame(frame)
                     "config.updated" -> {
                         val payload = frame.payload?.let {
                             runCatching { AuraWireJson.decodeFromJsonElement(WsConfigUpdatedPayload.serializer(), it) }.getOrNull()
@@ -5666,53 +5785,7 @@ class AuraAppController(
                 }
             }
             "approval" -> {
-                when (frame.type) {
-                    "approval.opened" -> {
-                        scheduleApprovalsRefresh(paired)
-                    }
-                    "clarification.opened", "clarification.updated" -> {
-                        scheduleClarificationsRefresh(paired)
-                    }
-                    "approval.settled" -> {
-                        val settled = frame.payload?.let {
-                            runCatching { AuraWireJson.decodeFromJsonElement<ApprovalSettledPayload>(it) }.getOrNull()
-                        }
-                        if (settled != null) {
-                            val existing = _state.value.approvals.firstOrNull { it.tokenId == settled.tokenId }
-                            if (existing != null) {
-                                localStore.upsertApproval(
-                                    existing.copy(
-                                        state = settled.state,
-                                        decision = settled.decision ?: existing.decision,
-                                        resolvedSurface = settled.resolvedSurface,
-                                        resolvedDeviceLabel = settled.resolvedDeviceLabel,
-                                    ),
-                                )
-                                val updatedList = localStore.listApprovals()
-                                _state.update { st ->
-                                    st.copy(
-                                        approvals = updatedList,
-                                        inspectingApproval = if (st.inspectingApproval?.tokenId == settled.tokenId) {
-                                            updatedList.firstOrNull { it.tokenId == settled.tokenId }
-                                        } else {
-                                            st.inspectingApproval
-                                        },
-                                    )
-                                }
-                            } else {
-                                scheduleApprovalsRefresh(paired)
-                            }
-                        }
-                    }
-                    "clarification.settled" -> {
-                        val settled = frame.payload?.let {
-                            runCatching { AuraWireJson.decodeFromJsonElement<ClarificationSettledPayload>(it) }.getOrNull()
-                        }
-                        if (settled != null) {
-                            scheduleClarificationsRefresh(paired)
-                        }
-                    }
-                }
+                handleApprovalHubFrame(paired, frame)
             }
             "audio" -> {
                 handleAudioHubFrame(frame)
@@ -17407,5 +17480,1645 @@ class AuraAppController(
                 showToast(msg, isError = true)
             }
         }
+    }
+
+    // --- Inbox ---
+
+    fun refreshInboxTab(tab: InboxTab = _state.value.inboxTab) {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            loadInboxPageInternal(paired, tab, cursor = null)
+        }
+    }
+
+    fun loadMoreInboxNeeds() {
+        val paired = _state.value.paired ?: return
+        val cursor = _state.value.inbox.needsCursor?.takeIf { it.isNotBlank() } ?: return
+        if (_state.value.inbox.needsLoading) return
+        scope.launch {
+            loadInboxPageInternal(paired, InboxTab.NEEDS_YOU, cursor = cursor)
+        }
+    }
+
+    fun loadMoreInboxUpdates() {
+        val paired = _state.value.paired ?: return
+        val cursor = _state.value.inbox.updatesCursor?.takeIf { it.isNotBlank() } ?: return
+        if (_state.value.inbox.updatesLoading) return
+        scope.launch {
+            loadInboxPageInternal(paired, InboxTab.UPDATES, cursor = cursor)
+        }
+    }
+
+    fun loadMoreInboxDone() {
+        val paired = _state.value.paired ?: return
+        val cursor = _state.value.inbox.doneCursor?.takeIf { it.isNotBlank() } ?: return
+        if (_state.value.inbox.doneLoading) return
+        scope.launch {
+            loadInboxPageInternal(paired, InboxTab.DONE, cursor = cursor)
+        }
+    }
+
+    private suspend fun refreshInboxCountsAndActiveView(paired: PairedDeviceState) {
+        val st = _state.value
+        val activeTab = if (st.route == AppRoute.INBOX) {
+            st.inboxTab
+        } else if (st.hasApprovalsCapability) {
+            InboxTab.NEEDS_YOU
+        } else if (st.hasChatCapability) {
+            InboxTab.UPDATES
+        } else {
+            return
+        }
+        loadInboxPageInternal(paired, activeTab, cursor = null, silent = st.route != AppRoute.INBOX)
+    }
+
+    private suspend fun loadInboxPageInternal(
+        paired: PairedDeviceState,
+        tab: InboxTab,
+        cursor: String?,
+        silent: Boolean = false,
+    ) {
+        val view = when (tab) {
+            InboxTab.NEEDS_YOU -> "needs"
+            InboxTab.UPDATES -> "updates"
+            InboxTab.DONE -> "done"
+        }
+        val stNow = _state.value
+        if (view != "updates" && !stNow.hasApprovalsCapability) {
+            _state.update { st ->
+                st.copy(
+                    inbox = st.inbox.copy(
+                        needsLoading = false,
+                        doneLoading = false,
+                        noApprovalsPermission = true,
+                        needsTotal = 0,
+                    ),
+                )
+            }
+            return
+        }
+        if (!silent) {
+            _state.update { st ->
+                val cur = st.inbox
+                st.copy(
+                    inbox = when (tab) {
+                        InboxTab.NEEDS_YOU -> cur.copy(
+                            needsLoading = true,
+                            needsError = if (cursor == null) null else cur.needsError,
+                        )
+                        InboxTab.UPDATES -> cur.copy(
+                            updatesLoading = true,
+                            updatesError = if (cursor == null) null else cur.updatesError,
+                            updatesActionError = null,
+                        )
+                        InboxTab.DONE -> cur.copy(
+                            doneLoading = true,
+                            doneError = if (cursor == null) null else cur.doneError,
+                        )
+                    },
+                )
+            }
+        }
+        try {
+            val res = api.getInbox(
+                baseUrl = paired.baseUrl,
+                credential = paired.credential,
+                view = view,
+                cursor = cursor,
+                limit = 50,
+            )
+            if (res.view.isBlank()) {
+                _state.update { st ->
+                    st.copy(
+                        inbox = st.inbox.copy(
+                            needsLoading = false,
+                            updatesLoading = false,
+                            doneLoading = false,
+                        ),
+                    )
+                }
+                if (tab == InboxTab.UPDATES && !silent) {
+                    refreshBroadcastInbox()
+                }
+                return
+            }
+            applyInboxPageResponse(tab, view, cursor, res)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: AppApiException) {
+            if (e.isRevokedOrExpired) {
+                handleRevoked()
+                return
+            }
+            if (e.statusCode == 403 && e.errorCode == "capability_denied") {
+                _state.update { st ->
+                    st.copy(
+                        inbox = st.inbox.copy(
+                            needsLoading = false,
+                            doneLoading = false,
+                            noApprovalsPermission = true,
+                            needsTotal = 0,
+                        ),
+                    )
+                }
+                return
+            }
+            if (!silent) {
+                _state.update { st ->
+                    val cur = st.inbox
+                    st.copy(
+                        inbox = when (tab) {
+                            InboxTab.NEEDS_YOU -> cur.copy(needsLoading = false, needsError = InboxCopy.COULD_NOT_LOAD)
+                            InboxTab.UPDATES -> cur.copy(updatesLoading = false, updatesError = InboxCopy.COULD_NOT_LOAD)
+                            InboxTab.DONE -> cur.copy(doneLoading = false, doneError = InboxCopy.COULD_NOT_LOAD)
+                        },
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            if (!silent) {
+                _state.update { st ->
+                    val cur = st.inbox
+                    st.copy(
+                        inbox = when (tab) {
+                            InboxTab.NEEDS_YOU -> cur.copy(needsLoading = false, needsError = InboxCopy.COULD_NOT_LOAD)
+                            InboxTab.UPDATES -> cur.copy(updatesLoading = false, updatesError = InboxCopy.COULD_NOT_LOAD)
+                            InboxTab.DONE -> cur.copy(doneLoading = false, doneError = InboxCopy.COULD_NOT_LOAD)
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun applyInboxPageResponse(
+        tab: InboxTab,
+        view: String,
+        cursor: String?,
+        res: InboxListResponse,
+    ) {
+        val syncedMs = nowMs()
+        val stateBefore = _state.value
+        val filteredNeeds = if (stateBefore.hasApprovalsCapability) res.needs.coerceAtLeast(0) else 0
+        val filteredUnseen = if (stateBefore.hasChatCapability) res.updatesUnseen.coerceAtLeast(0) else 0
+        val prevNeeds = if (stateBefore.inbox.hasServerCounts) stateBefore.inbox.needsTotal else null
+        val announcement = if (prevNeeds != null && prevNeeds != filteredNeeds) {
+            InboxCopy.counterAnnouncement(filteredNeeds)
+        } else {
+            stateBefore.inbox.liveAnnouncement
+        }
+
+        var mergedItemsToCache: List<InboxItem> = emptyList()
+        _state.update { st ->
+            val cur = st.inbox
+            val nextInbox = when (tab) {
+                InboxTab.NEEDS_YOU -> {
+                    val merged = mergeInboxItems(if (cursor != null) cur.needsItems else emptyList(), res.items)
+                    mergedItemsToCache = merged
+                    cur.copy(
+                        needsItems = merged,
+                        needsCursor = res.nextCursor?.takeIf { it.isNotBlank() },
+                        needsLoading = false,
+                        needsLoadedOnce = true,
+                        needsError = null,
+                        needsTotal = filteredNeeds,
+                        updatesUnseen = filteredUnseen,
+                        unavailableSources = res.unavailable,
+                        noApprovalsPermission = false,
+                        hasServerCounts = true,
+                        lastSyncedAtMs = syncedMs,
+                        liveAnnouncement = announcement,
+                    )
+                }
+                InboxTab.UPDATES -> {
+                    val merged = mergeInboxItems(if (cursor != null) cur.updatesItems else emptyList(), res.items)
+                    mergedItemsToCache = merged
+                    cur.copy(
+                        updatesItems = merged,
+                        updatesCursor = res.nextCursor?.takeIf { it.isNotBlank() },
+                        updatesLoading = false,
+                        updatesLoadedOnce = true,
+                        updatesError = null,
+                        needsTotal = filteredNeeds,
+                        updatesUnseen = filteredUnseen,
+                        unavailableSources = res.unavailable,
+                        hasServerCounts = true,
+                        lastSyncedAtMs = syncedMs,
+                        liveAnnouncement = announcement,
+                    )
+                }
+                InboxTab.DONE -> {
+                    val merged = mergeInboxItems(if (cursor != null) cur.doneItems else emptyList(), res.items)
+                    mergedItemsToCache = merged
+                    cur.copy(
+                        doneItems = merged,
+                        doneCursor = res.nextCursor?.takeIf { it.isNotBlank() },
+                        doneLoading = false,
+                        doneLoadedOnce = true,
+                        doneError = null,
+                        doneSummary = res.doneSummary ?: cur.doneSummary,
+                        needsTotal = filteredNeeds,
+                        updatesUnseen = filteredUnseen,
+                        unavailableSources = res.unavailable,
+                        noApprovalsPermission = false,
+                        hasServerCounts = true,
+                        lastSyncedAtMs = syncedMs,
+                        liveAnnouncement = announcement,
+                    )
+                }
+            }
+            st.copy(inbox = nextInbox)
+        }
+        if (cursor == null) {
+            runCatching {
+                localStore.saveInboxSnapshot(
+                    view = view,
+                    snapshot = InboxCachedSnapshot(
+                        items = mergedItemsToCache,
+                        needs = filteredNeeds,
+                        updatesUnseen = filteredUnseen,
+                        doneSummary = if (tab == InboxTab.DONE) res.doneSummary else null,
+                        updatedAtMs = syncedMs,
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun mergeInboxItems(existing: List<InboxItem>, incoming: List<InboxItem>): List<InboxItem> {
+        if (existing.isEmpty()) return incoming
+        val byKey = LinkedHashMap<String, InboxItem>(existing.size + incoming.size)
+        for (item in existing) {
+            byKey[item.stableKey] = item
+        }
+        for (item in incoming) {
+            byKey[item.stableKey] = item
+        }
+        return byKey.values.toList()
+    }
+
+    private suspend fun refreshSessionInboxInternal(paired: PairedDeviceState, sessionId: String) {
+        if (sessionId.isBlank() || !_state.value.hasApprovalsCapability) return
+        try {
+            val res = api.getInbox(
+                baseUrl = paired.baseUrl,
+                credential = paired.credential,
+                view = "needs",
+                sessionId = sessionId,
+                limit = 50,
+            )
+            if (res.view.isBlank()) return
+            val filteredNeeds = if (_state.value.hasApprovalsCapability) res.needs.coerceAtLeast(0) else 0
+            val filteredUnseen = if (_state.value.hasChatCapability) res.updatesUnseen.coerceAtLeast(0) else 0
+            _state.update { st ->
+                val nextMap = st.inbox.sessionInboxItems + (sessionId to res.items)
+                st.copy(
+                    inbox = st.inbox.copy(
+                        sessionInboxItems = nextMap,
+                        needsTotal = filteredNeeds,
+                        updatesUnseen = filteredUnseen,
+                        hasServerCounts = true,
+                        lastSyncedAtMs = nowMs(),
+                    ),
+                )
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun handleInboxChangedRawFrame(frame: HubFrame) {
+        val payload = frame.payload?.let {
+            runCatching { AuraWireJson.decodeFromJsonElement(InboxChangedPayload.serializer(), it) }.getOrNull()
+        } ?: return
+        handleInboxChangedFrame(payload)
+    }
+
+    private suspend fun handleApprovalHubFrame(paired: PairedDeviceState, frame: HubFrame) {
+        when (frame.type) {
+            "approval.opened" -> scheduleApprovalsRefresh(paired)
+            "clarification.opened", "clarification.updated" -> scheduleClarificationsRefresh(paired)
+            "approval.settled" -> {
+                val settled = frame.payload?.let {
+                    runCatching { AuraWireJson.decodeFromJsonElement<ApprovalSettledPayload>(it) }.getOrNull()
+                } ?: return
+                val existing = _state.value.approvals.firstOrNull { it.tokenId == settled.tokenId }
+                if (existing != null) {
+                    localStore.upsertApproval(
+                        existing.copy(
+                            state = settled.state,
+                            decision = settled.decision ?: existing.decision,
+                            resolvedSurface = settled.resolvedSurface,
+                            resolvedDeviceLabel = settled.resolvedDeviceLabel,
+                        ),
+                    )
+                    val updatedList = localStore.listApprovals()
+                    _state.update { st ->
+                        st.copy(
+                            approvals = updatedList,
+                            inspectingApproval = if (st.inspectingApproval?.tokenId == settled.tokenId) {
+                                updatedList.firstOrNull { it.tokenId == settled.tokenId }
+                            } else {
+                                st.inspectingApproval
+                            },
+                        )
+                    }
+                } else {
+                    scheduleApprovalsRefresh(paired)
+                }
+                markInboxItemSettledElsewhereIfOpen(
+                    tokenId = settled.tokenId,
+                    deviceLabel = settled.resolvedDeviceLabel?.takeIf { it.isNotBlank() }
+                        ?: settled.resolvedSurface?.takeIf { it.isNotBlank() },
+                )
+            }
+            "clarification.settled" -> {
+                val settled = frame.payload?.let {
+                    runCatching { AuraWireJson.decodeFromJsonElement<ClarificationSettledPayload>(it) }.getOrNull()
+                }
+                if (settled != null) {
+                    scheduleClarificationsRefresh(paired)
+                }
+            }
+        }
+    }
+
+    internal fun handleInboxChangedFrame(payload: InboxChangedPayload) {
+        val st = _state.value
+        val nextNeeds = if (st.hasApprovalsCapability) payload.needs.coerceAtLeast(0) else 0
+        val nextUnseen = if (st.hasChatCapability) payload.updatesUnseen.coerceAtLeast(0) else 0
+        val prevNeeds = if (st.inbox.hasServerCounts) st.inbox.needsTotal else null
+        val announcement = if (prevNeeds != null && prevNeeds != nextNeeds) {
+            InboxCopy.counterAnnouncement(nextNeeds)
+        } else {
+            st.inbox.liveAnnouncement
+        }
+        _state.update { cur ->
+            val updatedUpdates = if (nextUnseen == 0 && cur.inbox.updatesItems.any { it.update?.unseen == true }) {
+                cur.inbox.updatesItems.map { it ->
+                    if (it.kind == "update" && it.update?.unseen == true) {
+                        it.copy(status = "seen", update = it.update.copy(unseen = false))
+                    } else {
+                        it
+                    }
+                }
+            } else {
+                cur.inbox.updatesItems
+            }
+            cur.copy(
+                inbox = cur.inbox.copy(
+                    needsTotal = nextNeeds,
+                    updatesUnseen = nextUnseen,
+                    updatesItems = updatedUpdates,
+                    hasServerCounts = true,
+                    liveAnnouncement = announcement,
+                ),
+            )
+        }
+        inboxRefresher.trigger()
+        sessionInboxRefresher.trigger()
+        sessionsRefresher.trigger()
+    }
+
+    fun openInboxItemByLink(kind: String, id: String) {
+        val paired = _state.value.paired ?: return
+        scope.launch {
+            openInboxDeepLinkInternal(
+                paired = paired,
+                targets = listOf(kind to id),
+                deepLink = PendingDeepLink(eventType = kind, refId = id),
+            )
+        }
+    }
+
+    fun retrySingleInboxItem() {
+        val single = _state.value.inbox.singleItem ?: return
+        openInboxItemByLink(single.kind, single.id)
+    }
+
+    fun closeSingleInboxItem() {
+        _state.update { st ->
+            st.copy(inbox = st.inbox.copy(singleItem = null))
+        }
+        refreshInboxTab(_state.value.inboxTab)
+    }
+
+    private suspend fun openInboxDeepLinkInternal(
+        paired: PairedDeviceState,
+        targets: List<Pair<String, String>>,
+        deepLink: PendingDeepLink,
+    ) {
+        val first = targets.firstOrNull() ?: return
+        _state.update { st ->
+            st.copy(
+                route = AppRoute.INBOX,
+                inbox = st.inbox.copy(
+                    singleItem = InboxSingleItemState(kind = first.first, id = first.second, loading = true),
+                    settledDeepLinkNotice = null,
+                ),
+            )
+        }
+        var lastError: String? = null
+        var sawLegacyEmpty = false
+        for ((kind, id) in targets) {
+            try {
+                val res = api.getInboxItem(paired.baseUrl, paired.credential, kind, id)
+                val item = res.item
+                if (item == null || item.id.isBlank()) {
+                    sawLegacyEmpty = true
+                    break
+                }
+                if (res.settled && item.kind != "update") {
+                    _state.update { st ->
+                        st.copy(
+                            route = AppRoute.INBOX,
+                            inboxTab = InboxTab.NEEDS_YOU,
+                            inbox = st.inbox.copy(
+                                singleItem = null,
+                                settledDeepLinkNotice = InboxCopy.ALREADY_DECIDED_NOTICE,
+                            ),
+                        )
+                    }
+                    loadInboxPageInternal(paired, InboxTab.NEEDS_YOU, cursor = null)
+                    return
+                }
+                _state.update { st ->
+                    st.copy(
+                        route = AppRoute.INBOX,
+                        inbox = st.inbox.copy(
+                            singleItem = InboxSingleItemState(
+                                kind = item.kind.ifBlank { kind },
+                                id = item.id,
+                                loading = false,
+                                item = item,
+                                settled = res.settled,
+                            ),
+                        ),
+                    )
+                }
+                if (item.kind == "update" && item.update?.unseen == true) {
+                    markInboxUpdatesSeen(listOf(item.id))
+                }
+                return
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return
+                }
+                if (e.statusCode == 404) {
+                    continue
+                }
+                lastError = InboxCopy.COULD_NOT_LOAD
+                break
+            } catch (_: Exception) {
+                lastError = InboxCopy.COULD_NOT_LOAD
+                break
+            }
+        }
+        if (sawLegacyEmpty) {
+            _state.update { st -> st.copy(inbox = st.inbox.copy(singleItem = null)) }
+            when (deepLink.eventType) {
+                "approval" -> if (deepLink.refId.isNotBlank()) inspectApproval(deepLink.refId)
+                "proactive_alert", "reminder", "update_failed", "job_failed" -> openInbox(tab = InboxTab.UPDATES)
+                "clarification", "turn_completed" -> {
+                    val target = _state.value.sessions.firstOrNull { it.id == deepLink.refId }
+                    if (target != null) {
+                        openSession(target)
+                    } else {
+                        _state.update { it.copy(route = AppRoute.CHAT) }
+                    }
+                }
+            }
+            return
+        }
+        _state.update { st ->
+            st.copy(
+                route = AppRoute.INBOX,
+                inbox = st.inbox.copy(
+                    singleItem = InboxSingleItemState(
+                        kind = first.first,
+                        id = first.second,
+                        loading = false,
+                        notFound = lastError == null,
+                        error = lastError,
+                    ),
+                ),
+            )
+        }
+    }
+
+    fun toggleInboxNeedsExpanded(stableKey: String) {
+        _state.update { st ->
+            val current = st.inbox.expandedItemKeys
+            val next = if (stableKey in current) current - stableKey else current + stableKey
+            st.copy(inbox = st.inbox.copy(expandedItemKeys = next))
+        }
+    }
+
+    fun toggleInboxUpdateExpanded(updateId: String) {
+        _state.update { st ->
+            val current = st.inbox.expandedUpdateIds
+            val next = if (updateId in current) current - updateId else current + updateId
+            st.copy(inbox = st.inbox.copy(expandedUpdateIds = next))
+        }
+    }
+
+    fun dismissInboxSettledNotice() {
+        _state.update { st ->
+            st.copy(inbox = st.inbox.copy(settledDeepLinkNotice = null))
+        }
+    }
+
+    fun markInboxUpdatesSeen(ids: List<String>) {
+        val paired = _state.value.paired ?: return
+        val batch = ids
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it !in seenSentUpdateIds }
+            .distinct()
+            .take(100)
+        if (batch.isEmpty()) return
+        seenSentUpdateIds.addAll(batch)
+        scope.launch {
+            try {
+                api.markInboxSeen(paired.baseUrl, paired.credential, InboxSeenRequest(ids = batch))
+                val idSet = batch.toSet()
+                _state.update { st ->
+                    val updatedList = st.inbox.updatesItems.map { item ->
+                        if (item.id in idSet && item.update != null) {
+                            item.copy(status = "seen", update = item.update.copy(unseen = false))
+                        } else {
+                            item
+                        }
+                    }
+                    val updatedSingle = st.inbox.singleItem?.let { s ->
+                        if (s.item != null && s.item.id in idSet && s.item.update != null) {
+                            s.copy(
+                                item = s.item.copy(status = "seen", update = s.item.update.copy(unseen = false)),
+                                settled = true,
+                            )
+                        } else {
+                            s
+                        }
+                    }
+                    val nextUnseen = (st.inbox.updatesUnseen - batch.size).coerceAtLeast(0)
+                    st.copy(
+                        inbox = st.inbox.copy(
+                            updatesItems = updatedList,
+                            singleItem = updatedSingle,
+                            updatesUnseen = nextUnseen,
+                        ),
+                    )
+                }
+            } catch (c: CancellationException) {
+                seenSentUpdateIds.removeAll(batch.toSet())
+                throw c
+            } catch (_: Exception) {
+                seenSentUpdateIds.removeAll(batch.toSet())
+            }
+        }
+    }
+
+    fun markAllInboxUpdatesRead() {
+        val paired = _state.value.paired ?: return
+        if (_state.value.inbox.markingAllRead) return
+        val allBefore = _state.value.inbox.updatesItems
+            .firstOrNull { it.kind == "update" && it.createdAt.isNotBlank() }
+            ?.createdAt
+            ?: formatEpochAsRfc3339(nowMs())
+        scope.launch {
+            _state.update { st ->
+                st.copy(inbox = st.inbox.copy(markingAllRead = true, updatesActionError = null))
+            }
+            try {
+                api.markInboxSeen(paired.baseUrl, paired.credential, InboxSeenRequest(allBefore = allBefore))
+                _state.value.inbox.updatesItems
+                    .filter { it.kind == "update" }
+                    .forEach { seenSentUpdateIds.add(it.id) }
+                _state.update { st ->
+                    val updated = st.inbox.updatesItems.map { item ->
+                        if (item.kind == "update" && item.update != null) {
+                            item.copy(status = "seen", update = item.update.copy(unseen = false))
+                        } else {
+                            item
+                        }
+                    }
+                    st.copy(
+                        inbox = st.inbox.copy(
+                            updatesItems = updated,
+                            updatesUnseen = 0,
+                            markingAllRead = false,
+                        ),
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                _state.update { st ->
+                    st.copy(
+                        inbox = st.inbox.copy(
+                            markingAllRead = false,
+                            updatesActionError = "Couldn't mark updates as read. Try again in a moment.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun openChatAboutInboxItem(draft: InboxAskAboutDraft) {
+        stopCronRunPolling()
+        clearPendingStreamingDelta()
+        val cleanPersona = _state.value.activePersona.trim().ifEmpty { "main" }
+        val newSession = NativeSessionId.generate(cleanPersona)
+        _state.update { st ->
+            val nextDrafts = LinkedHashMap<String, String>(st.sessionDrafts).apply { remove(newSession) }
+            val nextAbout = st.inbox.askAboutDraftBySession + (newSession to draft)
+            st.copy(
+                route = AppRoute.CHAT,
+                activePersona = cleanPersona,
+                activeSessionId = newSession,
+                activeSessionOrigin = "app",
+                activeSessionTainted = false,
+                activeProjectId = null,
+                deliveryMode = st.defaultDeliveryMode.ifBlank { "queue" },
+                deliveryModeOverride = null,
+                events = emptyList(),
+                outbox = emptyList(),
+                streamingBuffer = "",
+                streamRefreshError = null,
+                loadingSessionId = null,
+                activeToolSteps = emptyList(),
+                sessionDrafts = nextDrafts,
+                inbox = st.inbox.copy(
+                    singleItem = null,
+                    askAboutDraftBySession = nextAbout,
+                ),
+            )
+        }
+    }
+
+    fun clearActiveAskAboutDraft() {
+        val sid = _state.value.activeSessionId
+        if (sid.isBlank()) return
+        _state.update { st ->
+            st.copy(
+                inbox = st.inbox.copy(
+                    askAboutDraftBySession = st.inbox.askAboutDraftBySession - sid,
+                ),
+            )
+        }
+    }
+
+    fun loadInboxFullArguments(item: InboxItem) {
+        val paired = _state.value.paired ?: return
+        val tokenId = item.tokenId.ifBlank { item.id }
+        val cached = _state.value.inbox.fullArgumentsByTokenId[tokenId] ?: item.fullArguments
+        if (!cached.isNullOrBlank()) {
+            _state.update { st ->
+                st.copy(
+                    inbox = st.inbox.copy(
+                        fullArgumentsByTokenId = st.inbox.fullArgumentsByTokenId + (tokenId to cached),
+                        fullArgumentsViewedTokenIds = st.inbox.fullArgumentsViewedTokenIds + tokenId,
+                        fullArgumentsErrorByTokenId = st.inbox.fullArgumentsErrorByTokenId - tokenId,
+                    ),
+                )
+            }
+            return
+        }
+        scope.launch {
+            _state.update { st ->
+                st.copy(
+                    inbox = st.inbox.copy(
+                        fullArgumentsLoadingTokenIds = st.inbox.fullArgumentsLoadingTokenIds + tokenId,
+                        fullArgumentsErrorByTokenId = st.inbox.fullArgumentsErrorByTokenId - tokenId,
+                    ),
+                )
+            }
+            try {
+                val card = api.getApproval(paired.baseUrl, paired.credential, tokenId)
+                val fullText = card.fullArguments?.takeIf { it.isNotBlank() }
+                    ?: card.cardText.takeIf { it.isNotBlank() }
+                    ?: item.summary.ifBlank { "Full details loaded." }
+                _state.update { st ->
+                    st.copy(
+                        inbox = st.inbox.copy(
+                            fullArgumentsByTokenId = st.inbox.fullArgumentsByTokenId + (tokenId to fullText),
+                            fullArgumentsLoadingTokenIds = st.inbox.fullArgumentsLoadingTokenIds - tokenId,
+                            fullArgumentsViewedTokenIds = st.inbox.fullArgumentsViewedTokenIds + tokenId,
+                            fullArgumentsErrorByTokenId = st.inbox.fullArgumentsErrorByTokenId - tokenId,
+                        ),
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                _state.update { st ->
+                    st.copy(
+                        inbox = st.inbox.copy(
+                            fullArgumentsLoadingTokenIds = st.inbox.fullArgumentsLoadingTokenIds - tokenId,
+                            fullArgumentsErrorByTokenId = st.inbox.fullArgumentsErrorByTokenId + (tokenId to "Couldn't load the full details. Try again."),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun resolveInboxApproval(item: InboxItem, action: String) {
+        val isReject = action == "reject"
+        val shouldOfferInstead = isReject &&
+            item.kind == "permission" &&
+            item.sessionId.isNotBlank() &&
+            !item.sessionMissing
+        runInboxCardAction(
+            item = item,
+            busyAction = if (isReject) "reject" else "primary",
+            postResolve = {
+                if (shouldOfferInstead) {
+                    _state.update { st ->
+                        st.copy(
+                            inbox = st.inbox.copy(
+                                insteadFollowUp = InboxInsteadFollowUpState(
+                                    sessionId = item.sessionId,
+                                    itemTitle = item.title,
+                                ),
+                            ),
+                        )
+                    }
+                }
+            },
+        ) {
+            approvalCoordinator.resolveInboxApproval(item, action)
+        }
+    }
+
+    fun updateInsteadFollowUpDraft(text: String) {
+        _state.update { st ->
+            val current = st.inbox.insteadFollowUp ?: return@update st
+            st.copy(inbox = st.inbox.copy(insteadFollowUp = current.copy(draft = text, error = null)))
+        }
+    }
+
+    fun dismissInsteadFollowUp() {
+        _state.update { st -> st.copy(inbox = st.inbox.copy(insteadFollowUp = null)) }
+    }
+
+    fun sendInsteadFollowUp() {
+        val current = _state.value.inbox.insteadFollowUp ?: return
+        val clean = current.draft.trim()
+        if (clean.isEmpty() || current.sending) return
+        scope.launch {
+            _state.update { st ->
+                val f = st.inbox.insteadFollowUp ?: return@update st
+                st.copy(inbox = st.inbox.copy(insteadFollowUp = f.copy(sending = true, error = null)))
+            }
+            try {
+                outboxCoordinator.enqueue(sessionId = current.sessionId, text = clean)
+                flushOutboxSafe(originatingSessionId = current.sessionId)
+                _state.update { st ->
+                    st.copy(
+                        inbox = st.inbox.copy(insteadFollowUp = null),
+                        toastMessage = "Sent to chat",
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                _state.update { st ->
+                    val f = st.inbox.insteadFollowUp ?: return@update st
+                    st.copy(
+                        inbox = st.inbox.copy(
+                            insteadFollowUp = f.copy(sending = false, error = "Couldn't send that right now. Try again."),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun approveInboxGuestPairing(item: InboxItem, code: String) {
+        val ops = operationCoordinator ?: return
+        val rawChannel = item.device?.channel?.ifBlank { null } ?: item.subtitle
+        val channel = if (rawChannel.equals("telegram", ignoreCase = true)) "telegram" else "discord"
+        runInboxCardAction(item = item, busyAction = "primary") {
+            ops.execute(
+                operationId = "pairing.approve",
+                input = buildJsonObject {
+                    put("channel", channel)
+                    put("code", code.trim())
+                },
+            )
+        }
+    }
+
+    fun denyInboxGuestPairing(item: InboxItem) {
+        val ops = operationCoordinator ?: return
+        val principal = item.device?.principalId?.ifBlank { null } ?: item.id
+        runInboxCardAction(item = item, busyAction = "secondary") {
+            ops.execute(
+                operationId = "pairing.clear-pending",
+                input = buildJsonObject {
+                    put("principal", principal)
+                },
+            )
+        }
+    }
+
+    fun answerInboxQuestion(
+        item: InboxItem,
+        answers: List<ClarificationAnswerEntry>?,
+        freeText: String?,
+    ) {
+        val paired = _state.value.paired ?: return
+        val tokenId = item.question?.tokenId?.ifBlank { null } ?: item.tokenId.ifBlank { item.id }
+        val isStaff = item.question?.kind == "staff"
+        runInboxCardAction(item = item, busyAction = "primary") {
+            val req = if (isStaff) {
+                AnswerClarificationRequest(freeText = freeText?.trim().orEmpty())
+            } else if (!answers.isNullOrEmpty()) {
+                AnswerClarificationRequest(status = "answered", answers = answers)
+            } else {
+                AnswerClarificationRequest(status = "answered", freeText = freeText?.trim().orEmpty())
+            }
+            api.answerClarification(paired.baseUrl, paired.credential, tokenId, req)
+        }
+    }
+
+    fun replyInboxVisitor(item: InboxItem, text: String) {
+        val ops = operationCoordinator ?: return
+        val sessionId = item.visitor?.sessionId?.ifBlank { null } ?: item.id
+        runInboxCardAction(item = item, busyAction = "primary") {
+            ops.execute(
+                operationId = "handoff.reply",
+                input = buildJsonObject {
+                    put("session", sessionId)
+                    put("text", text.trim())
+                },
+            )
+        }
+    }
+
+    fun releaseInboxVisitor(item: InboxItem) {
+        val ops = operationCoordinator ?: return
+        val sessionId = item.visitor?.sessionId?.ifBlank { null } ?: item.id
+        runInboxCardAction(item = item, busyAction = "secondary") {
+            ops.execute(
+                operationId = "handoff.release",
+                input = buildJsonObject {
+                    put("session", sessionId)
+                },
+            )
+        }
+    }
+
+    fun allowMoreInboxTeamLimit(item: InboxItem, amountUsd: Double) {
+        val ops = operationCoordinator ?: return
+        val groupId = item.teamLimit?.groupId?.ifBlank { null } ?: item.id
+        val micros = (amountUsd.coerceIn(0.1, 100.0) * 1_000_000.0).toLong()
+        runInboxCardAction(item = item, busyAction = "primary") {
+            ops.execute(
+                operationId = "staff.extend",
+                input = buildJsonObject {
+                    put("group_id", groupId)
+                    put("amount_micros", micros)
+                },
+            )
+        }
+    }
+
+    fun finishInboxTeamLimit(item: InboxItem) {
+        val ops = operationCoordinator ?: return
+        val groupId = item.teamLimit?.groupId?.ifBlank { null } ?: item.id
+        runInboxCardAction(item = item, busyAction = "secondary") {
+            ops.execute(
+                operationId = "staff.finish",
+                input = buildJsonObject {
+                    put("group_id", groupId)
+                },
+            )
+        }
+    }
+
+    fun approveInboxWorkflow(item: InboxItem) {
+        val ops = operationCoordinator ?: return
+        val wf = item.workflow
+        runInboxCardAction(item = item, busyAction = "primary") {
+            if (!wf?.proposalId.isNullOrBlank()) {
+                executeUnlockedInboxOperation(
+                    ops = ops,
+                    operationId = "workflow.proposal.approve",
+                    input = buildJsonObject { put("id", wf!!.proposalId) },
+                )
+            } else if (!wf?.runId.isNullOrBlank()) {
+                executeUnlockedInboxOperation(
+                    ops = ops,
+                    operationId = "workflow.approve",
+                    input = buildJsonObject {
+                        put("run_id", wf!!.runId)
+                        put("step", wf.stepId)
+                    },
+                )
+            }
+        }
+    }
+
+    fun rejectInboxWorkflow(item: InboxItem) {
+        val ops = operationCoordinator ?: return
+        val wf = item.workflow
+        runInboxCardAction(item = item, busyAction = "secondary") {
+            if (!wf?.proposalId.isNullOrBlank()) {
+                ops.execute(
+                    operationId = "workflow.proposal.reject",
+                    input = buildJsonObject { put("id", wf!!.proposalId) },
+                )
+            } else if (!wf?.runId.isNullOrBlank()) {
+                ops.execute(
+                    operationId = "workflow.cancel",
+                    input = buildJsonObject { put("run_id", wf!!.runId) },
+                )
+            }
+        }
+    }
+
+    fun openInboxWorkflow(item: InboxItem) {
+        openOperationsHub(OperationsHubTab.WORKFLOWS)
+    }
+
+    fun approveInboxGoal(item: InboxItem, budgetUsd: Double?) {
+        val ops = operationCoordinator ?: return
+        val goalId = item.goal?.goalId?.ifBlank { null } ?: item.id
+        runInboxCardAction(item = item, busyAction = "primary") {
+            if (item.goal?.status == "paused_budget") {
+                val usd = (budgetUsd ?: 10.0).coerceAtLeast(1.0)
+                val formatted = formatWholeOrTwoDecimals(usd)
+                val editOutcome = ops.execute(
+                    operationId = "goals.edit",
+                    input = buildJsonObject {
+                        put("id", goalId)
+                        put("budget_usd", formatted)
+                    },
+                )
+                val editObj = (editOutcome as? OperationExecuteOutcome.Completed)?.result?.data as? JsonObject
+                val nextStatus = (editObj?.get("status") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val needsApproval = (editObj?.get("needs_approval") as? JsonPrimitive)?.booleanOrNull == true
+                if (nextStatus != "active" && !needsApproval) {
+                    ops.execute(
+                        operationId = "goals.resume",
+                        input = buildJsonObject { put("id", goalId) },
+                    )
+                }
+            } else {
+                executeUnlockedInboxOperation(
+                    ops = ops,
+                    operationId = "goals.approve",
+                    input = buildJsonObject {
+                        put("id", goalId)
+                        put("digest", item.goal?.planDigest.orEmpty())
+                    },
+                )
+            }
+        }
+    }
+
+    fun rejectInboxGoal(item: InboxItem) {
+        val ops = operationCoordinator ?: return
+        val goalId = item.goal?.goalId?.ifBlank { null } ?: item.id
+        runInboxCardAction(item = item, busyAction = "secondary") {
+            executeUnlockedInboxOperation(
+                ops = ops,
+                operationId = "goals.cancel",
+                input = buildJsonObject { put("id", goalId) },
+            )
+        }
+    }
+
+    fun approveInboxImprovement(item: InboxItem) {
+        val ops = operationCoordinator
+        if (item.tokenId.isNotBlank() && item.unlockRequired) {
+            resolveInboxApproval(item, "approve")
+            return
+        }
+        if (ops == null) return
+        val proposalId = item.improvement?.proposalId?.ifBlank { null } ?: item.id
+        runInboxCardAction(item = item, busyAction = "primary") {
+            executeUnlockedInboxOperation(
+                ops = ops,
+                operationId = "improve.decide",
+                input = buildJsonObject {
+                    put("id", proposalId)
+                    put("decision", "approve")
+                },
+            )
+        }
+    }
+
+    fun rejectInboxImprovement(item: InboxItem) {
+        val ops = operationCoordinator ?: return
+        val proposalId = item.improvement?.proposalId?.ifBlank { null } ?: item.id
+        runInboxCardAction(item = item, busyAction = "secondary") {
+            executeUnlockedInboxOperation(
+                ops = ops,
+                operationId = "improve.decide",
+                input = buildJsonObject {
+                    put("id", proposalId)
+                    put("decision", "reject")
+                },
+            )
+        }
+    }
+
+    fun markInboxUnsure(item: InboxItem, succeeded: Boolean) {
+        runInboxCardAction(
+            item = item,
+            busyAction = if (succeeded) "primary" else "secondary",
+            removeOnSuccess = succeeded,
+            postResolve = {
+                if (!succeeded) {
+                    _state.update { st ->
+                        val cur = st.inbox
+                        val nextNeeds = (cur.needsTotal - 1).coerceAtLeast(0)
+                        st.copy(
+                            inbox = cur.copy(
+                                needsTotal = nextNeeds,
+                                cardFeedback = cur.cardFeedback + (
+                                    item.stableKey to InboxCardFeedbackState(unsureMarkedNotSent = true)
+                                ),
+                                liveAnnouncement = InboxCopy.counterAnnouncement(nextNeeds),
+                            ),
+                        )
+                    }
+                }
+            },
+        ) {
+            approvalCoordinator.markInboxEffectWithUnlock(item, succeeded)
+        }
+    }
+
+    fun pauseInboxAutomation(item: InboxItem) {
+        val ops = operationCoordinator ?: return
+        val jobId = item.automation?.jobId?.ifBlank { null } ?: item.id
+        runInboxCardAction(item = item, busyAction = "secondary") {
+            ops.execute(
+                operationId = "cron.pause",
+                input = buildJsonObject { put("id", jobId) },
+            )
+        }
+    }
+
+    private suspend fun executeUnlockedInboxOperation(
+        ops: OperationCoordinator,
+        operationId: String,
+        input: JsonObject,
+        sessionId: String? = null,
+    ): OperationExecuteOutcome {
+        val preview = try {
+            ops.preview(operationId = operationId, input = input, sessionId = sessionId)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: AppApiException) {
+            if (e.statusCode == 400 || e.statusCode == 404 || e.statusCode == 405) {
+                return ops.execute(operationId = operationId, input = input, sessionId = sessionId)
+            }
+            throw e
+        }
+        return ops.confirmAndExecute(preview = preview, sessionId = sessionId)
+    }
+
+    private fun runInboxCardAction(
+        item: InboxItem,
+        busyAction: String,
+        removeOnSuccess: Boolean = true,
+        postResolve: () -> Unit = {},
+        block: suspend () -> Unit,
+    ) {
+        val key = item.stableKey
+        scope.launch {
+            _state.update { st ->
+                st.copy(
+                    inbox = st.inbox.copy(
+                        insteadFollowUp = null,
+                        cardFeedback = st.inbox.cardFeedback + (
+                            key to InboxCardFeedbackState(busy = true, busyAction = busyAction)
+                        ),
+                    ),
+                )
+            }
+            try {
+                block()
+                if (removeOnSuccess) {
+                    removeResolvedInboxItem(item)
+                }
+                postResolve()
+                sessionsRefresher.trigger()
+                sessionInboxRefresher.trigger()
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: dev.aura.mobile.security.BiometricCancelledException) {
+                _state.update { st ->
+                    st.copy(
+                        inbox = st.inbox.copy(
+                            cardFeedback = st.inbox.cardFeedback + (
+                                key to InboxCardFeedbackState(cancelledNotice = true)
+                            ),
+                        ),
+                    )
+                }
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                when {
+                    e.statusCode == 410 || e.errorCode == "approval_expired" || e.errorCode == "clarification_expired" -> {
+                        _state.update { st ->
+                            st.copy(
+                                inbox = st.inbox.copy(
+                                    cardFeedback = st.inbox.cardFeedback + (
+                                        key to InboxCardFeedbackState(timedOut = true)
+                                    ),
+                                ),
+                            )
+                        }
+                    }
+                    e.statusCode == 409 -> {
+                        showDecidedElsewhereAndRemove(item, deviceLabel = null)
+                    }
+                    else -> {
+                        _state.update { st ->
+                            st.copy(
+                                inbox = st.inbox.copy(
+                                    cardFeedback = st.inbox.cardFeedback + (
+                                        key to InboxCardFeedbackState(failedMessage = InboxCopy.DECISION_FAILED)
+                                    ),
+                                ),
+                            )
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                _state.update { st ->
+                    st.copy(
+                        inbox = st.inbox.copy(
+                            cardFeedback = st.inbox.cardFeedback + (
+                                key to InboxCardFeedbackState(failedMessage = InboxCopy.DECISION_FAILED)
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun removeResolvedInboxItem(item: InboxItem) {
+        val key = item.stableKey
+        _state.update { st ->
+            val cur = st.inbox
+            val remaining = cur.needsItems.filterNot { it.stableKey == key }
+            val nextExpanded = if (remaining.isNotEmpty()) {
+                cur.expandedItemKeys - key + remaining.first().stableKey
+            } else {
+                cur.expandedItemKeys - key
+            }
+            val nextSessionMap = cur.sessionInboxItems.mapValues { (_, list) ->
+                list.filterNot { it.stableKey == key }
+            }
+            val nextNeeds = (cur.needsTotal - 1).coerceAtLeast(0)
+            val nextSingle = if (cur.singleItem?.item?.stableKey == key) {
+                null
+            } else {
+                cur.singleItem
+            }
+            st.copy(
+                inbox = cur.copy(
+                    needsItems = remaining,
+                    expandedItemKeys = nextExpanded,
+                    sessionInboxItems = nextSessionMap,
+                    needsTotal = nextNeeds,
+                    cardFeedback = cur.cardFeedback - key,
+                    singleItem = nextSingle,
+                    liveAnnouncement = InboxCopy.counterAnnouncement(nextNeeds),
+                ),
+            )
+        }
+    }
+
+    private fun showDecidedElsewhereAndRemove(item: InboxItem, deviceLabel: String?) {
+        val key = item.stableKey
+        val msg = InboxCopy.decidedElsewhere(deviceLabel)
+        _state.update { st ->
+            st.copy(
+                inbox = st.inbox.copy(
+                    cardFeedback = st.inbox.cardFeedback + (
+                        key to InboxCardFeedbackState(decidedElsewhereText = msg)
+                    ),
+                ),
+            )
+        }
+        scope.launch {
+            delay(4_000L)
+            removeResolvedInboxItem(item)
+            inboxRefresher.trigger()
+        }
+    }
+
+    private fun markInboxItemSettledElsewhereIfOpen(tokenId: String, deviceLabel: String?) {
+        if (tokenId.isBlank()) return
+        val cur = _state.value.inbox
+        val openItem = cur.needsItems.firstOrNull { it.tokenId == tokenId || it.id == tokenId }
+            ?: cur.singleItem?.item?.takeIf { !cur.singleItem.settled && (it.tokenId == tokenId || it.id == tokenId) }
+            ?: return
+        val fb = cur.cardFeedback[openItem.stableKey]
+        if (fb?.busy == true || !fb?.decidedElsewhereText.isNullOrBlank()) return
+        showDecidedElsewhereAndRemove(openItem, deviceLabel)
+    }
+
+    fun revokeInboxStandingRule(rule: InboxStandingRule) {
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { st -> st.copy(inbox = st.inbox.copy(revokingRuleId = rule.id)) }
+            try {
+                if (rule.kind == "exec_allow_rule") {
+                    ops.execute(
+                        operationId = "exec.allow-revoke",
+                        input = buildJsonObject { put("target", rule.pattern.ifBlank { rule.rule }) },
+                    )
+                } else {
+                    ops.execute(
+                        operationId = "grants.revoke",
+                        input = buildJsonObject { put("id", rule.id) },
+                    )
+                }
+                _state.update { st ->
+                    val summary = st.inbox.doneSummary
+                    val updatedSummary = summary?.copy(
+                        standingRules = summary.standingRules.filterNot { it.id == rule.id },
+                    )
+                    st.copy(
+                        inbox = st.inbox.copy(
+                            revokingRuleId = null,
+                            doneSummary = updatedSummary,
+                        ),
+                    )
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                _state.update { st -> st.copy(inbox = st.inbox.copy(revokingRuleId = null)) }
+                showToast("Couldn't stop that permission. Try again.", isError = true)
+            }
+        }
+    }
+
+    fun toggleInboxReviewerDecisions() {
+        val ops = operationCoordinator ?: return
+        if (_state.value.inbox.reviewerDecisions != null) {
+            _state.update { st -> st.copy(inbox = st.inbox.copy(reviewerDecisions = null)) }
+            return
+        }
+        scope.launch {
+            _state.update { st -> st.copy(inbox = st.inbox.copy(reviewerLoading = true)) }
+            try {
+                val res = ops.execute(
+                    operationId = "reviewer.decisions",
+                    input = buildJsonObject { put("limit", 25) },
+                )
+                val rows = if (res is OperationExecuteOutcome.Completed) {
+                    InboxParsers.parseReviewerDecisions(res.result.data)
+                } else {
+                    emptyList()
+                }
+                _state.update { st ->
+                    st.copy(inbox = st.inbox.copy(reviewerLoading = false, reviewerDecisions = rows))
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                _state.update { st -> st.copy(inbox = st.inbox.copy(reviewerLoading = false)) }
+                showToast("Couldn't load reviewer decisions right now.", isError = true)
+            }
+        }
+    }
+
+    fun startInboxRewind(item: InboxItem) {
+        val rw = item.rewind ?: return
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { st ->
+                st.copy(
+                    inbox = st.inbox.copy(
+                        rewindUndo = null,
+                        rewindPreview = InboxRewindPreviewState(
+                            item = item,
+                            sessionId = rw.sessionId,
+                            checkpointId = rw.checkpointId,
+                            capturedAt = rw.createdAt,
+                            loading = true,
+                        ),
+                    ),
+                )
+            }
+            loadInboxRewindPreviewInternal(ops, rw.sessionId, rw.checkpointId)
+        }
+    }
+
+    fun refreshInboxRewindPreview() {
+        val preview = _state.value.inbox.rewindPreview ?: return
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { st ->
+                val cur = st.inbox.rewindPreview ?: return@update st
+                st.copy(
+                    inbox = st.inbox.copy(
+                        rewindPreview = cur.copy(
+                            loading = true,
+                            staleMessage = null,
+                            blockedConflictMessage = null,
+                            error = null,
+                        ),
+                    ),
+                )
+            }
+            loadInboxRewindPreviewInternal(ops, preview.sessionId, preview.checkpointId)
+        }
+    }
+
+    private suspend fun loadInboxRewindPreviewInternal(
+        ops: OperationCoordinator,
+        sessionId: String,
+        checkpointId: String,
+    ) {
+        try {
+            val dryOutcome = ops.execute(
+                operationId = "sessions.rewind",
+                input = buildJsonObject {
+                    put("session", sessionId)
+                    put("target", checkpointId)
+                    put("mode", "workspace")
+                    put("dry_run", true)
+                },
+                sessionId = sessionId,
+            )
+            val previewView = ops.preview(
+                operationId = "sessions.rewind",
+                input = buildJsonObject {
+                    put("session", sessionId)
+                    put("target", checkpointId)
+                    put("mode", "workspace")
+                },
+                sessionId = sessionId,
+            )
+            val data = (dryOutcome as? OperationExecuteOutcome.Completed)?.result?.data
+            val (added, modified, deleted) = InboxParsers.parseWorkspaceDiff(data)
+            val diffStat = InboxParsers.parseRewindDiffStat(data)
+            _state.update { st ->
+                val cur = st.inbox.rewindPreview ?: return@update st
+                st.copy(
+                    inbox = st.inbox.copy(
+                        rewindPreview = cur.copy(
+                            loading = false,
+                            previewDigest = previewView.previewDigest,
+                            requestDigest = previewView.requestDigest,
+                            unlockChallenge = previewView.unlockChallenge,
+                            unlockRequired = previewView.unlockRequired,
+                            added = added,
+                            modified = modified,
+                            deleted = deleted,
+                            diffStat = diffStat,
+                            staleMessage = null,
+                            blockedConflictMessage = null,
+                            error = null,
+                        ),
+                    ),
+                )
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            _state.update { st ->
+                val cur = st.inbox.rewindPreview ?: return@update st
+                st.copy(
+                    inbox = st.inbox.copy(
+                        rewindPreview = cur.copy(
+                            loading = false,
+                            error = "Couldn't check file changes right now.",
+                        ),
+                    ),
+                )
+            }
+        }
+    }
+
+    fun dismissInboxRewindPreview() {
+        _state.update { st -> st.copy(inbox = st.inbox.copy(rewindPreview = null)) }
+    }
+
+    fun confirmInboxRewind() {
+        val preview = _state.value.inbox.rewindPreview ?: return
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { st ->
+                val cur = st.inbox.rewindPreview ?: return@update st
+                st.copy(
+                    inbox = st.inbox.copy(
+                        rewindPreview = cur.copy(
+                            confirming = true,
+                            blockedConflictMessage = null,
+                            staleMessage = null,
+                            error = null,
+                        ),
+                    ),
+                )
+            }
+            try {
+                val previewView = OperationPreviewView(
+                    operationId = "sessions.rewind",
+                    requestDigest = preview.requestDigest,
+                    previewDigest = preview.previewDigest,
+                    unlockRequired = preview.unlockRequired,
+                    input = buildJsonObject {
+                        put("session", preview.sessionId)
+                        put("target", preview.checkpointId)
+                        put("mode", "workspace")
+                    },
+                    unlockChallenge = preview.unlockChallenge,
+                )
+                val outcome = ops.confirmAndExecute(preview = previewView, sessionId = preview.sessionId)
+                val data = (outcome as? OperationExecuteOutcome.Completed)?.result?.data as? JsonObject
+                val safetyId = (data?.get("safety_checkpoint_id") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val restoredCount = (data?.get("restored_files") as? JsonArray)?.size ?: 0
+                val deletedCount = (data?.get("deleted_files") as? JsonArray)?.size ?: 0
+                val resolvedSession = (data?.get("session_id") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    .ifBlank { preview.sessionId }
+                _state.update { st ->
+                    st.copy(
+                        inbox = st.inbox.copy(
+                            rewindPreview = null,
+                            rewindUndo = if (safetyId.isNotBlank()) {
+                                InboxRewindUndoState(
+                                    sessionId = resolvedSession,
+                                    safetyCheckpointId = safetyId,
+                                    restoredCount = restoredCount,
+                                    deletedCount = deletedCount,
+                                )
+                            } else {
+                                null
+                            },
+                        ),
+                    )
+                }
+                refreshInboxTab(InboxTab.DONE)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: dev.aura.mobile.security.BiometricCancelledException) {
+                _state.update { st ->
+                    val cur = st.inbox.rewindPreview ?: return@update st
+                    st.copy(
+                        inbox = st.inbox.copy(
+                            rewindPreview = cur.copy(confirming = false, error = InboxCopy.CONFIRMATION_CANCELLED),
+                        ),
+                    )
+                }
+            } catch (stale: OperationPreviewStaleException) {
+                _state.update { st ->
+                    val cur = st.inbox.rewindPreview ?: return@update st
+                    st.copy(
+                        inbox = st.inbox.copy(
+                            rewindPreview = cur.copy(
+                                confirming = false,
+                                previewDigest = stale.refreshedPreview.previewDigest.ifBlank { cur.previewDigest },
+                                requestDigest = stale.refreshedPreview.requestDigest.ifBlank { cur.requestDigest },
+                                unlockChallenge = stale.refreshedPreview.unlockChallenge ?: cur.unlockChallenge,
+                                staleMessage = InboxCopy.REWIND_STALE,
+                            ),
+                        ),
+                    )
+                }
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                when {
+                    e.statusCode == 409 && e.errorCode == "rewind_conflict" -> {
+                        _state.update { st ->
+                            val cur = st.inbox.rewindPreview ?: return@update st
+                            st.copy(
+                                inbox = st.inbox.copy(
+                                    rewindPreview = cur.copy(
+                                        confirming = false,
+                                        blockedConflictMessage = InboxCopy.REWIND_CONFLICT,
+                                    ),
+                                ),
+                            )
+                        }
+                    }
+                    e.statusCode == 409 && e.errorCode == "preview_stale" -> {
+                        _state.update { st ->
+                            val cur = st.inbox.rewindPreview ?: return@update st
+                            st.copy(
+                                inbox = st.inbox.copy(
+                                    rewindPreview = cur.copy(
+                                        confirming = false,
+                                        staleMessage = InboxCopy.REWIND_STALE,
+                                    ),
+                                ),
+                            )
+                        }
+                    }
+                    else -> {
+                        _state.update { st ->
+                            val cur = st.inbox.rewindPreview ?: return@update st
+                            st.copy(
+                                inbox = st.inbox.copy(
+                                    rewindPreview = cur.copy(
+                                        confirming = false,
+                                        error = "Couldn't go back right now. Try again.",
+                                    ),
+                                ),
+                            )
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                _state.update { st ->
+                    val cur = st.inbox.rewindPreview ?: return@update st
+                    st.copy(
+                        inbox = st.inbox.copy(
+                            rewindPreview = cur.copy(
+                                confirming = false,
+                                error = "Couldn't go back right now. Try again.",
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun undoInboxRewind() {
+        val undo = _state.value.inbox.rewindUndo ?: return
+        val ops = operationCoordinator ?: return
+        scope.launch {
+            _state.update { st ->
+                val cur = st.inbox.rewindUndo ?: return@update st
+                st.copy(inbox = st.inbox.copy(rewindUndo = cur.copy(busy = true, error = null)))
+            }
+            try {
+                executeUnlockedInboxOperation(
+                    ops = ops,
+                    operationId = "sessions.rewind",
+                    input = buildJsonObject {
+                        put("session", undo.sessionId)
+                        put("target", undo.safetyCheckpointId)
+                        put("mode", "workspace")
+                    },
+                    sessionId = undo.sessionId,
+                )
+                _state.update { st -> st.copy(inbox = st.inbox.copy(rewindUndo = null)) }
+                refreshInboxTab(InboxTab.DONE)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                _state.update { st ->
+                    val cur = st.inbox.rewindUndo ?: return@update st
+                    st.copy(
+                        inbox = st.inbox.copy(
+                            rewindUndo = cur.copy(busy = false, error = "Couldn't undo right now."),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun formatWholeOrTwoDecimals(value: Double): String {
+        val cents = kotlin.math.round(value * 100.0).toLong()
+        val whole = cents / 100L
+        val frac = (cents % 100L).let { if (it < 0) -it else it }
+        return "$whole.${frac.toString().padStart(2, '0')}"
+    }
+
+    private fun formatEpochAsRfc3339(epochMs: Long): String {
+        val secTotal = (epochMs / 1_000L).coerceAtLeast(0L)
+        val days = secTotal / 86_400L
+        val rem = secTotal % 86_400L
+        val hour = rem / 3_600L
+        val minute = (rem % 3_600L) / 60L
+        val second = rem % 60L
+        val z = days + 719_468L
+        val era = (if (z >= 0) z else z - 146_096L) / 146_097L
+        val doe = z - era * 146_097L
+        val yoe = (doe - doe / 1_460L + doe / 36_524L - doe / 146_096L) / 365L
+        val y = yoe + era * 400L
+        val doy = doe - (365L * yoe + yoe / 4L - yoe / 100L)
+        val mp = (5L * doy + 2L) / 153L
+        val d = doy - (153L * mp + 2L) / 5L + 1L
+        val m = mp + (if (mp < 10L) 3L else -9L)
+        val year = y + (if (m <= 2L) 1L else 0L)
+        return "${year.toString().padStart(4, '0')}-${m.toString().padStart(2, '0')}-${d.toString().padStart(2, '0')}T" +
+            "${hour.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')}:${second.toString().padStart(2, '0')}Z"
     }
 }

@@ -11,11 +11,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -25,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -51,6 +54,8 @@ data class ViewTabItem<T>(
     val label: String,
     val count: Int? = null,
     val disabled: Boolean = false,
+    val showDot: Boolean = false,
+    val dotContentDescription: String? = null,
 )
 
 internal enum class ViewTabNavigationDirection {
@@ -221,15 +226,12 @@ private fun <T> ViewTabTrigger(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val count = tab.count
-                if (count != null) {
-                    Text(
-                        text = count.toString(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.ink3,
-                        maxLines = 1,
-                    )
-                }
+                ViewTabIndicatorAccessory(
+                    count = tab.count,
+                    showDot = tab.showDot,
+                    dotContentDescription = tab.dotContentDescription,
+                    colors = colors,
+                )
             }
             Box(
                 modifier = Modifier
@@ -238,5 +240,34 @@ private fun <T> ViewTabTrigger(
                     .background(indicatorColor),
             )
         }
+    }
+}
+
+@Composable
+private fun ViewTabIndicatorAccessory(
+    count: Int?,
+    showDot: Boolean,
+    dotContentDescription: String?,
+    colors: AuraColors,
+) {
+    if (count != null) {
+        Text(
+            text = count.toString(),
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.ink3,
+            maxLines = 1,
+        )
+    } else if (showDot) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(colors.warn)
+                .semantics {
+                    if (!dotContentDescription.isNullOrBlank()) {
+                        contentDescription = dotContentDescription
+                    }
+                },
+        )
     }
 }

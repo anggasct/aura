@@ -132,7 +132,7 @@ fun buildWorkspaceHubState(state: AuraUiState): WorkspaceHubState {
         astralReadyNodesCount = astralReady,
         showSmartHome = state.smartHomeAvailable,
         showHealthEvolution = state.healthEvolutionAvailable,
-        openApprovalsCount = state.openApprovalsCount,
+        openApprovalsCount = state.inboxNeedsBadgeCount,
     )
 }
 
@@ -210,8 +210,14 @@ fun DrawerContent(
         }
     }
 
-    val pendingActionSessionIds = remember(state.approvals, state.clarifications) {
+    val pendingActionSessionIds = remember(state.approvals, state.clarifications, state.sessions, state.inbox.needsItems) {
         buildSet {
+            state.sessions.forEach { s ->
+                if (s.needsYou > 0) add(s.id)
+            }
+            state.inbox.needsItems.forEach { item ->
+                if (item.sessionId.isNotBlank()) add(item.sessionId)
+            }
             state.approvals.forEach { a ->
                 if ((a.state == "opening" || a.state == "pending") && a.sessionId.isNotBlank()) {
                     add(a.sessionId)
@@ -407,10 +413,11 @@ fun DrawerContent(
 
         DrawerPrimaryNavRow(
             icon = AuraIcons.Shield,
-            label = "Inbox & Approvals",
-            badgeCount = state.openApprovalsCount,
-            badgeIsWarn = state.openApprovalsCount > 0,
-            showCalmDot = state.openApprovalsCount == 0 && (state.activity.activeRunCount > 0 || state.canvasPanels.isNotEmpty()),
+            label = "Inbox",
+            badgeCount = state.inboxNeedsBadgeCount,
+            badgeIsWarn = state.inboxNeedsBadgeCount > 0,
+            showCalmDot = state.inboxNeedsBadgeCount == 0 &&
+                (state.inboxHasUnseenUpdates || state.activity.activeRunCount > 0 || state.canvasPanels.isNotEmpty()),
             onClick = onOpenInbox,
         )
 
@@ -609,7 +616,16 @@ fun DrawerContent(
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
+                                        if (hasPending) {
+                                            Text(
+                                                text = if (session.needsYou > 1) "Needs you (${session.needsYou})" else "Needs you",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = c.warn,
+                                                maxLines = 1,
+                                            )
+                                        }
                                         if (!projectTag.isNullOrBlank()) {
                                             Text(
                                                 text = projectTag,

@@ -102,6 +102,7 @@ import dev.aura.mobile.ui.components.AuraTabStrip
 import dev.aura.mobile.ui.components.CanvasPanelContent
 import dev.aura.mobile.ui.components.CanvasStatusDot
 import dev.aura.mobile.ui.components.ImageLightboxOverlay
+import dev.aura.mobile.ui.components.InboxItemCardCallbacks
 import dev.aura.mobile.ui.components.OperationConfirmSheet
 import dev.aura.mobile.ui.state.ConfigSectionTab
 import dev.aura.mobile.ui.components.OperationDetailSheet
@@ -157,6 +158,40 @@ internal fun isHorizontalSubRoute(route: AppRoute): Boolean = when (route) {
     -> true
     else -> false
 }
+
+private fun buildInboxItemCardCallbacks(
+    controller: AuraAppController,
+    callbacks: AuraAppRootCallbacks,
+): InboxItemCardCallbacks = InboxItemCardCallbacks(
+    onResolveApproval = { item, action -> controller.resolveInboxApproval(item, action) },
+    onLoadFullArguments = { item -> controller.loadInboxFullArguments(item) },
+    onApproveGuestPairing = { item, code -> controller.approveInboxGuestPairing(item, code) },
+    onDenyGuestPairing = { item -> controller.denyInboxGuestPairing(item) },
+    onAnswerQuestion = { item, answers, freeText -> controller.answerInboxQuestion(item, answers, freeText) },
+    onReplyVisitor = { item, text -> controller.replyInboxVisitor(item, text) },
+    onReleaseVisitor = { item -> controller.releaseInboxVisitor(item) },
+    onAllowMoreTeamLimit = { item, usd -> controller.allowMoreInboxTeamLimit(item, usd) },
+    onFinishTeamLimit = { item -> controller.finishInboxTeamLimit(item) },
+    onApproveWorkflow = { item -> controller.approveInboxWorkflow(item) },
+    onRejectWorkflow = { item -> controller.rejectInboxWorkflow(item) },
+    onOpenWorkflow = { item -> controller.openInboxWorkflow(item) },
+    onApproveGoal = { item, budget -> controller.approveInboxGoal(item, budget) },
+    onRejectGoal = { item -> controller.rejectInboxGoal(item) },
+    onApproveImprovement = { item -> controller.approveInboxImprovement(item) },
+    onRejectImprovement = { item -> controller.rejectInboxImprovement(item) },
+    onMarkUnsure = { item, succeeded -> controller.markInboxUnsure(item, succeeded) },
+    onPauseAutomation = { item -> controller.pauseInboxAutomation(item) },
+    onOpenSession = { sid ->
+        controller.openSession(sid)
+        controller.navigate(AppRoute.CHAT)
+    },
+    onAskAbout = { draft -> controller.openChatAboutInboxItem(draft) },
+    onStartRewind = { item -> controller.startInboxRewind(item) },
+    onCopyText = { text ->
+        callbacks.onCopyText(text)
+        controller.showToast("Copied")
+    },
+)
 
 @Immutable
 data class AuraAppRootCallbacks(
@@ -285,6 +320,7 @@ fun AuraAppRoot(
             state.fiduciaryCenter.inspectingReceipt != null ||
             state.fiduciaryCenter.showEstateCheckinSheet ||
             state.operationsHub.memorySovereign.inspectingPlaybook != null ||
+            state.inbox.rewindPreview != null ||
             drawerState.isOpen ||
             state.route == AppRoute.SETTINGS ||
             state.route == AppRoute.PROJECTS ||
@@ -341,6 +377,7 @@ fun AuraAppRoot(
             state.fiduciaryCenter.inspectingReceipt != null -> controller.dismissReceiptSheet()
             state.fiduciaryCenter.showEstateCheckinSheet -> controller.dismissEstateCheckinSheet()
             state.operationsHub.memorySovereign.inspectingPlaybook != null -> controller.dismissPlaybookSheet()
+            state.inbox.rewindPreview != null -> controller.dismissInboxRewindPreview()
             drawerState.isOpen -> scope.launch { drawerState.close() }
             state.route == AppRoute.VOICE -> {
                 callbacks.onStopVoicePlayback()
@@ -1134,24 +1171,38 @@ private fun AuraCoreRouteScreen(
         }
 
         AppRoute.INBOX -> {
-            ApprovalsInboxScreen(
-                approvals = state.approvals,
-                clarifications = state.clarifications,
-                onBack = { controller.navigateBack() },
-                onInspect = { controller.inspectApproval(it) },
-                onOpenClarificationSession = { sid ->
-                    if (sid.isNotBlank()) controller.openSession(sid)
-                    controller.navigate(AppRoute.CHAT)
-                },
-                showReviewerAction = state.reviewerAvailable || state.hasOperation("security.status"),
-                onOpenReviewerSafety = { controller.openReviewerSafety(returnTo = AppRoute.INBOX) },
-                activeTab = state.inboxTab,
-                broadcastItems = state.broadcastInbox,
-                broadcastLoading = state.broadcastInboxLoading,
-                onSelectTab = { controller.selectInboxTab(it) },
-                onRefreshBroadcasts = { controller.refreshBroadcastInbox() },
-                onContinueBroadcastInChat = { controller.continueInChatFromBroadcast(it) },
-            )
+            val cardCallbacks = remember(controller, callbacks) {
+                buildInboxItemCardCallbacks(controller, callbacks)
+            }
+            val inboxCallbacks = remember(controller, cardCallbacks) {
+                InboxScreenCallbacks(
+                    onBack = { controller.navigateBack() },
+                    onCloseSingleItem = { controller.closeSingleInboxItem() },
+                    onRetrySingleItem = { controller.retrySingleInboxItem() },
+                    onSelectTab = { controller.selectInboxTab(it) },
+                    onRefreshActiveTab = { controller.refreshInboxTab() },
+                    onLoadMoreNeeds = { controller.loadMoreInboxNeeds() },
+                    onLoadMoreUpdates = { controller.loadMoreInboxUpdates() },
+                    onLoadMoreDone = { controller.loadMoreInboxDone() },
+                    onToggleExpandNeedsItem = { controller.toggleInboxNeedsExpanded(it) },
+                    onToggleExpandUpdate = { controller.toggleInboxUpdateExpanded(it) },
+                    onMarkVisibleUpdatesSeen = { controller.markInboxUpdatesSeen(it) },
+                    onMarkAllUpdatesRead = { controller.markAllInboxUpdatesRead() },
+                    onRevokeStandingRule = { controller.revokeInboxStandingRule(it) },
+                    onToggleReviewerDecisions = { controller.toggleInboxReviewerDecisions() },
+                    onUpdateInsteadDraft = { controller.updateInsteadFollowUpDraft(it) },
+                    onSendInsteadFollowUp = { controller.sendInsteadFollowUp() },
+                    onDismissInsteadFollowUp = { controller.dismissInsteadFollowUp() },
+                    onDismissSettledNotice = { controller.dismissInboxSettledNotice() },
+                    onConfirmRewind = { controller.confirmInboxRewind() },
+                    onRefreshRewindPreview = { controller.refreshInboxRewindPreview() },
+                    onDismissRewindPreview = { controller.dismissInboxRewindPreview() },
+                    onUndoRewind = { controller.undoInboxRewind() },
+                    onOpenReviewerSafety = { controller.openReviewerSafety(returnTo = AppRoute.INBOX) },
+                    cardCallbacks = cardCallbacks,
+                )
+            }
+            InboxScreen(state = state, callbacks = inboxCallbacks)
         }
 
         AppRoute.LIVE_AGENTS -> {
@@ -2085,6 +2136,8 @@ private fun AuraChatRouteScreen(
                 onOpenBudgetSettings = {
                     controller.openConfigControl(ConfigSectionTab.MODELS_BUDGET, returnTo = AppRoute.CHAT)
                 },
+                onDismissAskAbout = { controller.clearActiveAskAboutDraft() },
+                inboxCardCallbacks = buildInboxItemCardCallbacks(controller, callbacks),
             ),
         )
     }

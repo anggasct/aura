@@ -223,6 +223,8 @@ data class SessionSummary(
     @SerialName("sandbox_source") val sandboxSource: String? = null,
     @SerialName("sandbox_mode_override") val sandboxModeOverride: String? = null,
     @SerialName("sandbox_expires_at") val sandboxExpiresAt: String? = null,
+    val team: SessionTeamCounts? = null,
+    @SerialName("needs_you") val needsYou: Int = 0,
     val metadata: JsonObject? = null,
 )
 
@@ -533,6 +535,7 @@ data class SendMessageRequest(
     @SerialName("effort_hint") val effortHint: String? = null,
     val skill: String? = null,
     @SerialName("project_id") val projectId: String? = null,
+    val about: SendMessageAboutPayload? = null,
 )
 
 @Serializable
@@ -761,6 +764,11 @@ data class ListApprovalsResponse(
 )
 
 @Serializable
+data class ApprovalChallengeRequest(
+    val action: String? = null,
+)
+
+@Serializable
 data class ApprovalChallengeResponse(
     val nonce: String,
     @SerialName("token_id") val tokenId: String,
@@ -783,6 +791,7 @@ data class ResolveApprovalRequest(
     @SerialName("arguments_digest") val argumentsDigest: String,
     @SerialName("preview_digest") val previewDigest: String? = null,
     @SerialName("unlock_proof") val unlockProof: UnlockProof? = null,
+    val note: String? = null,
 )
 
 @Serializable
