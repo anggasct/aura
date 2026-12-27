@@ -264,6 +264,7 @@ type TurnRequest struct {
 	Timezone             string
 	BudgetPool           string
 	BudgetScopeKey       string
+	BudgetScopeCapMicros int64
 	BudgetGroupKey       string
 	Delegation           *DelegationContext
 	ExecutionTarget      *ExecutionTarget

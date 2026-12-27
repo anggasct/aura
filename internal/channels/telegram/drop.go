@@ -28,6 +28,9 @@ const (
 	dropBudgetCheckFailed    dropReason = access.DropBudgetCheckFailed
 	dropHandoffCheckFailed   dropReason = "handoff_check_failed"
 	dropHandoffForwardFailed dropReason = "handoff_forward_failed"
+	dropHandoffPersistFailed dropReason = access.DropHandoffPersistFailed
+	dropBlocked              dropReason = access.DropBlocked
+	dropSilent               dropReason = access.DropSilent
 	dropCallbackRejected     dropReason = "callback_rejected"
 	dropAttachmentFailed     dropReason = "attachment_failed"
 )

@@ -300,7 +300,11 @@ func rewriteEnvelopeForThread(envelope *runtimeingress.IngressEnvelope, msg *mes
 	if err != nil {
 		return fault.New(ErrorCodeProtocolInvalid, "reply reference is not serializable")
 	}
-	envelope.ConversationID = "thread:" + threadID
+	prefix := ""
+	if strings.HasPrefix(envelope.ConversationID, "preview:") {
+		prefix = "preview:"
+	}
+	envelope.ConversationID = prefix + "thread:" + threadID
 	envelope.ReplyContext = reference
 	return nil
 }

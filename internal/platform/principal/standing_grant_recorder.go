@@ -15,6 +15,7 @@ const (
 	AccessActionPrincipalGrant      = "principal_grant"
 	AccessActionPrincipalRevoke     = "principal_grant_revoke"
 	AccessActionPrincipalForget     = "principal_forget"
+	AccessActionPairingDeny         = "pairing_deny"
 )
 
 type OwnerAction struct {

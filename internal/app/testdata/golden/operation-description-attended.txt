@@ -45,7 +45,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - node: Run the desktop device node companion on this machine: pair (host), run (host), status (host), actions validate (host)
 - nodes: Use paired phone and desktop device capabilities: capability enable (owner), capability policy (owner), capability disable (owner), workspace approve (owner), workspace disable (owner), panic (owner), resume (owner), audit (owner), list, capture, sense, query, calendar write?, message send^, command^, delete^
 - owner: Inspect the owner principal and migrate owner keys: rekey (host), whoami
-- pairing: Approve and manage DM pairing requests: approve (owner), clear-pending (owner), list (owner), revoke (owner)
+- pairing: Approve and manage DM pairing requests: approve (owner), clear-pending (owner), deny (owner), list (owner), revoke (owner)
 - persona: Inspect personas and run persona evaluations: eval?, eval-results, list
 - plan: Plan-then-approve-then-execute mode: start (owner), show (owner), approve (owner), reject (owner), execute (owner), cancel (owner)
 - plugin: Install, review and approve plugins: approve^, disable?, install?, list, login (host), logout (owner), reload (owner), remove^, review, search

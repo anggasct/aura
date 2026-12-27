@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"github.com/anggasct/aura/internal/channels/kit/status"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/command"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 )
@@ -71,7 +73,26 @@ func (a *Adapter) personaAdmits(ctx context.Context, persona string, class princ
 	return false
 }
 
-func (a *Adapter) personaEvaluated(ctx context.Context, target destination, persona string, class principal.Class) bool {
+func telegramSenderNames(msg *message) (displayName, username string) {
+	if msg == nil || msg.From == nil {
+		return "", ""
+	}
+	return principal.FormatTelegramDisplayName(msg.From.FirstName, msg.From.LastName), principal.SanitizeUsername(msg.From.Username)
+}
+
+func (a *Adapter) isBlockedOnBot(ctx context.Context, botID, principalID string) bool {
+	if a.access.Bots == nil || principalID == "" {
+		return false
+	}
+	blocked, err := a.access.Bots.IsBlocked(ctx, botID, principalID)
+	if err != nil {
+		a.logger.WarnContext(ctx, "bot block check failed", "component", "telegram", "error", err)
+		return true
+	}
+	return blocked
+}
+
+func (a *Adapter) personaEvaluated(ctx context.Context, target destination, persona, principalID string, class principal.Class) bool {
 	if class == principal.ClassOwner || a.access.Evals == nil {
 		return true
 	}
@@ -87,7 +108,18 @@ func (a *Adapter) personaEvaluated(ctx context.Context, target destination, pers
 		return true
 	}
 	a.deny(ctx, access.DeniedReasonEvalMissing)
-	a.postNotice(ctx, target, definition.Message(auraagent.MessageUnavailable))
+	notice := definition.Message(auraagent.MessageUnavailable)
+	if a.access.Bots != nil && definition.IsBot() && principalID != "" {
+		away, awayErr := a.access.Bots.HandleAwayNotice(ctx, persona, principalID, notice)
+		if awayErr != nil {
+			a.logger.WarnContext(ctx, "bot away notice check failed", "component", "telegram", "error", awayErr)
+			return false
+		}
+		notice = away
+	}
+	if notice != "" {
+		a.postNotice(ctx, target, notice)
+	}
 	return false
 }
 
@@ -112,11 +144,44 @@ func (a *Adapter) tryPairing(ctx context.Context, msg *message, reach authorAcce
 	if !routed {
 		return false
 	}
+	principalID := principal.Namespaced(principal.ChannelTelegram, userID)
+	if a.isBlockedOnBot(ctx, persona, principalID) {
+		return false
+	}
 	definition, ok := a.personaDefinition(persona)
 	if !ok || !definition.Pairing || definition.Audience != auraagent.AudienceTrusted {
 		return false
 	}
-	result, err := a.access.Pairing.Request(ctx, principal.Namespaced(principal.ChannelTelegram, userID), a.account.Name)
+	var (
+		result       access.PairingResult
+		err          error
+		usedDetailed bool
+	)
+	if detailed, ok := a.access.Pairing.(access.DetailedPairingService); ok {
+		usedDetailed = true
+		displayName, username := telegramSenderNames(msg)
+		var replyContext string
+		if replyRef, mErr := json.Marshal(replyReference{
+			ChatID:    msg.Chat.ID,
+			MessageID: msg.MessageID,
+			ChatType:  msg.Chat.Type,
+			ThreadID:  msg.topicID(),
+			FromID:    msg.From.ID,
+		}); mErr == nil {
+			replyContext = string(replyRef)
+		}
+		result, err = detailed.RequestWithDetails(ctx, &access.PairingRequestInput{
+			PrincipalID:  principalID,
+			Account:      a.account.Name,
+			BotID:        persona,
+			DisplayName:  displayName,
+			Username:     username,
+			FirstMessage: msg.body(),
+			ReplyContext: replyContext,
+		})
+	} else {
+		result, err = a.access.Pairing.Request(ctx, principalID, a.account.Name)
+	}
 	if err != nil {
 		a.logger.WarnContext(ctx, "pairing request failed", "component", "telegram")
 		return true
@@ -124,7 +189,11 @@ func (a *Adapter) tryPairing(ctx context.Context, msg *message, reach authorAcce
 	var reply string
 	switch result.Outcome {
 	case access.PairingOutcomeIssued:
-		reply = definition.FormatMessage(auraagent.MessagePairingCode, auraagent.PairingCodePlaceholder, result.Code)
+		if (usedDetailed || definition.Bot != nil || a.access.Bots != nil) && strings.TrimSpace(definition.Messages[auraagent.MessagePairingCode]) == "" {
+			reply = definition.Message(auraagent.MessagePairingAskedOwner)
+		} else {
+			reply = definition.FormatMessage(auraagent.MessagePairingCode, auraagent.PairingCodePlaceholder, result.Code)
+		}
 	case access.PairingOutcomeLocked:
 		reply = definition.Message(auraagent.MessagePairingLocked)
 	default:
@@ -132,6 +201,152 @@ func (a *Adapter) tryPairing(ctx context.Context, msg *message, reach authorAcce
 	}
 	a.postNotice(ctx, msg.destination(), reply)
 	return true
+}
+
+func (a *Adapter) admitBotTurn(ctx context.Context, msg *message, envelope *runtimeingress.IngressEnvelope) dropReason {
+	if a.access.Bots == nil || principal.ParseClass(envelope.PrincipalClass) == principal.ClassOwner {
+		return ""
+	}
+	definition, ok := a.personaDefinition(envelope.AgentID)
+	if !ok || !definition.IsBot() {
+		return ""
+	}
+	displayName, username := telegramSenderNames(msg)
+	res, err := a.access.Bots.AdmitMessage(ctx, &access.BotAdmitRequest{
+		BotID:             envelope.AgentID,
+		PrincipalID:       envelope.PrincipalID,
+		Account:           a.account.Name,
+		DisplayName:       displayName,
+		Username:          username,
+		MessagesPerPerson: definition.BotMessagesPerPerson(),
+		SpendPerDayMicros: definition.BotSpendPerDayMicros(),
+		MaxPerMinute:      auraagent.DefaultBotPacePerMinute,
+		FirstMessage:      definition.BotFirstMessage(),
+	})
+	if err != nil {
+		a.logger.WarnContext(ctx, "bot admission check failed", "component", "telegram", "error", err)
+		return dropBudgetCheckFailed
+	}
+	coalesceKey := envelope.AgentID + "\x00" + envelope.PrincipalID
+	switch res.Outcome {
+	case access.BotOutcomeBlocked:
+		a.botCoalescer.Cancel(coalesceKey)
+		return dropBlocked
+	case access.BotOutcomeSilent:
+		a.botCoalescer.Cancel(coalesceKey)
+		return dropSilent
+	case access.BotOutcomeDailyLimit:
+		if res.ReplyText != "" {
+			a.postNotice(ctx, msg.destination(), res.ReplyText)
+		}
+		return dropBudgetExhausted
+	case access.BotOutcomeRateLimited:
+		envCopy := *envelope
+		envCopy.Parts = slices.Clone(envelope.Parts)
+		text := ""
+		if len(envelope.Parts) > 0 {
+			text = envelope.Parts[0].Text
+		}
+		a.botCoalescer.Add(coalesceKey, &envCopy, text, res.RetryAfter)
+		return dropRateLimited
+	default:
+		if res.DisclosureText != "" {
+			a.postNotice(ctx, msg.destination(), res.DisclosureText)
+		}
+		envelope.BudgetScopeKey = res.BudgetScopeKey
+		envelope.BudgetScopeCapMicros = res.BudgetScopeCapMicros
+		return ""
+	}
+}
+
+func (a *Adapter) flushCoalescedBotMessage(coalesceKey string, envelope *runtimeingress.IngressEnvelope, combinedText string) {
+	if a == nil || a.sink == nil || envelope == nil || strings.TrimSpace(combinedText) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), noticeTimeout)
+	defer cancel()
+
+	var dest destination
+	if len(envelope.ReplyContext) > 0 {
+		var ref replyReference
+		if err := json.Unmarshal(envelope.ReplyContext, &ref); err == nil && ref.ChatID != 0 {
+			dest = destination{chatID: ref.ChatID, threadID: ref.ThreadID}
+		}
+	}
+	envelope.Parts = []runtimeingress.InputPart{{Text: combinedText}}
+	envelope.ExternalID += ":coalesced"
+
+	held, _, handoffErr := a.handoffHeld(ctx, dest, combinedText, "", envelope)
+	if handoffErr != nil {
+		a.logger.WarnContext(ctx, "coalesced telegram handoff check failed", "component", "telegram", "error", handoffErr)
+		return
+	}
+	if held {
+		return
+	}
+	if a.haltGate != nil {
+		if halted, hErr := a.haltGate.IsHalted(ctx, principal.OwnerID); hErr != nil || halted {
+			if dest.chatID != 0 {
+				reply := auraagent.DefaultMessage(auraagent.MessageUnavailable)
+				if def, ok := a.personaDefinition(envelope.AgentID); ok {
+					if custom := def.Message(auraagent.MessageUnavailable); custom != "" {
+						reply = custom
+					}
+				}
+				if a.access.Bots != nil {
+					reply = a.resolveBotAwayNotice(ctx, envelope.AgentID, envelope.PrincipalID, reply)
+				}
+				if reply != "" {
+					a.postNotice(ctx, dest, reply)
+				}
+			}
+			return
+		}
+	}
+	if a.access.Bots != nil {
+		definition, ok := a.personaDefinition(envelope.AgentID)
+		if !ok || !definition.IsBot() {
+			return
+		}
+		res, err := a.access.Bots.AdmitMessage(ctx, &access.BotAdmitRequest{
+			BotID:             envelope.AgentID,
+			PrincipalID:       envelope.PrincipalID,
+			Account:           a.account.Name,
+			MessagesPerPerson: definition.BotMessagesPerPerson(),
+			SpendPerDayMicros: definition.BotSpendPerDayMicros(),
+			MaxPerMinute:      auraagent.DefaultBotPacePerMinute,
+			FirstMessage:      definition.BotFirstMessage(),
+		})
+		if err != nil {
+			a.logger.WarnContext(ctx, "coalesced telegram bot admission failed", "component", "telegram", "error", err)
+			return
+		}
+		switch res.Outcome {
+		case access.BotOutcomeBlocked, access.BotOutcomeSilent:
+			return
+		case access.BotOutcomeDailyLimit:
+			if res.ReplyText != "" && dest.chatID != 0 {
+				a.postNotice(ctx, dest, res.ReplyText)
+			}
+			return
+		case access.BotOutcomeRateLimited:
+			a.botCoalescer.Add(coalesceKey, envelope, combinedText, res.RetryAfter)
+			return
+		case access.BotOutcomeAllowed:
+			if res.DisclosureText != "" && dest.chatID != 0 {
+				a.postNotice(ctx, dest, res.DisclosureText)
+			}
+			envelope.BudgetScopeKey = res.BudgetScopeKey
+			envelope.BudgetScopeCapMicros = res.BudgetScopeCapMicros
+		}
+	}
+	if err := a.sessions.EnsureSession(ctx, envelope.ConversationID, envelope.PrincipalID, envelope.AgentID); err != nil {
+		a.logger.WarnContext(ctx, "coalesced telegram session ensure failed", "component", "telegram", "error", err)
+		return
+	}
+	if _, err := a.sink.Accept(ctx, envelope); err != nil {
+		a.logger.WarnContext(ctx, "coalesced telegram message delivery failed", "component", "telegram", "error", err)
+	}
 }
 
 func (a *Adapter) budgetDrop(ctx context.Context, target destination, envelope *runtimeingress.IngressEnvelope) dropReason {
@@ -173,31 +388,79 @@ func (a *Adapter) forgetMe(ctx context.Context, target destination, inv *command
 	a.postNotice(ctx, target, definition.Message(auraagent.MessageForgetmeDone))
 }
 
-func (a *Adapter) handoffHeld(ctx context.Context, target destination, text string, envelope *runtimeingress.IngressEnvelope) (held bool, reason dropReason) {
-	if a.access.Handoffs == nil || principal.ParseClass(envelope.PrincipalClass) == principal.ClassOwner {
-		return false, ""
-	}
-	state, err := a.access.Handoffs.Check(ctx, envelope.ConversationID)
+func (a *Adapter) checkHandoffState(ctx context.Context, sessionID string) (string, bool) {
+	state, err := a.access.Handoffs.Check(ctx, sessionID)
 	if err != nil {
 		a.logger.WarnContext(ctx, "handoff check failed", "component", "telegram")
-		return true, dropHandoffCheckFailed
+		return "", false
+	}
+	return state, true
+}
+
+func (a *Adapter) resolveBotAwayNotice(ctx context.Context, botID, principalID, reply string) string {
+	away, err := a.access.Bots.HandleAwayNotice(ctx, botID, principalID, reply)
+	if err != nil {
+		a.logger.WarnContext(ctx, "bot away notice failed", "component", "telegram", "error", err)
+		return ""
+	}
+	return away
+}
+
+func (a *Adapter) handoffHeld(ctx context.Context, target destination, text, displayName string, envelope *runtimeingress.IngressEnvelope) (held bool, reason dropReason, err error) {
+	if a.access.Handoffs == nil || principal.ParseClass(envelope.PrincipalClass) == principal.ClassOwner {
+		return false, "", nil
+	}
+	state, ok := a.checkHandoffState(ctx, envelope.ConversationID)
+	if !ok {
+		return true, dropHandoffCheckFailed, nil
 	}
 	switch state {
 	case access.HandoffStateOpen:
+		if a.access.HandoffMessages != nil {
+			if ensureErr := a.sessions.EnsureSession(ctx, envelope.ConversationID, envelope.PrincipalID, envelope.AgentID); ensureErr != nil {
+				return true, dropHandoffPersistFailed, fault.Wrap(ErrorCodeIntakeFailed, "handoff session is not ensurable", ensureErr)
+			}
+			_, hasApp, persistErr := a.access.HandoffMessages.RecordVisitorMessage(ctx, &access.HandoffVisitorMessage{
+				SessionID:      envelope.ConversationID,
+				PrincipalID:    envelope.PrincipalID,
+				AgentID:        envelope.AgentID,
+				Account:        a.account.Name,
+				Channel:        principal.ChannelTelegram,
+				DisplayName:    displayName,
+				Text:           text,
+				IdempotencyKey: envelope.Source + ":" + envelope.ExternalID,
+				ReceivedAt:     envelope.ReceivedAt,
+			})
+			if persistErr != nil {
+				a.logger.WarnContext(ctx, "handoff visitor message persistence failed", "component", "telegram", "error", persistErr)
+				return true, dropHandoffPersistFailed, fault.Wrap(ErrorCodeIntakeFailed, "handoff visitor message persistence failed", persistErr)
+			}
+			if !hasApp {
+				if ownerChat, ok := a.ownerChatID(); ok {
+					forward := "handoff · session " + envelope.ConversationID + "\n" + envelope.PrincipalID + ": " + status.TruncateRunes(strings.TrimSpace(text), handoffForwardRunes)
+					a.postNotice(ctx, destination{chatID: ownerChat}, forward)
+				}
+			}
+			return true, "", nil
+		}
 		ownerChat, ok := a.ownerChatID()
 		if !ok {
 			a.logger.WarnContext(ctx, "handoff forward failed", "component", "telegram")
-			return true, dropHandoffForwardFailed
+			return true, dropHandoffForwardFailed, nil
 		}
 		forward := "handoff · session " + envelope.ConversationID + "\n" + envelope.PrincipalID + ": " + status.TruncateRunes(strings.TrimSpace(text), handoffForwardRunes)
 		a.postNotice(ctx, destination{chatID: ownerChat}, forward)
-		return true, ""
+		return true, "", nil
 	case access.HandoffStateExpired:
 		definition, _ := a.personaDefinition(envelope.AgentID)
-		a.postNotice(ctx, target, definition.Message(auraagent.MessageHandoffClosed))
-		return false, ""
+		noticeKey := auraagent.MessageHandoffClosed
+		if a.access.HandoffMessages != nil || definition.Bot != nil {
+			noticeKey = auraagent.MessageHandoffTimeoutClosed
+		}
+		a.postNotice(ctx, target, definition.Message(noticeKey))
+		return false, "", nil
 	default:
-		return false, ""
+		return false, "", nil
 	}
 }
 

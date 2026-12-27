@@ -10,25 +10,28 @@ import (
 type dropReason string
 
 const (
-	dropAuthorBot          dropReason = access.DropAuthorBot
-	dropMessageType        dropReason = "message_type"
-	dropEmptyContent       dropReason = access.DropEmptyContent
-	dropAuthorNotAllowed   dropReason = access.DropAuthorNotAllowed
-	dropGuildNotAllowed    dropReason = "guild_not_allowed"
-	dropChannelNotAllowed  dropReason = "channel_not_allowed"
-	dropNotMentioned       dropReason = access.DropNotMentioned
-	dropDMsDisabled        dropReason = "dms_disabled"
-	dropPairing            dropReason = access.DropPairing
-	dropThreadProbeFailed  dropReason = "thread_probe_failed"
-	dropThreadForeign      dropReason = "thread_foreign"
-	dropThreadUnresolved   dropReason = "thread_unresolved"
-	dropPersonaUnrouted    dropReason = access.DropPersonaUnrouted
-	dropAudience           dropReason = access.DropAudience
-	dropPersonaEvalMissing dropReason = access.DropPersonaEvalMissing
-	dropRateLimited        dropReason = access.DropRateLimited
-	dropBudgetExhausted    dropReason = access.DropBudgetExhausted
-	dropBudgetCheckFailed  dropReason = access.DropBudgetCheckFailed
-	dropAttachmentFailed   dropReason = "attachment_failed"
+	dropAuthorBot            dropReason = access.DropAuthorBot
+	dropMessageType          dropReason = "message_type"
+	dropEmptyContent         dropReason = access.DropEmptyContent
+	dropAuthorNotAllowed     dropReason = access.DropAuthorNotAllowed
+	dropGuildNotAllowed      dropReason = "guild_not_allowed"
+	dropChannelNotAllowed    dropReason = "channel_not_allowed"
+	dropNotMentioned         dropReason = access.DropNotMentioned
+	dropDMsDisabled          dropReason = "dms_disabled"
+	dropPairing              dropReason = access.DropPairing
+	dropThreadProbeFailed    dropReason = "thread_probe_failed"
+	dropThreadForeign        dropReason = "thread_foreign"
+	dropThreadUnresolved     dropReason = "thread_unresolved"
+	dropPersonaUnrouted      dropReason = access.DropPersonaUnrouted
+	dropAudience             dropReason = access.DropAudience
+	dropPersonaEvalMissing   dropReason = access.DropPersonaEvalMissing
+	dropRateLimited          dropReason = access.DropRateLimited
+	dropBudgetExhausted      dropReason = access.DropBudgetExhausted
+	dropBudgetCheckFailed    dropReason = access.DropBudgetCheckFailed
+	dropBlocked              dropReason = access.DropBlocked
+	dropSilent               dropReason = access.DropSilent
+	dropHandoffPersistFailed dropReason = access.DropHandoffPersistFailed
+	dropAttachmentFailed     dropReason = "attachment_failed"
 )
 
 const (

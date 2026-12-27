@@ -21,6 +21,8 @@ const (
 	MeshScopeNodeLocal       = "node_local"
 	DraftMasterKeySecretName = "server_draft_master_key"
 	DraftMasterKeySize       = 32
+	BotBlockPepperSecretName = "bot_block_pepper"
+	BotBlockPepperSize       = 32
 )
 
 type SecretUsage struct {
@@ -125,6 +127,10 @@ func (s *SecretStore) PutTx(txCtx context.Context, name, value, meshScope, actor
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	return s.putTxLocked(txCtx, name, value, meshScope, actor)
+}
+
+func (s *SecretStore) putTxLocked(txCtx context.Context, name, value, meshScope, actor string) (SecretMeta, error) {
 	conn := dbsqlite.Conn(txCtx, s.db)
 	keyVersion := 1
 	var existingVersion int
@@ -433,6 +439,54 @@ func (s *SecretStore) RotateKEK(ctx context.Context, newKEK []byte, actor string
 	return rotated, nil
 }
 
+func (s *SecretStore) GetOrCreateBotBlockPepper(ctx context.Context) ([]byte, error) {
+	if s == nil || s.db == nil {
+		return nil, errorf(ErrorCodeUnavailable, "secret store is unavailable")
+	}
+	var pepper []byte
+	err := dbsqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+
+		var env secret.Envelope
+		scanErr := dbsqlite.Conn(txCtx, s.db).QueryRowContext(txCtx, `
+			SELECT wrapped_dek, dek_nonce, ciphertext, value_nonce, key_version, fingerprint
+			FROM secret_vault
+			WHERE name = ?`, BotBlockPepperSecretName,
+		).Scan(&env.WrappedDEK, &env.DEKNonce, &env.Ciphertext, &env.ValueNonce, &env.KeyVersion, &env.Fingerprint)
+		if scanErr == nil {
+			plain, decErr := secret.EnvelopeDecrypt(s.kek, BotBlockPepperSecretName, &env)
+			if decErr != nil {
+				return decErr
+			}
+			raw, b64Err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(plain)))
+			if b64Err != nil || len(raw) != BotBlockPepperSize {
+				return errorf(ErrorCodeUnavailable, "corrupt bot block pepper in secret vault")
+			}
+			pepper = raw
+			return nil
+		}
+		if !errors.Is(scanErr, sql.ErrNoRows) {
+			return wrapError(ErrorCodeUnavailable, "read bot block pepper", scanErr)
+		}
+
+		raw := make([]byte, BotBlockPepperSize)
+		if _, randErr := rand.Read(raw); randErr != nil {
+			return fmt.Errorf("generate bot block pepper: %w", randErr)
+		}
+		encoded := base64.StdEncoding.EncodeToString(raw)
+		if _, putErr := s.putTxLocked(txCtx, BotBlockPepperSecretName, encoded, MeshScopeGlobal, "system"); putErr != nil {
+			return putErr
+		}
+		pepper = raw
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return pepper, nil
+}
+
 func (s *SecretStore) GetOrCreateDraftMasterKey(ctx context.Context) (rawKey []byte, keyVersion int, err error) {
 	if s == nil || s.db == nil {
 		return nil, 0, errorf(ErrorCodeUnavailable, "secret store is unavailable")
@@ -469,7 +523,7 @@ func (s *SecretStore) GetOrCreateDraftMasterKey(ctx context.Context) (rawKey []b
 			return fmt.Errorf("generate draft master key: %w", randErr)
 		}
 		encoded := base64.StdEncoding.EncodeToString(raw)
-		meta, putErr := s.PutTx(txCtx, DraftMasterKeySecretName, encoded, MeshScopeNodeLocal, "system")
+		meta, putErr := s.putTxLocked(txCtx, DraftMasterKeySecretName, encoded, MeshScopeNodeLocal, "system")
 		if putErr != nil {
 			return putErr
 		}

@@ -97,6 +97,7 @@ type EventFilter struct {
 	Kind          string
 	IDPrefix      string
 	Limit         int
+	Tail          bool
 }
 
 type SessionTurn struct {

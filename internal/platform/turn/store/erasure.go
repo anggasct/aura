@@ -44,13 +44,24 @@ func (e *SessionEraser) ErasePrincipal(ctx context.Context, state *principal.Era
 	if err := state.Record(line, count); err != nil {
 		return err
 	}
-	if !scope.Apply || count == 0 {
+	if !scope.Apply {
 		return nil
 	}
 	if !e.runSessions {
-		if err := deleteOwnedSessionsBottomUp(ctx, conn, scope.PrincipalID); err != nil {
-			return err
+		if count > 0 {
+			if err := deleteOwnedSessionsBottomUp(ctx, conn, scope.PrincipalID); err != nil {
+				return err
+			}
 		}
+		if _, err := conn.ExecContext(ctx,
+			`DELETE FROM runtime_event WHERE kind = ? AND json_valid(payload_json) AND json_extract(payload_json, '$.principal_id') = ?`,
+			principal.AccessOwnerActionEventKind, scope.PrincipalID,
+		); err != nil {
+			return classify(fmt.Errorf("erase principal owner actions: %w", err))
+		}
+		return nil
+	}
+	if count == 0 {
 		return nil
 	}
 	if _, err := conn.ExecContext(ctx, deleteQuery, scope.PrincipalID); err != nil {

@@ -99,6 +99,8 @@ type Executor struct {
 	clock                   func() time.Time
 	hooks                   hooks.Evaluator
 	projectResolver         TurnProjectResolver
+	botBudgetLoc            *time.Location
+	botSpendCapLookup       func(ctx context.Context, botID string, now time.Time) (int64, int)
 }
 
 type TurnProjectResolver interface {
@@ -218,6 +220,14 @@ func WithHooks(eval hooks.Evaluator) ExecutorOption {
 func WithProjectResolver(resolver TurnProjectResolver) ExecutorOption {
 	return func(e *Executor) error {
 		e.projectResolver = resolver
+		return nil
+	}
+}
+
+func WithBotBudgetResolver(loc *time.Location, lookup func(ctx context.Context, botID string, now time.Time) (int64, int)) ExecutorOption {
+	return func(e *Executor) error {
+		e.botBudgetLoc = loc
+		e.botSpendCapLookup = lookup
 		return nil
 	}
 }
@@ -579,11 +589,40 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 		if scopeKey == "" && hasExistingAttr {
 			scopeKey = existingAttr.ScopeKey
 		}
+		scopeCapMicros := req.BudgetScopeCapMicros
+		if scopeCapMicros == 0 && hasExistingAttr {
+			scopeCapMicros = existingAttr.ScopeCapMicros
+		}
+		scopeUnpricedMaxRuns := 0
+		if hasExistingAttr {
+			scopeUnpricedMaxRuns = existingAttr.ScopeUnpricedMaxRuns
+		}
 		if scopeKey == "" && req.Origin == turn.OriginSchedule {
 			if strings.TrimSpace(req.JobID) != "" {
 				scopeKey = "cron:" + strings.TrimSpace(req.JobID)
 			} else if strings.HasPrefix(req.SessionID, "cron:") {
 				scopeKey = req.SessionID
+			}
+		}
+		if scopeKey == "" && definition.IsBot() && req.PrincipalClass != principal.ClassOwner {
+			loc := x.botBudgetLoc
+			if loc == nil && x.ledger != nil {
+				loc = x.ledger.Location()
+			}
+			scopeKey = usage.BotScopeKey(definition.ID, x.now(), loc)
+		}
+		if usage.IsBotScopeKey(scopeKey) {
+			if x.botSpendCapLookup != nil {
+				lookedUpCap, lookedUpUnpriced := x.botSpendCapLookup(runCtx, definition.ID, x.now())
+				if lookedUpCap > 0 {
+					scopeCapMicros = lookedUpCap
+				}
+				if lookedUpUnpriced > 0 {
+					scopeUnpricedMaxRuns = lookedUpUnpriced
+				}
+			}
+			if scopeCapMicros <= 0 {
+				scopeCapMicros = definition.BotSpendPerDayMicros()
 			}
 		}
 		groupKey := req.BudgetGroupKey
@@ -595,13 +634,15 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 			sessionID = existingAttr.SessionID
 		}
 		runCtx = usage.WithAttribution(runCtx, &usage.Attribution{
-			AgentID:        definition.ID,
-			PrincipalID:    req.PrincipalID,
-			PrincipalClass: string(req.PrincipalClass),
-			BudgetPool:     budgetPool,
-			ScopeKey:       scopeKey,
-			GroupKey:       groupKey,
-			SessionID:      sessionID,
+			AgentID:              definition.ID,
+			PrincipalID:          req.PrincipalID,
+			PrincipalClass:       string(req.PrincipalClass),
+			BudgetPool:           budgetPool,
+			ScopeKey:             scopeKey,
+			ScopeCapMicros:       scopeCapMicros,
+			ScopeUnpricedMaxRuns: scopeUnpricedMaxRuns,
+			GroupKey:             groupKey,
+			SessionID:            sessionID,
 		})
 		capability := x.lookupCapabilities(modelName, resolvedModel)
 		if _, isAdaptive := resolvedModel.(*auramodel.AdaptiveRouteAdapter); !isAdaptive {
@@ -919,9 +960,13 @@ func (x *Executor) buildLoopWithModel(ctx context.Context, sessionService *Sessi
 		if scopeKey == "" && hasExistingAttr {
 			scopeKey = existingAttr.ScopeKey
 		}
+		var scopeCapMicros int64
+		var scopeUnpricedMaxRuns int
 		groupKey := ""
 		sessionID := extra.sessionID
 		if hasExistingAttr {
+			scopeCapMicros = existingAttr.ScopeCapMicros
+			scopeUnpricedMaxRuns = existingAttr.ScopeUnpricedMaxRuns
 			groupKey = existingAttr.GroupKey
 			if sessionID == "" {
 				sessionID = existingAttr.SessionID
@@ -929,13 +974,15 @@ func (x *Executor) buildLoopWithModel(ctx context.Context, sessionService *Sessi
 		}
 		resolvedID := cmp.Or(modelDefID, x.modelDefinitionID)
 		wrapped, werr := usage.NewBudgeted(model, x.ledger, resolvedID, &usage.Attribution{
-			AgentID:        definition.ID,
-			PrincipalID:    access.principalID,
-			PrincipalClass: string(access.class),
-			BudgetPool:     budgetPool,
-			ScopeKey:       scopeKey,
-			GroupKey:       groupKey,
-			SessionID:      sessionID,
+			AgentID:              definition.ID,
+			PrincipalID:          access.principalID,
+			PrincipalClass:       string(access.class),
+			BudgetPool:           budgetPool,
+			ScopeKey:             scopeKey,
+			ScopeCapMicros:       scopeCapMicros,
+			ScopeUnpricedMaxRuns: scopeUnpricedMaxRuns,
+			GroupKey:             groupKey,
+			SessionID:            sessionID,
 		}, x.logger)
 		if werr != nil {
 			return nil, fmt.Errorf("wrap model with budget: %w", werr)

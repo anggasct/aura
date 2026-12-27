@@ -12581,7 +12581,7 @@
         {
           "name": "channel",
           "kind": "enum",
-          "required": true,
+          "required": false,
           "enum": [
             "discord",
             "telegram"
@@ -12590,9 +12590,16 @@
         {
           "name": "code",
           "kind": "string",
-          "required": true,
+          "required": false,
           "min_length": 1,
           "max_length": 64
+        },
+        {
+          "name": "id",
+          "kind": "string",
+          "required": false,
+          "min_length": 1,
+          "max_length": 128
         }
       ],
       "output": {
@@ -12600,7 +12607,8 @@
         "fields": [
           "principal",
           "account",
-          "channel"
+          "channel",
+          "bot"
         ]
       }
     },
@@ -12632,6 +12640,43 @@
       }
     },
     {
+      "id": "pairing.deny",
+      "group": "pairing",
+      "exposure": "owner",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "block",
+          "kind": "boolean",
+          "required": false
+        },
+        {
+          "name": "id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 128
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "id",
+          "principal",
+          "account",
+          "bot",
+          "blocked"
+        ]
+      }
+    },
+    {
       "id": "pairing.list",
       "group": "pairing",
       "exposure": "owner",
@@ -12649,7 +12694,12 @@
         "fields": [
           "account",
           "principal",
-          "expires"
+          "expires",
+          "id",
+          "bot",
+          "display_name",
+          "username",
+          "first_message"
         ]
       }
     },

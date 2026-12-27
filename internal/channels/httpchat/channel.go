@@ -25,6 +25,7 @@ type Deps struct {
 	Personas              Personas
 	Runtime               turn.AgentRuntime
 	Access                access.Settings
+	KeyBudgets            KeyBudgetChecker
 	Approvals             *approval.OwnerRoute
 	ApprovalCards         durable.ApprovalCardStore
 	ApprovalResolver      durable.ApprovalResolver
@@ -34,6 +35,7 @@ type Deps struct {
 	A2A                   A2AHandler
 	Speech                *SpeechDeps
 	HaltGate              halt.Gate
+	Location              *time.Location
 	AnswerTexts           func(events []turn.Event) []string
 	ShutdownGrace         time.Duration
 	Logger                *slog.Logger
@@ -51,8 +53,12 @@ func New(deps *Deps) (*Server, error) {
 		Sessions:           deps.Sessions,
 		Personas:           deps.Personas,
 		Budgets:            deps.Access.Budgets,
+		KeyBudgets:         deps.KeyBudgets,
 		Evals:              deps.Access.Evals,
 		Handoffs:           deps.Access.Handoffs,
+		HandoffMessages:    deps.Access.HandoffMessages,
+		Bots:               deps.Access.Bots,
+		Location:           deps.Location,
 		Approvals:          deps.Approvals,
 		Speech:             deps.Speech,
 		Denied:             deps.Access.Denied,

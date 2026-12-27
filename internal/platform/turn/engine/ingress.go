@@ -81,17 +81,19 @@ func turnRequestFromEnvelope(env *runtimeingress.IngressEnvelope) (*turn.TurnReq
 		return nil, errors.Join(problems...)
 	}
 	return &turn.TurnRequest{
-		SessionID:      env.ConversationID,
-		PrincipalID:    env.PrincipalID,
-		PrincipalClass: principal.ParseClass(env.PrincipalClass),
-		Origin:         turn.Origin(env.Source),
-		Parts:          env.Parts,
-		ReplyContext:   env.ReplyContext,
-		IdempotencyKey: env.ExternalID,
-		TraceParent:    env.TraceParent,
-		AgentID:        env.AgentID,
-		Skill:          env.Skill,
-		TierHint:       env.TierHint,
-		EffortHint:     env.EffortHint,
+		SessionID:            env.ConversationID,
+		PrincipalID:          env.PrincipalID,
+		PrincipalClass:       principal.ParseClass(env.PrincipalClass),
+		Origin:               turn.Origin(env.Source),
+		Parts:                env.Parts,
+		ReplyContext:         env.ReplyContext,
+		IdempotencyKey:       env.ExternalID,
+		TraceParent:          env.TraceParent,
+		AgentID:              env.AgentID,
+		Skill:                env.Skill,
+		TierHint:             env.TierHint,
+		EffortHint:           env.EffortHint,
+		BudgetScopeKey:       env.BudgetScopeKey,
+		BudgetScopeCapMicros: env.BudgetScopeCapMicros,
 	}, nil
 }

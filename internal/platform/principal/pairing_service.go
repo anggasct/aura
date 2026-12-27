@@ -17,9 +17,9 @@ const (
 
 	pairingCodeLength      = 8
 	pairingCodeAlphabet    = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-	pairingCodeTTL         = time.Hour
+	pairingCodeTTL         = 7 * 24 * time.Hour
 	pairingRequestCooldown = 10 * time.Minute
-	pairingPendingCap      = 5
+	pairingPendingCap      = 20
 	pairingLockoutFailures = 5
 	pairingLockoutWindow   = time.Hour
 	pairingLockoutDuration = time.Hour
@@ -28,6 +28,17 @@ const (
 type PairingResult struct {
 	Outcome string
 	Code    string
+	ID      string
+}
+
+type PairingRequestInput struct {
+	PrincipalID  string
+	Account      string
+	BotID        string
+	DisplayName  string
+	Username     string
+	FirstMessage string
+	ReplyContext string
 }
 
 type PairingObserver func(ctx context.Context, outcome string)
@@ -67,11 +78,21 @@ func (p *PairingService) Granted(ctx context.Context, principalID, account strin
 }
 
 func (p *PairingService) Request(ctx context.Context, principalID, account string) (PairingResult, error) {
+	return p.RequestWithDetails(ctx, &PairingRequestInput{
+		PrincipalID: principalID,
+		Account:     account,
+	})
+}
+
+func (p *PairingService) RequestWithDetails(ctx context.Context, input *PairingRequestInput) (PairingResult, error) {
 	if p == nil || p.pairings == nil || p.grants == nil {
 		return PairingResult{}, errNilArgument("pairing store")
 	}
+	if input == nil {
+		return PairingResult{}, errNilArgument("pairing request input")
+	}
 	now := p.now().UTC()
-	channel, _, _ := strings.Cut(principalID, ":")
+	channel, _, _ := strings.Cut(input.PrincipalID, ":")
 	if _, locked, err := PairingLock(ctx, p.pairings, channel, now); err != nil {
 		return PairingResult{}, err
 	} else if locked {
@@ -84,15 +105,23 @@ func (p *PairingService) Request(ctx context.Context, principalID, account strin
 	if err != nil {
 		return PairingResult{}, err
 	}
-	outcome, err := p.pairings.Issue(ctx, &PairingIssue{
+	issue := &PairingIssue{
+		ID:            NewPairingRequestID(),
 		CodeSHA256:    PairingCodeDigest(code),
-		PrincipalID:   principalID,
-		Account:       account,
+		PrincipalID:   input.PrincipalID,
+		Account:       input.Account,
+		BotID:         input.BotID,
+		DisplayName:   input.DisplayName,
+		Username:      input.Username,
+		FirstMessage:  input.FirstMessage,
+		ReplyContext:  input.ReplyContext,
 		Now:           now,
 		TTL:           pairingCodeTTL,
 		Cooldown:      pairingRequestCooldown,
 		MaxPerAccount: pairingPendingCap,
-	})
+		MaxPerBot:     pairingPendingCap,
+	}
+	outcome, err := p.pairings.Issue(ctx, issue)
 	if err != nil {
 		return PairingResult{}, err
 	}
@@ -100,12 +129,12 @@ func (p *PairingService) Request(ctx context.Context, principalID, account strin
 		if p.onRequest != nil {
 			p.onRequest(ctx, PairingOutcomePending)
 		}
-		return PairingResult{Outcome: PairingOutcomePending}, nil
+		return PairingResult{Outcome: PairingOutcomePending, ID: issue.ID}, nil
 	}
 	if p.onRequest != nil {
 		p.onRequest(ctx, PairingOutcomeIssued)
 	}
-	return PairingResult{Outcome: PairingOutcomeIssued, Code: code}, nil
+	return PairingResult{Outcome: PairingOutcomeIssued, Code: code, ID: issue.ID}, nil
 }
 
 func NewPairingCode() (string, error) {

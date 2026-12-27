@@ -35,6 +35,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/attachments"
 	"github.com/anggasct/aura/internal/modules/avatar"
+	"github.com/anggasct/aura/internal/modules/bots"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/browser/dist"
@@ -1188,6 +1189,10 @@ type serverBuild struct {
 	clarificationStore       *durablesqlite.ClarificationStore
 	clarificationResolver    *durablesqlite.ClarificationResolver
 	clarificationBridge      *durableClarificationBridge
+	botsMod                  *bots.Module
+	handoffMod               *handoff.Module
+	handoffGate              *lateHandoffGate
+	handoffMessages          *lateHandoffMessageStore
 }
 
 type chatPresentation struct {
@@ -2083,6 +2088,18 @@ func (b *build) buildKernel(ctx context.Context) error {
 		}),
 		harness.WithMicroCompactObserver(microCompactRecorder),
 		harness.WithProjectResolver(b.projectResolver),
+		harness.WithBotBudgetResolver(ownerLocation(b.cfg), func(ctx context.Context, botID string, now time.Time) (int64, int) {
+			if b.server != nil && b.server.botsMod != nil && b.server.botsMod.Service() != nil {
+				baseSpend := auraagent.DefaultBotSpendPerDayMicros
+				if def, ok := registry.Lookup(botID); ok {
+					baseSpend = def.BotSpendPerDayMicros()
+				}
+				if capMicros, unpriced, err := b.server.botsMod.Service().EffectiveSpendCap(ctx, botID, baseSpend, now); err == nil {
+					return capMicros, unpriced
+				}
+			}
+			return 0, 0
+		}),
 		ownerContextOption(ctx, b.cfg.Owner, b.logger))
 	return nil
 }
@@ -2258,7 +2275,67 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 	}
 	s.commandDispatcher = dispatcher
 	s.reviewerUndo = &lateReviewerUndo{}
-	built, err := buildServerChannelsWithSpeech(ctx, cfg, personaRouter, db, b.artifactRoot, meters, s.erasureRuns, dispatcher, b.logger, b.sharedVisionService(), b.speechIntake, b.speechService, voiceNativeActive(b.result.CapabilityReport), b.liveVoiceRouter, s.reviewerUndo.Handle, b.haltGate)
+	s.inboxHooks = inbox.NewSourceHooks()
+	s.handoffGate = &lateHandoffGate{}
+	s.handoffMessages = &lateHandoffMessageStore{}
+	botsMod, err := buildBotsModule(
+		ctx,
+		cfg,
+		db,
+		nil,
+		b.sharedSecretVault(),
+		b.ledger,
+		b.logger,
+		func(nCtx context.Context, botID, principalID, displayName string, until time.Time) {
+			if s.inboxHooks != nil {
+				s.inboxHooks.Emit(principal.OwnerID)
+			}
+			if s.appPush != nil {
+				label := cmp.Or(displayName, principalID)
+				_ = s.appPush.Notify(nCtx, &appdevice.NotifyRequest{
+					OwnerID:     principal.OwnerID,
+					EventType:   appdevice.PushEventProactiveAlert,
+					RefID:       "bot-silent:" + botID + ":" + principalID,
+					Title:       label + " muted for 24h",
+					Text:        "Sent over 100 messages past the limit on " + botID + ".",
+					Priority:    appdevice.PushPriorityNormal,
+					CollapseKey: "bot-silent:" + botID + ":" + principalID,
+				})
+			}
+		},
+		func(nCtx context.Context, botID string, capMicros int64) {
+			if s.inboxHooks != nil {
+				s.inboxHooks.Emit(principal.OwnerID)
+			}
+			if s.appPush != nil {
+				_ = s.appPush.Notify(nCtx, &appdevice.NotifyRequest{
+					OwnerID:     principal.OwnerID,
+					EventType:   appdevice.PushEventProactiveAlert,
+					RefID:       "bot-spend:" + botID + ":" + usage.DayWindow(b.clock.Now(), ownerLocation(cfg)),
+					Title:       botID + " reached its daily limit",
+					Text:        "Daily spending limit reached for this bot.",
+					Priority:    appdevice.PushPriorityNormal,
+					CollapseKey: "bot-spend:" + botID,
+				})
+			}
+		},
+	)
+	if err != nil {
+		return toolWiring{}, err
+	}
+	s.botsMod = botsMod
+	built, err := buildServerChannelsWithOptions(ctx, cfg, personaRouter, db, b.artifactRoot, meters, s.erasureRuns, dispatcher, b.logger, &serverChannelExtra{
+		sharedVision:    b.sharedVisionService(),
+		speechIntake:    b.speechIntake,
+		speechService:   b.speechService,
+		liveVoiceActive: voiceNativeActive(b.result.CapabilityReport),
+		liveVoiceRouter: b.liveVoiceRouter,
+		reviewerUndo:    s.reviewerUndo.Handle,
+		haltGate:        b.haltGate,
+		botsGate:        newBotGateAdapter(botsMod.Service()),
+		handoffGate:     s.handoffGate,
+		handoffMessages: s.handoffMessages,
+	})
 	if err != nil {
 		return toolWiring{}, err
 	}
@@ -2437,20 +2514,80 @@ func (b *build) buildServerTools(ctx context.Context) error {
 	if cfg.Access != nil {
 		handoffTimeout = time.Duration(cfg.Access.HandoffTimeout)
 	}
+	handoffLeaderGate, _ := b.meshLeaderGate()
 	handoffOps := handoffOperationDeps(cfg, db, nil, b.registry, b.logger)
 	handoffMod, err := handoff.New(&handoff.ModuleDeps{
 		DB:            db,
 		Notifiers:     notifiers,
+		LeaderGate:    handoffLeaderGate,
 		Timeout:       handoffTimeout,
 		Deliver:       handoffOps.Deliver,
 		PersonaAuthor: handoffOps.PersonaAuthor,
 		ClosedMessage: handoffOps.ClosedMessage,
-		AppendReply:   handoffOps.AppendReply,
-		RecordAction:  handoffOps.RecordAction,
-		Logger:        handoffOps.Logger,
+		TimeoutMessage: func(agentID string) string {
+			definition, _ := b.registry.Lookup(agentID)
+			return definition.Message(auraagent.MessageHandoffTimeoutClosed)
+		},
+		AppendReply:  handoffOps.AppendReply,
+		RecordAction: handoffOps.RecordAction,
+		OnChanged: func(context.Context) {
+			if s.inboxHooks != nil {
+				s.inboxHooks.Emit(principal.OwnerID)
+			}
+		},
+		OnTimedOut: func(nCtx context.Context, h *handoff.Handoff) {
+			if s.inboxHooks != nil {
+				s.inboxHooks.Emit(principal.OwnerID)
+			}
+			if s.appPush != nil && h != nil {
+				label := h.PrincipalID
+				if s.botsMod != nil && s.botsMod.Store() != nil {
+					if person, ok, pErr := s.botsMod.Store().GetPerson(nCtx, h.AgentID, h.PrincipalID); pErr == nil && ok {
+						label = cmp.Or(person.DisplayName, person.Username, label)
+					}
+				}
+				_ = s.appPush.Notify(nCtx, &appdevice.NotifyRequest{
+					OwnerID:     principal.OwnerID,
+					EventType:   appdevice.PushEventProactiveAlert,
+					RefID:       "handoff-timeout:" + h.SessionID,
+					Title:       label + " waited for a day",
+					Text:        "The bot took back over after 24 hours without a reply.",
+					Priority:    appdevice.PushPriorityNormal,
+					CollapseKey: "visitor:" + h.SessionID,
+				})
+			}
+		},
+		OnVisitorMessage: func(nCtx context.Context, msg *handoff.VisitorMessage, _ *handoff.Handoff) {
+			if s.inboxHooks != nil {
+				s.inboxHooks.Emit(principal.OwnerID)
+			}
+			if s.appPush != nil && msg != nil {
+				label := cmp.Or(msg.DisplayName, msg.PrincipalID, "Visitor")
+				_ = s.appPush.Notify(nCtx, &appdevice.NotifyRequest{
+					OwnerID:     principal.OwnerID,
+					EventType:   appdevice.PushEventProactiveAlert,
+					RefID:       "visitor-msg:" + msg.SessionID,
+					Title:       "New message from " + label,
+					Text:        principal.TruncatePreview(msg.Text, 160),
+					Priority:    appdevice.PushPriorityTimeSensitive,
+					CollapseKey: "visitor:" + msg.SessionID,
+				})
+			}
+		},
+		HasConnectedApp: func(cCtx context.Context) bool {
+			return hasConnectedAppDevice(cCtx, s.appStore, b.clock.Now())
+		},
+		Logger: handoffOps.Logger,
 	})
 	if err != nil {
 		return err
+	}
+	s.handoffMod = handoffMod
+	if s.handoffGate != nil {
+		s.handoffGate.bind(handoffMod.Gate())
+	}
+	if s.handoffMessages != nil {
+		s.handoffMessages.bind(handoffMod.Messages())
 	}
 	if err := b.registerModule("handoff", handoffMod); err != nil {
 		return err
@@ -2694,7 +2831,9 @@ func (b *build) buildTurnRuntime() error {
 		if updStore, uErr := inbox.NewUpdateStore(b.db, b.clock.Now); uErr == nil {
 			b.server.inboxUpdates = updStore
 		}
-		b.server.inboxHooks = inbox.NewSourceHooks()
+		if b.server.inboxHooks == nil {
+			b.server.inboxHooks = inbox.NewSourceHooks()
+		}
 		var updSink appdevice.InboxUpdateSink
 		if b.server.inboxUpdates != nil {
 			updSink = &inboxUpdateSinkAdapter{
@@ -2786,6 +2925,20 @@ func (b *build) buildTurnRuntime() error {
 		Channels:               channels,
 		SpeechReplySynthesizer: b.voiceMod.SpeechReplySynthesizer(),
 		HaltGate:               b.haltGate,
+		BotSpendExceeded: func(sCtx context.Context, agentID, principalID string, limitMicros int64) (string, bool) {
+			if b.server == nil || b.server.botsMod == nil || b.server.botsMod.Service() == nil {
+				return "", false
+			}
+			def, ok := b.registry.Lookup(agentID)
+			if !ok || !def.IsBot() {
+				return "", false
+			}
+			reply, _, err := b.server.botsMod.Service().HandleSpendExceeded(sCtx, agentID, principalID, limitMicros)
+			if err != nil {
+				return "", false
+			}
+			return reply, true
+		},
 	})
 	if err != nil {
 		return err
@@ -4154,7 +4307,20 @@ func (b *build) buildOperations() error {
 	if b.server != nil && b.server.erasureRuns != nil {
 		liveRuns = &liveRunCancellerAdapter{db: b.db, runs: b.server.erasureRuns}
 	}
-	principalOperations, err := buildPrincipalOperations(b.cfg, b.db, b.logger, b.turns, b.registry, liveRuns, b.artifactRoot)
+	var principalExtra *principalOpsExtra
+	if b.server != nil {
+		var botsSvc *bots.Service
+		if b.server.botsMod != nil {
+			botsSvc = b.server.botsMod.Service()
+		}
+		principalExtra = &principalOpsExtra{
+			botsSvc: botsSvc,
+			onApproved: func(aCtx context.Context, req *principal.PairingRequest) {
+				deliverApprovedPairingFirstMessage(aCtx, b.cfg, b.registry, botsSvc, b.engine, b.db, b.logger, req, nil)
+			},
+		}
+	}
+	principalOperations, err := buildPrincipalOperations(b.cfg, b.db, b.logger, b.turns, b.registry, liveRuns, b.artifactRoot, principalExtra)
 	if err != nil {
 		return err
 	}
@@ -4482,6 +4648,15 @@ func (b *build) buildProbe() error {
 	}
 	httpChat, httpChatChecks, err := buildHTTPChat(cfg, b.db, b.engine, b.registry, s.accessRecorder, s.ownerRoute, b.logger, func(deps *httpchat.Deps) {
 		deps.HaltGate = s.constitutionHaltGate
+		if s.botsMod != nil {
+			deps.Access.Bots = newBotGateAdapter(s.botsMod.Service())
+		}
+		if s.handoffGate != nil {
+			deps.Access.Handoffs = s.handoffGate
+		}
+		if s.handoffMessages != nil {
+			deps.Access.HandoffMessages = s.handoffMessages
+		}
 		if s.durableApprovals != nil {
 			deps.ApprovalCards = s.durableApprovals.Store()
 			deps.ApprovalResolver = s.durableApprovals.Resolver()
@@ -4515,6 +4690,8 @@ func (b *build) buildProbe() error {
 				Runtime:         b.engine,
 				Sessions:        deps.Sessions,
 				Budgets:         deps.Access.Budgets,
+				KeyBudgets:      deps.KeyBudgets,
+				Bots:            deps.Access.Bots,
 				Evals:           deps.Access.Evals,
 				Ledger:          &a2aTaskLedgerAdapter{store: s.federationMod.Store()},
 				AnswerTexts:     deps.AnswerTexts,
@@ -4815,6 +4992,7 @@ func (b *build) buildProbe() error {
 				storageDataRoot:    b.projectStore.StorageDataRoot(),
 				artifactRoot:       b.artifactRoot,
 				requestRestart:     s.listeners.RequestRestart,
+				botsMod:            s.botsMod,
 			},
 			b.logger,
 		)
@@ -5206,6 +5384,14 @@ func (b *build) bindErasureRuns() error {
 
 func (b *build) registerSweeps() error {
 	cfg, db, logger, artifactRoot := b.cfg, b.db, b.logger, b.artifactRoot
+	if b.server != nil && b.server.handoffMod != nil && b.server.handoffMod.Sweeper() != nil {
+		sweeper := b.server.handoffMod.Sweeper()
+		if err := b.group.Add(server.Background("handoff_sweeper", func(ctx context.Context) {
+			_ = sweeper.Run(ctx)
+		})); err != nil {
+			return err
+		}
+	}
 	if err := b.group.Add(server.Background("retention_sweeps", func(ctx context.Context) {
 		runRetentionSweeps(ctx, cfg, db, artifactRoot, logger)
 	})); err != nil {

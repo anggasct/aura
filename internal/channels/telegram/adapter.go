@@ -235,6 +235,7 @@ type Adapter struct {
 	holdMu        sync.Mutex
 	holds         map[int64]time.Time
 	latestPrivate latestInbound
+	botCoalescer  *access.Coalescer[*runtimeingress.IngressEnvelope]
 }
 
 func New(deps *Deps) (*Adapter, error) {
@@ -333,6 +334,7 @@ func New(deps *Deps) (*Adapter, error) {
 	}
 	adapter.state.Store(int32(stateDown))
 	adapter.fault.Store(faultNone)
+	adapter.botCoalescer = access.NewCoalescer(adapter.flushCoalescedBotMessage)
 	return adapter, nil
 }
 
@@ -385,6 +387,10 @@ func (a *Adapter) Start(ctx context.Context, sink runtimeingress.IngressSink) er
 		}
 	})
 	defer func() {
+		adapterStopCoalescer := a.botCoalescer
+		if adapterStopCoalescer != nil {
+			adapterStopCoalescer.Stop()
+		}
 		close(watchDone)
 		watchWG.Wait()
 		closeStop()

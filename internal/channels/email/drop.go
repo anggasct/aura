@@ -20,6 +20,9 @@ const (
 	dropAttachmentFailed      dropReason = "attachment_failed"
 	dropHandoffHeld           dropReason = "handoff_held"
 	dropHandoffCheckFailed    dropReason = "handoff_check_failed"
+	dropHandoffPersistFailed  dropReason = access.DropHandoffPersistFailed
+	dropBlocked               dropReason = access.DropBlocked
+	dropSilent                dropReason = access.DropSilent
 	dropAuthorNotAllowed      dropReason = access.DropAuthorNotAllowed
 	dropEmptyContent          dropReason = access.DropEmptyContent
 	dropPersonaUnrouted       dropReason = access.DropPersonaUnrouted

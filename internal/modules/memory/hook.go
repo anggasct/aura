@@ -8,6 +8,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/model"
+	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
@@ -44,9 +45,16 @@ func runAfterTurnProjection(ctx context.Context, service *Service, logger *slog.
 	return err
 }
 
+func isOwnerTurn(req *turn.TurnRequest) bool {
+	if req == nil {
+		return false
+	}
+	return req.PrincipalClass == principal.ClassOwner && principal.ClassForPrincipal(req.PrincipalID) == principal.ClassOwner
+}
+
 func runAfterTurn(ctx context.Context, service *Service, summaryModel *SummaryModel, summarizer Summarizer, logger *slog.Logger, req *turn.TurnRequest, events []turn.Event) error {
 	err := runAfterTurnProjection(ctx, service, logger, req, events)
-	if req != nil && summaryModel != nil && summarizer != nil {
+	if isOwnerTurn(req) && summaryModel != nil && summarizer != nil {
 		summaryCtx := model.EnsureSessionID(ctx, cmp.Or(req.SessionID, "bg:memory-summary"))
 		if _, _, summaryErr := service.SummarizeClosedRange(summaryCtx, req.PrincipalID, req.SessionID, summaryModel, summarizer); summaryErr != nil && logger != nil {
 			logger.WarnContext(ctx, "memory range summary failed", "error", summaryErr, "turn_id", req.TurnID)
@@ -60,7 +68,7 @@ func runAfterTurnAsync(ctx context.Context, service *Service, enqueuer SummaryEn
 		return nil
 	}
 	err := runAfterTurnProjection(ctx, service, logger, req, events)
-	if req != nil && enqueuer != nil {
+	if isOwnerTurn(req) && enqueuer != nil {
 		if !enqueuer.Enqueue(req.PrincipalID, req.SessionID) && logger != nil {
 			logger.DebugContext(ctx, "memory range summary queue full", "component", "memory", "session_id", req.SessionID, "turn_id", req.TurnID)
 		}

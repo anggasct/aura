@@ -9,8 +9,8 @@ All external channels are disabled by default. Turn on and configure any channel
 Aura separates people who message your bots into three clear permission tiers:
 
 - **Owner (You):** Full access to your projects, memory, profile, settings, and approvals.
-- **Trusted Contacts:** People you explicitly approve (via allowlists or DM pairing with `aura pairing`) who can chat with designated personas without seeing your private owner profile or owner memory.
-- **Public Users (Optional):** If you open a persona to others, you can set per-person token budgets, rate limits, operator handoff (`aura handoff`), and let users erase their own chat data with `/forgetme`.
+- **Trusted Contacts:** People you explicitly approve (via allowlists or pairing requests approved by request ID or code with `aura pairing`) who can chat with designated personas without seeing your private owner profile or owner memory.
+- **Public Users & Shared Bots:** Share a bot persona with customers or external visitors with per-person message limits, atomic daily dollar caps, peppered HMAC blocking, lossless owner takeover (`aura handoff`), `owner_as_visitor` preview testing, and self-service erasure with `/forgetme`. See [Bots for Other People](/guides/bots-for-other-people) for the full guide.
 
 You can create multiple personas and map specific bot accounts, servers, or chats to each persona under **Settings → Personas**. All approval requests always go exclusively to you—never to other chat users.
 
@@ -77,8 +77,8 @@ Give any persona its own email inbox under **Settings → Channels → Email**:
 
 If you want to connect Aura to an IDE plugin, third-party chat client, or custom script, enable the HTTP API under **Settings → Channels → HTTP**:
 
-- Create scoped API keys tied to specific personas using `aura apikey`.
-- Exposes standard `/v1/models` and streaming `/v1/chat/completions` endpoints locally on `127.0.0.1:8284` by default.
+- Create scoped API keys tied to specific personas using `aura apikey`. Keys with `0` budget or rate override inherit their bound bot's daily spend and pace limits rather than running uncapped.
+- Exposes standard `/v1/models` and streaming `/v1/chat/completions` endpoints locally on `127.0.0.1:8284` by default. While a session is handed over to the owner, incoming HTTP messages are stored atomically in the session history before returning `409 handoff_open`.
 
 ## Incoming Webhooks
 

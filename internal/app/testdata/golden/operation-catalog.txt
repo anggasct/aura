@@ -278,7 +278,8 @@ owner.rekey exposure=host risk=destructive commit=transactional fresh=false noti
 owner.whoami exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_owner_whoami
 pairing.approve exposure=owner risk=trust_grant commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 pairing.clear-pending exposure=owner risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
-pairing.list exposure=owner risk=read commit=none fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
+pairing.deny exposure=owner risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
+pairing.list exposure=owner risk=read commit=none fresh=false notice=false sink=false untrusted=true preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 pairing.revoke exposure=owner risk=change commit=transactional fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=false grant=- surfaces=cli,chat secret=- caps=- tool=-
 persona.eval exposure=agent risk=change commit=external fresh=false notice=false sink=false untrusted=false preview=false confirm=- network=true grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_persona_eval
 persona.eval-results exposure=agent risk=read commit=none fresh=false notice=false sink=false untrusted=true preview=false confirm=- network=false grant=- surfaces=cli,chat,agent secret=- caps=- tool=aura_persona_eval_results

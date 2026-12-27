@@ -11,9 +11,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anggasct/aura/internal/channels/kit/access"
 	"github.com/anggasct/aura/internal/channels/kit/approval"
 	"github.com/anggasct/aura/internal/channels/kit/media"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
+	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/halt"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -122,27 +124,62 @@ func (a *Adapter) handleUpdate(ctx context.Context, item *update) error {
 		return nil
 	}
 	if inv, isCommand := a.commandInvocation(envelope.Parts[0].Text); isCommand && !msg.relayed() {
-		handled, err := a.runCommand(ctx, msg, &inv, envelope)
-		if err != nil {
-			return err
+		if !principal.IsBotOwnerPreviewID(envelope.PrincipalID) || inv.Name == command.NameForgetMe {
+			handled, err := a.runCommand(ctx, msg, &inv, envelope)
+			if err != nil {
+				return err
+			}
+			if handled {
+				return nil
+			}
 		}
-		if handled {
-			return nil
-		}
-	}
-	if reason := a.budgetDrop(ctx, msg.destination(), envelope); reason != "" {
-		a.drop(ctx, messageScope(msg), reason, true)
-		return nil
 	}
 	active, err := a.activeSession(ctx, envelope.ConversationID)
 	if err != nil {
 		return fault.Wrap(ErrorCodeIntakeFailed, "conversation session is not resolvable", err)
 	}
 	envelope.ConversationID = active
-	if held, reason := a.handoffHeld(ctx, msg.destination(), envelope.Parts[0].Text, envelope); held {
+	displayName, _ := telegramSenderNames(msg)
+	held, reason, handoffErr := a.handoffHeld(ctx, msg.destination(), envelope.Parts[0].Text, displayName, envelope)
+	if handoffErr != nil {
+		return handoffErr
+	}
+	if held {
 		if reason != "" {
 			a.drop(ctx, messageScope(msg), reason, true)
 		}
+		return nil
+	}
+	isOwner := principal.ParseClass(envelope.PrincipalClass) == principal.ClassOwner
+	if !isOwner && a.haltGate != nil {
+		if halted, hErr := a.haltGate.IsHalted(ctx, principal.OwnerID); hErr != nil || halted {
+			reply := auraagent.DefaultMessage(auraagent.MessageUnavailable)
+			if a.router != nil {
+				if def, ok := a.router.Persona(envelope.AgentID); ok {
+					if custom := def.Message(auraagent.MessageUnavailable); custom != "" {
+						reply = custom
+					}
+				}
+			}
+			if a.access.Bots != nil {
+				reply = a.resolveBotAwayNotice(ctx, envelope.AgentID, envelope.PrincipalID, reply)
+				if reply == "" {
+					return nil
+				}
+			}
+			a.postNotice(ctx, msg.destination(), reply)
+			return nil
+		}
+	}
+	definition, hasDef := a.personaDefinition(envelope.AgentID)
+	isBotVisitor := hasDef && definition.IsBot() && a.access.Bots != nil && !isOwner
+	if isBotVisitor {
+		if reason := a.admitBotTurn(ctx, msg, envelope); reason != "" {
+			a.drop(ctx, messageScope(msg), reason, true)
+			return nil
+		}
+	} else if reason := a.budgetDrop(ctx, msg.destination(), envelope); reason != "" {
+		a.drop(ctx, messageScope(msg), reason, true)
 		return nil
 	}
 	if a.clarificationHeld(ctx, msg, envelope.Parts[0].Text, envelope) {
@@ -164,20 +201,10 @@ func (a *Adapter) handleUpdate(ctx context.Context, item *update) error {
 	if err := a.sessions.EnsureSession(ctx, envelope.ConversationID, envelope.PrincipalID, envelope.AgentID); err != nil {
 		return fault.Wrap(ErrorCodeIntakeFailed, "session is not ensurable", err)
 	}
-	if a.haltGate != nil {
+	if isOwner && a.haltGate != nil {
 		if halted, hErr := a.haltGate.IsHalted(ctx, principal.OwnerID); hErr != nil || halted {
 			reply := halt.OwnerStoppedReply
-			isOwner := principal.ParseClass(envelope.PrincipalClass) == principal.ClassOwner
-			if !isOwner {
-				reply = auraagent.DefaultMessage(auraagent.MessageUnavailable)
-				if a.router != nil {
-					if def, ok := a.router.Persona(envelope.AgentID); ok {
-						if custom := def.Message(auraagent.MessageUnavailable); custom != "" {
-							reply = custom
-						}
-					}
-				}
-			} else if a.haltedRecorder != nil {
+			if a.haltedRecorder != nil {
 				now := time.Now().UTC()
 				turnID := "halt-" + envelope.ExternalID
 				var textParts []string
@@ -272,6 +299,12 @@ func (a *Adapter) admit(ctx context.Context, item *update) (*runtimeingress.Ingr
 	reach := a.authorAccess(ctx)
 	principalID, class, known := a.resolveAuthor(userID, reach)
 	if !known {
+		if persona, routed := a.routePersona(userID, msg); routed {
+			if a.isBlockedOnBot(ctx, persona, principal.Namespaced(principal.ChannelTelegram, userID)) {
+				a.drop(ctx, scope, dropBlocked, false)
+				return nil, nil, false
+			}
+		}
 		if a.tryPairing(ctx, msg, reach) {
 			a.drop(ctx, scope, dropPairing, false)
 			return nil, nil, false
@@ -290,19 +323,30 @@ func (a *Adapter) admit(ctx context.Context, item *update) (*runtimeingress.Ingr
 		a.drop(ctx, scope, dropPersonaUnrouted, true)
 		return nil, nil, false
 	}
+	definition, _ := a.personaDefinition(persona)
+	ownerPreview := false
+	if class == principal.ClassOwner && definition.OwnerAsVisitor() {
+		principalID = principal.BotOwnerPreviewID(persona)
+		class = access.VisitorPreviewClass(&definition)
+		ownerPreview = true
+	}
+	if class != principal.ClassOwner && a.isBlockedOnBot(ctx, persona, principalID) {
+		a.drop(ctx, scope, dropBlocked, true)
+		return nil, nil, false
+	}
 	if !a.personaAdmits(ctx, persona, class) {
-		if a.tryPairing(ctx, msg, reach) {
+		if !ownerPreview && a.tryPairing(ctx, msg, reach) {
 			a.drop(ctx, scope, dropPairing, true)
 			return nil, nil, false
 		}
 		a.drop(ctx, scope, dropAudience, true)
 		return nil, nil, false
 	}
-	if !a.personaEvaluated(ctx, msg.destination(), persona, class) {
+	if !a.personaEvaluated(ctx, msg.destination(), persona, principalID, class) {
 		a.drop(ctx, scope, dropPersonaEvalMissing, true)
 		return nil, nil, false
 	}
-	if msg.Chat.Type == chatTypePrivate {
+	if msg.Chat.Type == chatTypePrivate && !ownerPreview {
 		a.latestPrivate.record(msg.Chat.ID, msg.From.ID, msg.MessageID)
 	}
 	reference, err := json.Marshal(replyReference{ChatID: msg.Chat.ID, MessageID: msg.MessageID, ChatType: msg.Chat.Type, ThreadID: msg.topicID(), FromID: msg.From.ID})
@@ -312,6 +356,9 @@ func (a *Adapter) admit(ctx context.Context, item *update) (*runtimeingress.Ingr
 	conversation := "chat:" + strconv.FormatInt(msg.Chat.ID, 10)
 	if msg.isGroup() {
 		conversation = a.groupConversation(persona, msg, principalID, class)
+	}
+	if ownerPreview {
+		conversation = "preview:" + conversation
 	}
 	part := runtimeingress.InputPart{Text: text}
 	if msg.relayed() {

@@ -5,12 +5,14 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/anggasct/aura/internal/channels/kit/access"
 	"github.com/anggasct/aura/internal/channels/kit/approval"
 	"github.com/anggasct/aura/internal/channels/kit/media"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/command"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 )
 
@@ -26,19 +28,63 @@ func (a *Adapter) servesPublic() bool {
 	return a.router != nil && a.router.ServesPublic(auraagent.BindingChannelEmail, a.account.Name)
 }
 
-func (a *Adapter) handoffDrop(ctx context.Context, found *admission) dropReason {
-	if a.access.Handoffs == nil || found.class == principal.ClassOwner {
-		return ""
+func (a *Adapter) isBlockedOnBot(ctx context.Context, botID, principalID string) bool {
+	if a.access.Bots == nil || principalID == "" {
+		return false
 	}
-	state, err := a.access.Handoffs.Check(ctx, found.session)
+	blocked, err := a.access.Bots.IsBlocked(ctx, botID, principalID)
+	if err != nil {
+		a.logger.WarnContext(ctx, "bot block check failed", "component", "email", "account", a.account.Name, "error", err)
+		return true
+	}
+	return blocked
+}
+
+func (a *Adapter) checkHandoffState(ctx context.Context, sessionID string) (string, bool) {
+	state, err := a.access.Handoffs.Check(ctx, sessionID)
 	if err != nil {
 		a.logger.WarnContext(ctx, "handoff check failed", "component", "email", "account", a.account.Name)
-		return dropHandoffCheckFailed
+		return "", false
+	}
+	return state, true
+}
+
+func (a *Adapter) handoffDrop(ctx context.Context, found *admission, body string) (dropReason, error) {
+	if a.access.Handoffs == nil || found.class == principal.ClassOwner {
+		return "", nil
+	}
+	state, ok := a.checkHandoffState(ctx, found.session)
+	if !ok {
+		return dropHandoffCheckFailed, nil
 	}
 	if state == access.HandoffStateOpen {
-		return dropHandoffHeld
+		if a.access.HandoffMessages != nil {
+			if ensureErr := a.sessions.EnsureSession(ctx, found.session, found.principal, found.persona); ensureErr != nil {
+				return dropHandoffPersistFailed, fault.Wrap(ErrorCodeIntakeFailed, "handoff session is not ensurable", ensureErr)
+			}
+			text := turnInput(found.subject, body)
+			if strings.TrimSpace(text) == "" {
+				text = attachmentOnlyText
+			}
+			_, _, persistErr := a.access.HandoffMessages.RecordVisitorMessage(ctx, &access.HandoffVisitorMessage{
+				SessionID:      found.session,
+				PrincipalID:    found.principal,
+				AgentID:        found.persona,
+				Account:        a.account.Name,
+				Channel:        principal.ChannelEmail,
+				DisplayName:    found.displayName,
+				Text:           text,
+				IdempotencyKey: a.source() + ":" + found.messageID,
+				ReceivedAt:     time.Now().UTC(),
+			})
+			if persistErr != nil {
+				a.logger.WarnContext(ctx, "handoff visitor message persistence failed", "component", "email", "account", a.account.Name, "error", persistErr)
+				return dropHandoffPersistFailed, fault.Wrap(ErrorCodeIntakeFailed, "handoff visitor message persistence failed", persistErr)
+			}
+		}
+		return dropHandoffHeld, nil
 	}
-	return ""
+	return "", nil
 }
 
 func (a *Adapter) forgetMeRequest(body string) (command.Invocation, bool) {

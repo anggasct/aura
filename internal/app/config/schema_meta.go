@@ -193,6 +193,9 @@ func isSensitiveAgentField(p string) bool {
 	if len(parts) >= 4 && parts[len(parts)-2] == "a2a" && tail == "expose" {
 		return true
 	}
+	if len(parts) >= 4 && parts[len(parts)-2] == "bot" && tail == "spend_per_day_micros" {
+		return true
+	}
 	return false
 }
 

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/anggasct/aura/internal/channels/kit/access"
@@ -23,6 +24,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/turn/ingress"
 	"github.com/anggasct/aura/internal/platform/turn/store"
+	platformusage "github.com/anggasct/aura/internal/platform/usage"
 )
 
 const (
@@ -66,8 +68,12 @@ type ChatOptions struct {
 	Sessions           SessionStore
 	Personas           Personas
 	Budgets            access.BudgetGate
+	KeyBudgets         KeyBudgetChecker
 	Evals              access.EvalGate
 	Handoffs           access.HandoffGate
+	HandoffMessages    access.HandoffMessageStore
+	Bots               access.BotGate
+	Location           *time.Location
 	Approvals          *approval.OwnerRoute
 	Speech             *SpeechDeps
 	Denied             func(ctx context.Context, reason string)
@@ -79,20 +85,27 @@ type ChatOptions struct {
 }
 
 type Chat struct {
-	runtime     turn.AgentRuntime
-	sessions    SessionStore
-	personas    Personas
-	budgets     access.BudgetGate
-	evals       access.EvalGate
-	handoffs    access.HandoffGate
-	approvals   *approval.OwnerRoute
-	speech      *SpeechDeps
-	denied      func(ctx context.Context, reason string)
-	answerTexts func(events []turn.Event) []string
-	maxMessages int
-	maxBytes    int
-	keepalive   time.Duration
-	logger      *slog.Logger
+	runtime         turn.AgentRuntime
+	sessions        SessionStore
+	personas        Personas
+	budgets         access.BudgetGate
+	keyBudgets      KeyBudgetChecker
+	evals           access.EvalGate
+	handoffs        access.HandoffGate
+	handoffMessages access.HandoffMessageStore
+	bots            access.BotGate
+	location        *time.Location
+	approvals       *approval.OwnerRoute
+	speech          *SpeechDeps
+	denied          func(ctx context.Context, reason string)
+	answerTexts     func(events []turn.Event) []string
+	maxMessages     int
+	maxBytes        int
+	keepalive       time.Duration
+	logger          *slog.Logger
+
+	mu             sync.Mutex
+	perKeyLimiters map[string]*rateLimiter
 }
 
 var _ ChatHandler = (*Chat)(nil)
@@ -122,21 +135,30 @@ func NewChat(opts *ChatOptions) (*Chat, error) {
 	case opts.Logger == nil:
 		return nil, fault.New(ErrorCodeInvalidArgument, "logger must not be nil")
 	}
+	loc := opts.Location
+	if loc == nil {
+		loc = time.UTC
+	}
 	return &Chat{
-		runtime:     opts.Runtime,
-		sessions:    opts.Sessions,
-		personas:    opts.Personas,
-		budgets:     opts.Budgets,
-		evals:       opts.Evals,
-		handoffs:    opts.Handoffs,
-		approvals:   opts.Approvals,
-		speech:      opts.Speech,
-		denied:      opts.Denied,
-		answerTexts: opts.AnswerTexts,
-		maxMessages: opts.MaxHistoryMessages,
-		maxBytes:    opts.MaxHistoryBytes,
-		keepalive:   opts.KeepaliveInterval,
-		logger:      opts.Logger,
+		runtime:         opts.Runtime,
+		sessions:        opts.Sessions,
+		personas:        opts.Personas,
+		budgets:         opts.Budgets,
+		keyBudgets:      opts.KeyBudgets,
+		evals:           opts.Evals,
+		handoffs:        opts.Handoffs,
+		handoffMessages: opts.HandoffMessages,
+		bots:            opts.Bots,
+		location:        loc,
+		approvals:       opts.Approvals,
+		speech:          opts.Speech,
+		denied:          opts.Denied,
+		answerTexts:     opts.AnswerTexts,
+		maxMessages:     opts.MaxHistoryMessages,
+		maxBytes:        opts.MaxHistoryBytes,
+		keepalive:       opts.KeepaliveInterval,
+		logger:          opts.Logger,
+		perKeyLimiters:  make(map[string]*rateLimiter),
 	}, nil
 }
 
@@ -156,10 +178,23 @@ func (c *Chat) ServeChat(w http.ResponseWriter, r *http.Request, call *Call) {
 		c.reject(ctx, w, &errPersonaNotPermitted, "model_mismatch")
 		return
 	}
+	if c.bots != nil && caller.Class != principal.ClassOwner {
+		blocked, bErr := c.bots.IsBlocked(ctx, caller.PersonaID, caller.ID)
+		if bErr != nil {
+			c.logger.ErrorContext(ctx, "http bot block check failed", "component", "http", "error", bErr)
+			c.reject(ctx, w, &errInternal, "block_check")
+			return
+		}
+		if blocked {
+			c.reject(ctx, w, &errBlocked, "blocked")
+			return
+		}
+	}
 	if spec := c.admitPersona(ctx, caller); spec != nil {
 		c.reject(ctx, w, spec, "persona_gate")
 		return
 	}
+	definition, _ := c.personas.Lookup(caller.PersonaID)
 	tierHint := auramodel.TierHintAuto
 	if rawTier := strings.TrimSpace(r.Header.Get(TierHeader)); rawTier != "" && caller.Class == principal.ClassOwner {
 		parsed, ok := auramodel.ParseTierHint(rawTier)
@@ -187,20 +222,22 @@ func (c *Chat) ServeChat(w http.ResponseWriter, r *http.Request, call *Call) {
 	}
 	if continuing {
 		w.Header().Set(SessionHeader, sessionID)
-	}
-	if spec := c.admitBudget(ctx, w, caller); spec != nil {
-		c.reject(ctx, w, spec, "budget")
-		return
-	}
-	if continuing {
-		if spec := c.checkHandoff(ctx, caller, sessionID); spec != nil {
+		if spec := c.checkHandoff(ctx, r, caller, sessionID, request.final().text); spec != nil {
 			c.reject(ctx, w, spec, "handoff")
 			return
 		}
-	} else if err := c.sessions.Create(ctx, &Session{ID: sessionID, OwnerID: caller.ID, PersonaID: caller.PersonaID}); err != nil {
-		c.logger.ErrorContext(ctx, "http session create failed", "component", "http", "error", err)
-		c.reject(ctx, w, &errInternal, "session_create")
+	}
+	budgetScopeKey, budgetScopeCapMicros, spec := c.admitChatLimits(ctx, w, caller, &definition)
+	if spec != nil {
+		c.reject(ctx, w, spec, "budget")
 		return
+	}
+	if !continuing {
+		if err := c.sessions.Create(ctx, &Session{ID: sessionID, OwnerID: caller.ID, PersonaID: caller.PersonaID}); err != nil {
+			c.logger.ErrorContext(ctx, "http session create failed", "component", "http", "error", err)
+			c.reject(ctx, w, &errInternal, "session_create")
+			return
+		}
 	}
 	w.Header().Set(SessionHeader, sessionID)
 	parts, spec := c.buildTurnParts(ctx, caller, sessionID, request.final())
@@ -209,14 +246,16 @@ func (c *Chat) ServeChat(w http.ResponseWriter, r *http.Request, call *Call) {
 		return
 	}
 	turnRequest := &turn.TurnRequest{
-		SessionID:      sessionID,
-		PrincipalID:    caller.ID,
-		PrincipalClass: caller.Class,
-		Origin:         turn.OriginHTTP,
-		Parts:          parts,
-		AgentID:        caller.PersonaID,
-		TierHint:       tierHint,
-		EffortHint:     effortHint,
+		SessionID:            sessionID,
+		PrincipalID:          caller.ID,
+		PrincipalClass:       caller.Class,
+		Origin:               turn.OriginHTTP,
+		Parts:                parts,
+		AgentID:              caller.PersonaID,
+		TierHint:             tierHint,
+		EffortHint:           effortHint,
+		BudgetScopeKey:       budgetScopeKey,
+		BudgetScopeCapMicros: budgetScopeCapMicros,
 	}
 	release := c.approvals.Hold(sessionID, &approval.Requester{Principal: caller.ID, Class: caller.Class, Persona: caller.PersonaID})
 	defer release()
@@ -405,6 +444,92 @@ func newSessionID(caller *Principal) (string, error) {
 	return runtimeingress.SessionKey(caller.PersonaID, sessionSource, caller.KeyID+"/"+token), nil
 }
 
+func (c *Chat) checkKeyRateLimit(keyID string, rpm int) (bool, time.Duration) {
+	c.mu.Lock()
+	lim, ok := c.perKeyLimiters[keyID]
+	if !ok || int(lim.capacity) != rpm {
+		if len(c.perKeyLimiters) >= maxTrackedA2ATasks {
+			clear(c.perKeyLimiters)
+		}
+		lim = newRateLimiter(rpm)
+		c.perKeyLimiters[keyID] = lim
+	}
+	c.mu.Unlock()
+	return lim.allow(keyID, time.Now())
+}
+
+func (c *Chat) admitChatLimits(ctx context.Context, w http.ResponseWriter, caller *Principal, definition *agent.Definition) (scopeKey string, scopeCapMicros int64, spec *errorSpec) {
+	if caller.Class == principal.ClassOwner {
+		return "", 0, nil
+	}
+	switch {
+	case caller.MaxRequestsPerMinute > 0:
+		if allowed, wait := c.checkKeyRateLimit(caller.KeyID, caller.MaxRequestsPerMinute); !allowed {
+			w.Header().Set("Retry-After", strconv.Itoa(max(int(wait/time.Second), 1)))
+			return "", 0, &errRateLimited
+		}
+	case c.bots != nil:
+		res, err := c.bots.CheckPaceOnly(ctx, caller.PersonaID, caller.ID, agent.DefaultBotPacePerMinute)
+		if err != nil {
+			c.logger.ErrorContext(ctx, "http bot pace check failed", "component", "http", "error", err)
+			return "", 0, &errInternal
+		}
+		switch res.Outcome {
+		case access.BotOutcomeBlocked:
+			return "", 0, &errBlocked
+		case access.BotOutcomeSilent, access.BotOutcomeDailyLimit:
+			return "", 0, &errBudgetExhausted
+		case access.BotOutcomeRateLimited:
+			w.Header().Set("Retry-After", strconv.Itoa(max(int(res.RetryAfter/time.Second), 1)))
+			return "", 0, &errRateLimited
+		case access.BotOutcomeAllowed:
+		}
+	case definition != nil && definition.IsBot():
+		if allowed, wait := c.checkKeyRateLimit(caller.KeyID, agent.DefaultBotPacePerMinute); !allowed {
+			w.Header().Set("Retry-After", strconv.Itoa(max(int(wait/time.Second), 1)))
+			return "", 0, &errRateLimited
+		}
+	}
+
+	switch {
+	case caller.DailyBudgetMicros > 0:
+		if c.keyBudgets != nil {
+			allowed, err := c.keyBudgets.AllowDailyBudget(ctx, caller.KeyID, caller.DailyBudgetMicros)
+			if err != nil {
+				c.logger.ErrorContext(ctx, "http key budget check failed", "component", "http", "error", err)
+				return "", 0, &errInternal
+			}
+			if !allowed {
+				return "", 0, &errBudgetExhausted
+			}
+		}
+		scopeKey = "apikey:" + caller.KeyID + ":" + platformusage.DayWindow(time.Now().UTC(), c.location)
+		scopeCapMicros = caller.DailyBudgetMicros
+	case c.bots != nil:
+		baseSpend := agent.DefaultBotSpendPerDayMicros
+		if definition != nil {
+			baseSpend = definition.BotSpendPerDayMicros()
+		}
+		resolvedKey, resolvedCap, err := c.bots.EffectiveSpendCap(ctx, caller.PersonaID, baseSpend)
+		if err != nil {
+			c.logger.ErrorContext(ctx, "http bot spend cap lookup failed", "component", "http", "error", err)
+			return "", 0, &errInternal
+		}
+		scopeKey = resolvedKey
+		scopeCapMicros = resolvedCap
+	case definition != nil && definition.IsBot():
+		scopeKey = platformusage.BotScopeKey(caller.PersonaID, time.Now().UTC(), c.location)
+		scopeCapMicros = definition.BotSpendPerDayMicros()
+	}
+
+	if definition == nil || !definition.IsBot() || c.bots == nil {
+		if bSpec := c.admitBudget(ctx, w, caller); bSpec != nil {
+			return "", 0, bSpec
+		}
+	}
+	return scopeKey, scopeCapMicros, nil
+}
+
 func (c *Chat) admitBudget(ctx context.Context, w http.ResponseWriter, caller *Principal) *errorSpec {
 	if caller.Class == principal.ClassOwner {
 		return nil
@@ -424,7 +549,7 @@ func (c *Chat) admitBudget(ctx context.Context, w http.ResponseWriter, caller *P
 	}
 }
 
-func (c *Chat) checkHandoff(ctx context.Context, caller *Principal, sessionID string) *errorSpec {
+func (c *Chat) checkHandoff(ctx context.Context, r *http.Request, caller *Principal, sessionID, text string) *errorSpec {
 	if caller.Class == principal.ClassOwner {
 		return nil
 	}
@@ -434,6 +559,21 @@ func (c *Chat) checkHandoff(ctx context.Context, caller *Principal, sessionID st
 		c.logger.ErrorContext(ctx, "http handoff check failed", "component", "http", "error", err)
 		return &errInternal
 	case state == access.HandoffStateOpen:
+		if c.handoffMessages != nil && strings.TrimSpace(text) != "" {
+			if _, _, pErr := c.handoffMessages.RecordVisitorMessage(ctx, &access.HandoffVisitorMessage{
+				SessionID:      sessionID,
+				PrincipalID:    caller.ID,
+				AgentID:        caller.PersonaID,
+				Account:        caller.KeyID,
+				Channel:        principal.ChannelHTTP,
+				Text:           text,
+				IdempotencyKey: strings.TrimSpace(r.Header.Get("Idempotency-Key")),
+				ReceivedAt:     time.Now().UTC(),
+			}); pErr != nil {
+				c.logger.ErrorContext(ctx, "http handoff visitor message persistence failed", "component", "http", "error", pErr)
+				return &errInternal
+			}
+		}
 		return &errHandoffOpen
 	default:
 		return nil
@@ -498,7 +638,7 @@ func failureSpec(code turn.ErrorCode) (spec *errorSpec, reason string) {
 	switch code {
 	case turn.ErrorCodeRuntimeOverloaded:
 		return &errRuntimeOverloaded, "turn_overloaded"
-	case turn.ErrorCodeBudgetExhausted:
+	case turn.ErrorCodeBudgetExhausted, turn.ErrorCodeScopeBudgetExhausted:
 		return &errBudgetExhausted, "turn_budget"
 	default:
 		return &errInternal, "turn_failed"

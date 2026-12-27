@@ -305,6 +305,17 @@ func (l *Ledger) GroupStatus(ctx context.Context, groupKey string) (*GroupStatus
 	return st, nil
 }
 
+func (l *Ledger) ScopeReservationCount(ctx context.Context, scopeKey string) (int64, error) {
+	if l == nil {
+		return 0, codedError(ErrorCodeInvalidArgument, "usage: ledger must not be nil", nil)
+	}
+	trimmed := strings.TrimSpace(scopeKey)
+	if trimmed == "" {
+		return 0, codedError(ErrorCodeInvalidArgument, "usage: scope key must not be empty", nil)
+	}
+	return l.scopeReservationCount(ctx, sqlite.Conn(ctx, l.db), trimmed)
+}
+
 func (l *Ledger) ModelHasPrice(modelDefinitionID string) bool {
 	if l == nil || l.prices == nil {
 		return false

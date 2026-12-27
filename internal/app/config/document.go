@@ -130,6 +130,14 @@ func (d *document) writtenPersonaProblems() []error {
 			problems = append(problems, positionedInvalid(field+".evals.dir", dir, "must be a non-empty string"))
 		}
 		problems = append(problems, writtenBehaviorProblems(field+".evals.behavior", childOf(evals, "behavior"))...)
+		bot := childOf(definition, "bot")
+		if firstMsg := childOf(bot, "first_message"); isString(firstMsg) && strings.TrimSpace(firstMsg.Value) == "" {
+			problems = append(problems, &configkit.FieldError{
+				Path:     field + ".bot.first_message",
+				Position: nodePosition(firstMsg),
+				Err:      fault.New(auraagent.ErrorCodePersonaInvalid, "must not be empty"),
+			})
+		}
 	}
 	return problems
 }

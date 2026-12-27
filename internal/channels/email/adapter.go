@@ -97,10 +97,12 @@ type PersonaRouter interface {
 }
 
 type AccessSettings struct {
-	Budgets  access.BudgetGate
-	Evals    access.EvalGate
-	Handoffs access.HandoffGate
-	Erasure  access.PrincipalEraser
+	Budgets         access.BudgetGate
+	Evals           access.EvalGate
+	Handoffs        access.HandoffGate
+	HandoffMessages access.HandoffMessageStore
+	Bots            access.BotGate
+	Erasure         access.PrincipalEraser
 }
 
 type Deps struct {

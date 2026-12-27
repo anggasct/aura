@@ -22,6 +22,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
+	platformusage "github.com/anggasct/aura/internal/platform/usage"
 )
 
 const (
@@ -58,8 +59,10 @@ type A2ATransportOptions struct {
 	Sessions        SessionStore
 	Budgets         access.BudgetGate
 	KeyBudgets      KeyBudgetChecker
+	Bots            access.BotGate
 	Evals           access.EvalGate
 	Ledger          A2ATaskLedger
+	Location        *time.Location
 	AnswerTexts     func(events []turn.Event) []string
 	MaxPayloadBytes int64
 	MaxConcurrent   int
@@ -72,8 +75,10 @@ type A2ATransport struct {
 	sessions        SessionStore
 	budgets         access.BudgetGate
 	keyBudgets      KeyBudgetChecker
+	bots            access.BotGate
 	evals           access.EvalGate
 	ledger          A2ATaskLedger
+	location        *time.Location
 	answerTexts     func(events []turn.Event) []string
 	maxPayloadBytes int64
 	cardLimiter     *rateLimiter
@@ -113,14 +118,20 @@ func NewA2ATransport(opts *A2ATransportOptions) (*A2ATransport, error) {
 	if rpm < 1 {
 		rpm = defaultA2ARPCPerMinute
 	}
+	loc := opts.Location
+	if loc == nil {
+		loc = time.UTC
+	}
 	return &A2ATransport{
 		personas:        opts.Personas,
 		runtime:         opts.Runtime,
 		sessions:        opts.Sessions,
 		budgets:         opts.Budgets,
 		keyBudgets:      opts.KeyBudgets,
+		bots:            opts.Bots,
 		evals:           opts.Evals,
 		ledger:          opts.Ledger,
+		location:        loc,
 		answerTexts:     opts.AnswerTexts,
 		maxPayloadBytes: maxPayload,
 		cardLimiter:     newRateLimiter(defaultA2ACardRPM),
@@ -208,6 +219,20 @@ func (t *A2ATransport) ServeA2A(w http.ResponseWriter, r *http.Request, caller *
 	}
 
 	a2aPrincipalID := "a2a:" + caller.KeyID
+	if t.bots != nil && caller.Class != principal.ClassOwner {
+		blocked, bErr := t.bots.IsBlocked(r.Context(), persona.ID, a2aPrincipalID)
+		if bErr == nil && !blocked && caller.ID != "" && caller.ID != a2aPrincipalID {
+			blocked, bErr = t.bots.IsBlocked(r.Context(), persona.ID, caller.ID)
+		}
+		if bErr != nil {
+			writeError(w, &errInternal)
+			return
+		}
+		if blocked {
+			writeError(w, &errBlocked)
+			return
+		}
+	}
 	if !t.rpcSlots.acquire(a2aPrincipalID) {
 		w.Header().Set("Retry-After", overloadRetryAfter)
 		writeError(w, &errRuntimeOverloaded)
@@ -220,14 +245,39 @@ func (t *A2ATransport) ServeA2A(w http.ResponseWriter, r *http.Request, caller *
 		writeError(w, &errRateLimited)
 		return
 	}
-	if caller.MaxRequestsPerMinute > 0 {
+	effectiveRPM := caller.MaxRequestsPerMinute
+	if caller.Class != principal.ClassOwner && effectiveRPM == 0 && (t.bots != nil || persona.IsBot()) {
+		if t.bots != nil {
+			res, pErr := t.bots.CheckPaceOnly(r.Context(), persona.ID, a2aPrincipalID, agent.DefaultBotPacePerMinute)
+			if pErr != nil {
+				writeError(w, &errInternal)
+				return
+			}
+			switch res.Outcome {
+			case access.BotOutcomeBlocked:
+				writeError(w, &errBlocked)
+				return
+			case access.BotOutcomeSilent, access.BotOutcomeDailyLimit:
+				writeError(w, &errBudgetExhausted)
+				return
+			case access.BotOutcomeRateLimited:
+				w.Header().Set("Retry-After", strconv.Itoa(max(int(res.RetryAfter/time.Second), 1)))
+				writeError(w, &errRateLimited)
+				return
+			case access.BotOutcomeAllowed:
+			}
+		} else {
+			effectiveRPM = agent.DefaultBotPacePerMinute
+		}
+	}
+	if effectiveRPM > 0 {
 		t.mu.Lock()
 		lim, ok := t.perKeyLimiters[caller.KeyID]
-		if !ok || int(lim.capacity) != caller.MaxRequestsPerMinute {
+		if !ok || int(lim.capacity) != effectiveRPM {
 			if len(t.perKeyLimiters) >= maxTrackedA2ATasks {
 				clear(t.perKeyLimiters)
 			}
-			lim = newRateLimiter(caller.MaxRequestsPerMinute)
+			lim = newRateLimiter(effectiveRPM)
 			t.perKeyLimiters[caller.KeyID] = lim
 		}
 		t.mu.Unlock()
@@ -303,7 +353,7 @@ func (t *A2ATransport) handleTasksSend(w http.ResponseWriter, r *http.Request, c
 			return
 		}
 	}
-	if t.budgets != nil {
+	if t.budgets != nil && caller.Class != principal.ClassOwner && (!persona.IsBot() || t.bots == nil) {
 		refusal, err := t.budgets.Admit(ctx, a2aPrincipalID, caller.Class)
 		if err != nil {
 			writeError(w, &errInternal)
@@ -366,15 +416,38 @@ func (t *A2ATransport) handleTasksSend(w http.ResponseWriter, r *http.Request, c
 			return
 		}
 	}
+	var budgetScopeKey string
+	var budgetScopeCapMicros int64
+	if caller.Class != principal.ClassOwner {
+		switch {
+		case caller.DailyBudgetMicros > 0:
+			budgetScopeKey = "apikey:" + caller.KeyID + ":" + platformusage.DayWindow(time.Now().UTC(), t.location)
+			budgetScopeCapMicros = caller.DailyBudgetMicros
+		case t.bots != nil:
+			resolvedKey, resolvedCap, capErr := t.bots.EffectiveSpendCap(ctx, persona.ID, persona.BotSpendPerDayMicros())
+			if capErr != nil {
+				writeError(w, &errInternal)
+				return
+			}
+			budgetScopeKey = resolvedKey
+			budgetScopeCapMicros = resolvedCap
+		case persona.IsBot():
+			budgetScopeKey = platformusage.BotScopeKey(persona.ID, time.Now().UTC(), t.location)
+			budgetScopeCapMicros = persona.BotSpendPerDayMicros()
+		}
+	}
+
 	req := &turn.TurnRequest{
-		SessionID:        sessionID,
-		PrincipalID:      a2aPrincipalID,
-		PrincipalClass:   caller.Class,
-		AgentID:          persona.ID,
-		Origin:           turn.OriginHTTP,
-		Parts:            []runtimeingress.InputPart{{Text: prompt}},
-		InputTainted:     true,
-		InputTaintSource: cmp.Or(turn.TaintSource(caller.TaintSource), turn.TaintSourceA2AInbound),
+		SessionID:            sessionID,
+		PrincipalID:          a2aPrincipalID,
+		PrincipalClass:       caller.Class,
+		AgentID:              persona.ID,
+		Origin:               turn.OriginHTTP,
+		Parts:                []runtimeingress.InputPart{{Text: prompt}},
+		InputTainted:         true,
+		InputTaintSource:     cmp.Or(turn.TaintSource(caller.TaintSource), turn.TaintSourceA2AInbound),
+		BudgetScopeKey:       budgetScopeKey,
+		BudgetScopeCapMicros: budgetScopeCapMicros,
 	}
 	runCtx := ctx
 	if caller.Delegated {

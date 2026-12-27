@@ -63,6 +63,7 @@ import (
 	artifactsmod "github.com/anggasct/aura/internal/modules/artifacts"
 	"github.com/anggasct/aura/internal/modules/attachments"
 	"github.com/anggasct/aura/internal/modules/avatar"
+	"github.com/anggasct/aura/internal/modules/bots"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/browser/cdp"
@@ -4727,11 +4728,13 @@ func erasureParticipants(db *sql.DB) ([]principal.Eraser, error) {
 		workspace.NewTaintEraser(db, turns),
 		voice.NewSessionEraser(db, turns),
 		reviewer.NewSessionEraser(db, turns),
+		appdevice.NewPushDeliveryEraser(db),
 		turnstore.NewSessionEraser(db, false),
 		runSessionApprovals,
 		turnstore.NewSessionEraser(db, true),
 		orphanedTurns,
 		principal.NewAccessEraser(db),
+		bots.NewEraser(db),
 		usage.NewUsageLinkEraser(db),
 	}, nil
 }
@@ -5533,11 +5536,18 @@ func channelAccessSettings(cfg *appconfig.Config, db *sql.DB, recorder *telemetr
 				}
 			}
 		}
-		if cfg.Access != nil {
-			if handoffStore, err := handoff.NewSQLiteStore(db); err == nil {
-				if gate, err := handoff.NewGate(handoffStore, time.Duration(cfg.Access.HandoffTimeout), time.Now); err == nil {
+		handoffTimeout := handoff.DefaultTimeout
+		if cfg.Access != nil && cfg.Access.HandoffTimeout > 0 {
+			handoffTimeout = time.Duration(cfg.Access.HandoffTimeout)
+		}
+		if handoffStore, err := handoff.NewSQLiteStore(db); err == nil {
+			replyStore, rErr := handoff.NewReplyStore(turnstore.NewTurnStore(db))
+			if rErr == nil {
+				if gate, err := handoff.NewGateWithReplies(handoffStore, replyStore, handoffTimeout, time.Now); err == nil {
 					settings.Handoffs = gate
 				}
+			} else if gate, err := handoff.NewGate(handoffStore, handoffTimeout, time.Now); err == nil {
+				settings.Handoffs = gate
 			}
 		}
 	}
@@ -5604,6 +5614,9 @@ type channelBuildContext struct {
 	commands        *command.Dispatcher
 	reviewerUndo    approval.ReviewerUndoHandler
 	haltGate        halt.Gate
+	botsGate        access.BotGate
+	handoffGate     access.HandoffGate
+	handoffMessages access.HandoffMessageStore
 	logger          *slog.Logger
 }
 
@@ -5627,6 +5640,38 @@ func buildServerChannels(ctx context.Context, cfg *appconfig.Config, router *aur
 }
 
 func buildServerChannelsWithSpeech(ctx context.Context, cfg *appconfig.Config, router *auraagent.Router, db *sql.DB, artifactRoot string, mp metric.MeterProvider, runs *erasureRuns, commands *command.Dispatcher, logger *slog.Logger, sharedVision *vision.Service, speechIntake *speech.Intake, speechService *speech.Service, liveVoiceActive bool, liveVoiceRouter *discordLiveVoiceRouter, reviewerUndo approval.ReviewerUndoHandler, haltGate ...halt.Gate) (serverChannelResult, error) {
+	var hg halt.Gate
+	if len(haltGate) > 0 {
+		hg = haltGate[0]
+	}
+	return buildServerChannelsWithOptions(ctx, cfg, router, db, artifactRoot, mp, runs, commands, logger, &serverChannelExtra{
+		sharedVision:    sharedVision,
+		speechIntake:    speechIntake,
+		speechService:   speechService,
+		liveVoiceActive: liveVoiceActive,
+		liveVoiceRouter: liveVoiceRouter,
+		reviewerUndo:    reviewerUndo,
+		haltGate:        hg,
+	})
+}
+
+type serverChannelExtra struct {
+	sharedVision    *vision.Service
+	speechIntake    *speech.Intake
+	speechService   *speech.Service
+	liveVoiceActive bool
+	liveVoiceRouter *discordLiveVoiceRouter
+	reviewerUndo    approval.ReviewerUndoHandler
+	haltGate        halt.Gate
+	botsGate        access.BotGate
+	handoffGate     access.HandoffGate
+	handoffMessages access.HandoffMessageStore
+}
+
+func buildServerChannelsWithOptions(ctx context.Context, cfg *appconfig.Config, router *auraagent.Router, db *sql.DB, artifactRoot string, mp metric.MeterProvider, runs *erasureRuns, commands *command.Dispatcher, logger *slog.Logger, extra *serverChannelExtra) (serverChannelResult, error) {
+	if extra == nil {
+		extra = &serverChannelExtra{}
+	}
 	accessRecorder, err := telemetry.NewAccessRecorder(mp)
 	if err != nil {
 		return serverChannelResult{}, err
@@ -5635,6 +5680,7 @@ func buildServerChannelsWithSpeech(ctx context.Context, cfg *appconfig.Config, r
 	anyEnabled := cfg != nil && (cfg.Channels.Discord.Enabled || cfg.Channels.Telegram.Enabled || cfg.Channels.Slack.Enabled || cfg.Channels.Email.Enabled || cfg.Channels.Matrix.Enabled)
 	var bc *channelBuildContext
 	if anyEnabled {
+		sharedVision := extra.sharedVision
 		if sharedVision == nil {
 			sharedVision = newVisionService(cfg, db, artifactRoot)
 		}
@@ -5642,14 +5688,15 @@ func buildServerChannelsWithSpeech(ctx context.Context, cfg *appconfig.Config, r
 		if err != nil {
 			return serverChannelResult{}, err
 		}
-		bc.reviewerUndo = reviewerUndo
-		if len(haltGate) > 0 {
-			bc.haltGate = haltGate[0]
-		}
-		bc.speechIntake = speechIntake
-		bc.speechService = speechService
-		bc.liveVoiceActive = liveVoiceActive
-		bc.liveVoiceRouter = liveVoiceRouter
+		bc.reviewerUndo = extra.reviewerUndo
+		bc.haltGate = extra.haltGate
+		bc.botsGate = extra.botsGate
+		bc.handoffGate = extra.handoffGate
+		bc.handoffMessages = extra.handoffMessages
+		bc.speechIntake = extra.speechIntake
+		bc.speechService = extra.speechService
+		bc.liveVoiceActive = extra.liveVoiceActive
+		bc.liveVoiceRouter = extra.liveVoiceRouter
 		discordPorts, discordChecks, discordApprovers, err := buildDiscordAdapters(bc)
 		if err != nil {
 			return serverChannelResult{}, err
@@ -5796,6 +5843,11 @@ func buildDiscordAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channel
 	approvers := make([]approvalAdapter, 0, len(bc.cfg.Channels.Discord.Accounts))
 	for i := range bc.cfg.Channels.Discord.Accounts {
 		settings := channelAccessSettings(bc.cfg, bc.db, bc.accessRec, bc.runs)
+		settings.Bots = bc.botsGate
+		if bc.handoffGate != nil {
+			settings.Handoffs = bc.handoffGate
+		}
+		settings.HandoffMessages = bc.handoffMessages
 		var discordSpeech *discord.SpeechDeps
 		if bc.speechIntake != nil && bc.speechService != nil {
 			discordSpeech = &discord.SpeechDeps{
@@ -5968,6 +6020,11 @@ func buildTelegramAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channe
 		visionSvc = newVisionService(bc.cfg, bc.db, bc.artifactRoot)
 	}
 	settings := channelAccessSettings(bc.cfg, bc.db, bc.accessRec, bc.runs)
+	settings.Bots = bc.botsGate
+	if bc.handoffGate != nil {
+		settings.Handoffs = bc.handoffGate
+	}
+	settings.HandoffMessages = bc.handoffMessages
 	ownerLoc := ownerLocation(bc.cfg)
 	adapters := make(telegram.Adapters, 0, len(bc.cfg.Channels.Telegram.Accounts))
 	ports := make([]runtimechannelhost.ChannelPort, 0, len(bc.cfg.Channels.Telegram.Accounts))
@@ -6129,6 +6186,11 @@ func buildEmailAdapters(bc *channelBuildContext, ownerRoute *approval.OwnerRoute
 			return nil, nil, nil, err
 		}
 		settings := channelAccessSettings(bc.cfg, bc.db, bc.accessRec, bc.runs)
+		settings.Bots = bc.botsGate
+		if bc.handoffGate != nil {
+			settings.Handoffs = bc.handoffGate
+		}
+		settings.HandoffMessages = bc.handoffMessages
 		adapter, err := email.New(&email.Deps{
 			Config:            &bc.cfg.Channels.Email,
 			Account:           account,
@@ -6140,7 +6202,7 @@ func buildEmailAdapters(bc *channelBuildContext, ownerRoute *approval.OwnerRoute
 			Logger:            bc.logger,
 			PrincipalResolver: bc.owners,
 			PersonaRouter:     bc.router,
-			Access:            &email.AccessSettings{Budgets: settings.Budgets, Evals: settings.Evals, Handoffs: settings.Handoffs, Erasure: settings.Erasure},
+			Access:            &email.AccessSettings{Budgets: settings.Budgets, Evals: settings.Evals, Handoffs: settings.Handoffs, HandoffMessages: settings.HandoffMessages, Bots: settings.Bots, Erasure: settings.Erasure},
 			OwnerRoute:        ownerRoute,
 			HandoffNotifier:   handoffs,
 			Media:             mediaStore,
@@ -6364,6 +6426,7 @@ func buildHTTPChat(cfg *appconfig.Config, db *sql.DB, backend turn.AgentRuntime,
 	if err != nil {
 		return nil, nil, err
 	}
+	ownerLoc := ownerLocation(cfg)
 	deps := &httpchat.Deps{
 		Config:        settings,
 		Keys:          &apiKeyDirectory{keys: principal.NewAPIKeyStore(db)},
@@ -6373,6 +6436,7 @@ func buildHTTPChat(cfg *appconfig.Config, db *sql.DB, backend turn.AgentRuntime,
 		Runtime:       backend,
 		Access:        channelAccessSettings(cfg, db, recorder, nil),
 		Approvals:     approvals,
+		Location:      ownerLoc,
 		AnswerTexts:   runtimeengine.DeliveryTexts,
 		ShutdownGrace: time.Duration(cfg.Runtime.ShutdownTimeout) / httpChatDrainDivisor,
 		Logger:        logger,
@@ -6402,7 +6466,10 @@ func buildHTTPChat(cfg *appconfig.Config, db *sql.DB, backend turn.AgentRuntime,
 			Runtime:         backend,
 			Sessions:        deps.Sessions,
 			Budgets:         deps.Access.Budgets,
+			KeyBudgets:      deps.KeyBudgets,
+			Bots:            deps.Access.Bots,
 			Evals:           deps.Access.Evals,
+			Location:        ownerLoc,
 			AnswerTexts:     deps.AnswerTexts,
 			MaxPayloadBytes: cfg.Federation.MaxPayloadBytes,
 		})
@@ -7206,6 +7273,7 @@ type appWorkspaceWiring struct {
 	storageDataRoot        string
 	artifactRoot           string
 	requestRestart         func()
+	botsMod                *bots.Module
 }
 
 type appPersonaCapabilitiesCatalogProvider struct {
@@ -8764,9 +8832,11 @@ func buildAppChannel(
 	var inboxCleanup func()
 	var inboxUpdates *inbox.UpdateStore
 	var inboxHooks *inbox.SourceHooks
+	var botsMod *bots.Module
 	if wsWiring != nil {
 		inboxUpdates = wsWiring.inboxUpdates
 		inboxHooks = wsWiring.inboxHooks
+		botsMod = wsWiring.botsMod
 	}
 	if builtInbox, builtEffects, cleanupFn, inboxErr := buildAppInbox(&inboxWiringDeps{
 		db:            db,
@@ -8777,6 +8847,7 @@ func buildAppChannel(
 		projects:      wsProjects,
 		staffMod:      staffMod,
 		updateStore:   inboxUpdates,
+		botsMod:       botsMod,
 		hooks:         inboxHooks,
 	}); inboxErr != nil {
 		return nil, nil, inboxErr
@@ -32719,6 +32790,7 @@ type inboxWiringDeps struct {
 	projects      *workspace.ProjectStore
 	staffMod      *staff.Module
 	updateStore   *inbox.UpdateStore
+	botsMod       *bots.Module
 	hooks         *inbox.SourceHooks
 	clock         func() time.Time
 }
@@ -32885,6 +32957,27 @@ func buildAppInbox(deps *inboxWiringDeps) (appchannel.InboxService, appchannel.I
 	if hooks == nil {
 		hooks = inbox.NewSourceHooks()
 	}
+	var botsStore *bots.Store
+	if deps.botsMod != nil {
+		botsStore = deps.botsMod.Store()
+	}
+	lookupVisitorName := func(ctx context.Context, botID, principalID string) string {
+		if botsStore != nil && strings.TrimSpace(principalID) != "" {
+			if strings.TrimSpace(botID) != "" {
+				if person, ok, err := botsStore.GetPerson(ctx, botID, principalID); err == nil && ok {
+					if name := fallbackString(person.DisplayName, person.Username); name != "" {
+						return name
+					}
+				}
+			}
+			if person, ok, err := botsStore.LatestPersonByPrincipal(ctx, principalID); err == nil && ok {
+				if name := fallbackString(person.DisplayName, person.Username); name != "" {
+					return name
+				}
+			}
+		}
+		return ""
+	}
 	var unsubs []func()
 	if deps.staffMod != nil {
 		if bus := deps.staffMod.ClarificationBus(); bus != nil {
@@ -32993,15 +33086,24 @@ func buildAppInbox(deps *inboxWiringDeps) (appchannel.InboxService, appchannel.I
 						channel = r.Account
 						sender = r.PrincipalID
 					}
-					label := fallbackString(sender, r.PrincipalID)
+					label := fallbackString(r.DisplayName, fallbackString(r.Username, fallbackString(sender, r.PrincipalID)))
+					itemID := fallbackString(r.ID, r.PrincipalID)
+					summary := fmt.Sprintf("Somebody asked to pair on %s. Enter the code they shared to allow access.", fallbackString(channel, "this channel"))
+					if preview := principal.TruncatePreview(r.FirstMessage, 300); preview != "" {
+						summary = preview
+					}
+					subtitle := channel
+					if r.Username != "" {
+						subtitle = fallbackString(channel, "bot") + " · @" + r.Username
+					}
 					out = append(out, inbox.Item{
-						ID:        r.PrincipalID,
+						ID:        itemID,
 						Kind:      inbox.KindGuestPairing,
 						Group:     inbox.GroupWaits,
 						Status:    inbox.StatusOpen,
 						Title:     "Guest pairing request from " + label,
-						Subtitle:  channel,
-						Summary:   fmt.Sprintf("Somebody asked to pair on %s. Enter the code they shared to allow access.", fallbackString(channel, "this channel")),
+						Subtitle:  subtitle,
+						Summary:   summary,
 						ActorName: label,
 						CreatedAt: r.CreatedAt,
 						ExpiresAt: &exp,
@@ -33010,10 +33112,10 @@ func buildAppInbox(deps *inboxWiringDeps) (appchannel.InboxService, appchannel.I
 							DeviceClass:  "guest",
 							Channel:      channel,
 							PrincipalID:  r.PrincipalID,
-							CodeRequired: true,
+							CodeRequired: r.ID == "",
 						},
 						Technical: &inbox.TechnicalDetails{
-							Extra: r.PrincipalID,
+							Extra: itemID,
 						},
 					})
 				}
@@ -33072,9 +33174,18 @@ func buildAppInbox(deps *inboxWiringDeps) (appchannel.InboxService, appchannel.I
 				if err != nil {
 					return nil, err
 				}
-				out := make([]inbox.Item, 0, len(list))
+				timedOut, err := handoffs.ListTimedOutUnacknowledged(ctx)
+				if err != nil {
+					return nil, err
+				}
+				out := make([]inbox.Item, 0, len(list)+len(timedOut))
 				for i := range list {
-					out = append(out, mapHandoffToInboxItem(&list[i], false))
+					name := lookupVisitorName(ctx, list[i].AgentID, list[i].PrincipalID)
+					out = append(out, mapHandoffToInboxItem(&list[i], name, false, false))
+				}
+				for i := range timedOut {
+					name := lookupVisitorName(ctx, timedOut[i].AgentID, timedOut[i].PrincipalID)
+					out = append(out, mapHandoffToInboxItem(&timedOut[i], name, false, true))
 				}
 				return out, nil
 			},
@@ -33548,7 +33659,11 @@ func buildAppInbox(deps *inboxWiringDeps) (appchannel.InboxService, appchannel.I
 				}
 				out := make([]inbox.Item, 0, len(list))
 				for i := range list {
-					out = append(out, mapHandoffToInboxItem(&list[i], true))
+					if list[i].ReleaseReason == handoff.ReleaseReasonTimeout && list[i].TimeoutAcknowledgedAt.IsZero() {
+						continue
+					}
+					name := lookupVisitorName(ctx, list[i].AgentID, list[i].PrincipalID)
+					out = append(out, mapHandoffToInboxItem(&list[i], name, true, false))
 				}
 				return out, nil
 			},
@@ -34073,20 +34188,27 @@ func mapStaffClarificationToInboxItem(rec *staff.ClarificationRecord, settled bo
 	return item
 }
 
-func mapHandoffToInboxItem(h *handoff.Handoff, settled bool) inbox.Item {
+func mapHandoffToInboxItem(h *handoff.Handoff, displayName string, settled, timedOut bool) inbox.Item {
 	status := inbox.StatusOpen
 	if settled {
 		status = inbox.StatusReturned
+	}
+	label := fallbackString(displayName, fallbackString(h.PrincipalID, fallbackString(h.Channel, "visitor")))
+	title := "Reply waiting for " + label
+	summary := fallbackString(h.Reason, "This conversation was handed to you to answer.")
+	if timedOut {
+		title = label + " waited for a day"
+		summary = "No reply after 24 hours; the bot took back over."
 	}
 	item := inbox.Item{
 		ID:        h.SessionID,
 		Kind:      inbox.KindVisitor,
 		Group:     inbox.GroupWaits,
 		Status:    status,
-		Title:     "Reply waiting for " + fallbackString(h.PrincipalID, fallbackString(h.Channel, "visitor")),
+		Title:     title,
 		Subtitle:  h.Channel,
-		Summary:   fallbackString(h.Reason, "This conversation was handed to you to answer."),
-		ActorName: h.PrincipalID,
+		Summary:   summary,
+		ActorName: label,
 		SessionID: h.SessionID,
 		CreatedAt: h.OpenedAt,
 		Visitor: &inbox.VisitorDetail{
@@ -37894,4 +38016,358 @@ func mapKnowledgeToAppError(err error) error {
 		}
 	}
 	return err
+}
+
+type botGateAdapter struct {
+	svc *bots.Service
+}
+
+func newBotGateAdapter(svc *bots.Service) access.BotGate {
+	if svc == nil {
+		return nil
+	}
+	return &botGateAdapter{svc: svc}
+}
+
+func (a *botGateAdapter) IsBlocked(ctx context.Context, botID, principalID string) (bool, error) {
+	return a.svc.IsBlocked(ctx, botID, principalID)
+}
+
+func (a *botGateAdapter) AdmitMessage(ctx context.Context, req *access.BotAdmitRequest) (access.BotAdmitResult, error) {
+	if req == nil {
+		return access.BotAdmitResult{}, fault.New(bots.ErrorCodeInvalidArgument, "bot admit request must not be nil")
+	}
+	res, err := a.svc.AdmitMessage(ctx, &bots.AdmitInput{
+		BotID:             req.BotID,
+		PrincipalID:       req.PrincipalID,
+		Account:           req.Account,
+		DisplayName:       req.DisplayName,
+		Username:          req.Username,
+		MessagesPerPerson: req.MessagesPerPerson,
+		SpendPerDayMicros: req.SpendPerDayMicros,
+		MaxPerMinute:      req.MaxPerMinute,
+		FirstMessage:      req.FirstMessage,
+		SkipDailyCount:    req.SkipDailyCount,
+	})
+	if err != nil {
+		return access.BotAdmitResult{}, err
+	}
+	return mapBotAdmitResult(&res), nil
+}
+
+func (a *botGateAdapter) CheckPaceOnly(ctx context.Context, botID, principalID string, maxPerMin int) (access.BotAdmitResult, error) {
+	res, err := a.svc.CheckPaceOnly(ctx, botID, principalID, maxPerMin)
+	if err != nil {
+		return access.BotAdmitResult{}, err
+	}
+	return mapBotAdmitResult(&res), nil
+}
+
+func (a *botGateAdapter) EffectiveSpendCap(ctx context.Context, botID string, baseSpendMicros int64) (scopeKey string, capMicros int64, err error) {
+	now := time.Now().UTC()
+	capMicros, _, err = a.svc.EffectiveSpendCap(ctx, botID, baseSpendMicros, now)
+	if err != nil {
+		return "", 0, err
+	}
+	return a.svc.BotScopeKey(botID, now), capMicros, nil
+}
+
+func (a *botGateAdapter) HandleAwayNotice(ctx context.Context, botID, principalID, awayText string) (string, error) {
+	return a.svc.HandleAwayNotice(ctx, botID, principalID, awayText)
+}
+
+func mapBotAdmitResult(res *bots.AdmitResult) access.BotAdmitResult {
+	var outcome access.BotAdmitOutcome
+	switch res.Outcome {
+	case bots.OutcomeBlocked:
+		outcome = access.BotOutcomeBlocked
+	case bots.OutcomeSilent:
+		outcome = access.BotOutcomeSilent
+	case bots.OutcomeRateLimited:
+		outcome = access.BotOutcomeRateLimited
+	case bots.OutcomeDailyLimit:
+		outcome = access.BotOutcomeDailyLimit
+	default:
+		outcome = access.BotOutcomeAllowed
+	}
+	return access.BotAdmitResult{
+		Outcome:              outcome,
+		ReplyText:            res.ReplyText,
+		DisclosureText:       res.DisclosureText,
+		BudgetScopeKey:       res.BudgetScopeKey,
+		BudgetScopeCapMicros: res.BudgetScopeCapMicros,
+		RetryAfter:           res.RetryAfter,
+	}
+}
+
+type lateHandoffGate struct {
+	gate atomic.Pointer[handoff.Gate]
+}
+
+func (l *lateHandoffGate) bind(gate *handoff.Gate) {
+	if l != nil {
+		l.gate.Store(gate)
+	}
+}
+
+func (l *lateHandoffGate) Check(ctx context.Context, sessionID string) (string, error) {
+	if l == nil {
+		return handoff.StateNone, fault.New(handoff.ErrorCodeUnavailable, "handoff gate is unavailable")
+	}
+	g := l.gate.Load()
+	if g == nil {
+		return handoff.StateNone, fault.New(handoff.ErrorCodeUnavailable, "handoff gate is not bound")
+	}
+	return g.Check(ctx, sessionID)
+}
+
+type lateHandoffMessageStore struct {
+	recorder atomic.Pointer[handoff.MessageRecorder]
+}
+
+func (l *lateHandoffMessageStore) bind(rec *handoff.MessageRecorder) {
+	if l != nil {
+		l.recorder.Store(rec)
+	}
+}
+
+func (l *lateHandoffMessageStore) RecordVisitorMessage(ctx context.Context, msg *access.HandoffVisitorMessage) (recorded, hasApp bool, err error) {
+	if l == nil {
+		return false, false, fault.New(handoff.ErrorCodeUnavailable, "handoff message store is unavailable")
+	}
+	rec := l.recorder.Load()
+	if rec == nil {
+		return false, false, fault.New(handoff.ErrorCodeUnavailable, "handoff message store is not bound")
+	}
+	if msg == nil {
+		return false, false, fault.New(handoff.ErrorCodeInvalidArgument, "handoff visitor message must not be nil")
+	}
+	return rec.RecordVisitorMessage(ctx, &handoff.VisitorMessage{
+		SessionID:      msg.SessionID,
+		PrincipalID:    msg.PrincipalID,
+		AgentID:        msg.AgentID,
+		Account:        msg.Account,
+		Channel:        msg.Channel,
+		DisplayName:    msg.DisplayName,
+		Text:           msg.Text,
+		IdempotencyKey: msg.IdempotencyKey,
+		ReceivedAt:     msg.ReceivedAt,
+	})
+}
+
+type botPairingCleaner interface {
+	ClearPendingForPrincipalAndBot(ctx context.Context, principalID, botID string) (int64, error)
+}
+
+type pairingCleanerAdapter struct {
+	store principal.PairingStore
+}
+
+func (a pairingCleanerAdapter) ClearPendingForScope(ctx context.Context, principalID, scope string) error {
+	if a.store == nil {
+		return nil
+	}
+	if botStore, ok := a.store.(botPairingCleaner); ok {
+		_, err := botStore.ClearPendingForPrincipalAndBot(ctx, principalID, scope)
+		return err
+	}
+	_, err := a.store.ClearPendingForPrincipal(ctx, principalID)
+	return err
+}
+
+func buildBotsModule(
+	ctx context.Context,
+	cfg *appconfig.Config,
+	db *sql.DB,
+	identity *appdevice.ServerIdentity,
+	memVault *secret.Vault,
+	ledger *usage.Ledger,
+	logger *slog.Logger,
+	onSilenced bots.SilenceObserver,
+	onSpendCap bots.SpendCapObserver,
+) (*bots.Module, error) {
+	var pepper bots.BlockPepperProvider
+	vaultAdapter, vErr := openVaultStoreAdapter(ctx, cfg, db, identity, memVault)
+	if vErr != nil {
+		if logger != nil {
+			logger.WarnContext(ctx, "bot block pepper vault unavailable; bot blocking will fail closed", "component", "bots", "error", vErr)
+		}
+	} else if vaultAdapter != nil {
+		pepper = vaultAdapter.store
+	}
+	var cleaner bots.PairingCleaner
+	pairings, pErr := principal.NewPairingStore(db, turnstore.NewTurnStore(db))
+	if pErr != nil {
+		if logger != nil {
+			logger.WarnContext(ctx, "bot pairing cleaner unavailable", "component", "bots", "error", pErr)
+		}
+	} else {
+		cleaner = pairingCleanerAdapter{store: pairings}
+	}
+	return bots.New(&bots.ModuleDeps{
+		DB:                db,
+		Pepper:            pepper,
+		SpendLedger:       ledger,
+		PairingCleaner:    cleaner,
+		Events:            turnstore.NewTurnStore(db),
+		Location:          ownerLocation(cfg),
+		OnSilenced:        onSilenced,
+		OnSpendCapReached: onSpendCap,
+		Logger:            logger,
+	})
+}
+
+func hasConnectedAppDevice(ctx context.Context, store *appdevice.Store, now time.Time) bool {
+	if store == nil {
+		return false
+	}
+	list, err := store.ListDevices(ctx, principal.OwnerID)
+	if err != nil {
+		return false
+	}
+	for i := range list {
+		if list[i].Active() && now.Before(list[i].IdleExpiresAt) {
+			return true
+		}
+	}
+	return false
+}
+
+func deliverApprovedPairingFirstMessage(
+	ctx context.Context,
+	cfg *appconfig.Config,
+	registry *auraagent.Registry,
+	botsSvc *bots.Service,
+	engine *runtimeengine.Engine,
+	db *sql.DB,
+	logger *slog.Logger,
+	req *principal.PairingRequest,
+	deliver func(ctx context.Context, h *handoff.Handoff, text string) error,
+) {
+	if engine == nil || db == nil || req == nil {
+		return
+	}
+	firstMessage := strings.TrimSpace(req.FirstMessage)
+	replyCtx := strings.TrimSpace(req.ReplyContext)
+	botID := strings.TrimSpace(req.BotID)
+	account := strings.TrimSpace(req.Account)
+	if firstMessage == "" || replyCtx == "" || botID == "" || account == "" {
+		return
+	}
+	channel, _, ok := strings.Cut(req.PrincipalID, ":")
+	if !ok {
+		return
+	}
+	source := channel + ":" + account
+	var (
+		conversation   string
+		replyChannelID string
+		replyThreadID  string
+	)
+	switch channel {
+	case principal.ChannelTelegram:
+		var ref struct {
+			ChatID   int64 `json:"chat_id"`
+			ThreadID int64 `json:"thread_id"`
+		}
+		if err := json.Unmarshal([]byte(replyCtx), &ref); err != nil || ref.ChatID == 0 {
+			return
+		}
+		conversation = "chat:" + strconv.FormatInt(ref.ChatID, 10)
+		replyChannelID = strconv.FormatInt(ref.ChatID, 10)
+		if ref.ThreadID != 0 {
+			replyThreadID = strconv.FormatInt(ref.ThreadID, 10)
+		}
+	case principal.ChannelDiscord:
+		var ref struct {
+			ChannelID string `json:"channel_id"`
+			ThreadID  string `json:"thread_id"`
+		}
+		if err := json.Unmarshal([]byte(replyCtx), &ref); err != nil || ref.ChannelID == "" {
+			return
+		}
+		conversation = "dm:" + ref.ChannelID
+		replyChannelID = cmp.Or(ref.ThreadID, ref.ChannelID)
+		replyThreadID = ref.ThreadID
+	default:
+		return
+	}
+	sessionID := runtimeingress.SessionKey(botID, source, conversation)
+	var (
+		budgetScopeKey       string
+		budgetScopeCapMicros int64
+	)
+	if botsSvc != nil && registry != nil {
+		if definition, found := registry.Lookup(botID); found && definition.IsBot() {
+			admitRes, admitErr := botsSvc.AdmitMessage(ctx, &bots.AdmitInput{
+				BotID:             botID,
+				PrincipalID:       req.PrincipalID,
+				Account:           account,
+				DisplayName:       req.DisplayName,
+				Username:          req.Username,
+				MessagesPerPerson: definition.BotMessagesPerPerson(),
+				SpendPerDayMicros: definition.BotSpendPerDayMicros(),
+				MaxPerMinute:      auraagent.DefaultBotPacePerMinute,
+				FirstMessage:      definition.BotFirstMessage(),
+			})
+			if admitErr != nil {
+				if logger != nil {
+					logger.WarnContext(ctx, "approved pairing first message bot admission failed", "component", "bots", "error", admitErr)
+				}
+				return
+			}
+			if admitRes.Outcome != bots.OutcomeAllowed {
+				return
+			}
+			budgetScopeKey = admitRes.BudgetScopeKey
+			budgetScopeCapMicros = admitRes.BudgetScopeCapMicros
+			if admitRes.DisclosureText != "" {
+				sendNotice := deliver
+				if sendNotice == nil && cfg != nil {
+					sendNotice = func(dCtx context.Context, h *handoff.Handoff, text string) error {
+						return deliverToHandoff(dCtx, cfg, h, text)
+					}
+				}
+				if sendNotice != nil {
+					if dErr := sendNotice(ctx, &handoff.Handoff{
+						SessionID:      sessionID,
+						PrincipalID:    req.PrincipalID,
+						AgentID:        botID,
+						Account:        account,
+						Channel:        channel,
+						ReplyChannelID: replyChannelID,
+						ReplyThreadID:  replyThreadID,
+					}, admitRes.DisclosureText); dErr != nil && logger != nil {
+						logger.WarnContext(ctx, "approved pairing disclosure delivery failed", "component", "bots", "error", dErr)
+					}
+				}
+			}
+		}
+	}
+	sessions, sErr := access.NewSessionEnsurer(turnstore.NewSessionService(db))
+	if sErr != nil {
+		return
+	}
+	if err := sessions.EnsureSession(ctx, sessionID, req.PrincipalID, botID); err != nil {
+		if logger != nil {
+			logger.WarnContext(ctx, "approved pairing first message session ensure failed", "component", "bots", "error", err)
+		}
+		return
+	}
+	extID := "pairing-approved:" + fallbackString(req.ID, req.PrincipalID)
+	if _, err := engine.Accept(ctx, &runtimeingress.IngressEnvelope{
+		Source:               source,
+		AgentID:              botID,
+		ExternalID:           extID,
+		PrincipalID:          req.PrincipalID,
+		PrincipalClass:       string(principal.ClassTrusted),
+		ConversationID:       sessionID,
+		ReplyContext:         json.RawMessage(replyCtx),
+		Parts:                []runtimeingress.InputPart{{Text: firstMessage}},
+		ReceivedAt:           time.Now().UTC(),
+		BudgetScopeKey:       budgetScopeKey,
+		BudgetScopeCapMicros: budgetScopeCapMicros,
+	}); err != nil && logger != nil {
+		logger.WarnContext(ctx, "approved pairing first message delivery failed", "component", "bots", "error", err)
+	}
 }

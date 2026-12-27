@@ -118,6 +118,15 @@ CREATE TABLE benchmark_trial (run_id TEXT NOT NULL REFERENCES benchmark_run(id) 
 table blob on blob
 CREATE TABLE blob (digest TEXT PRIMARY KEY, size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0), media_type TEXT NOT NULL, relative_path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL)
 
+table bot_block on bot_block
+CREATE TABLE bot_block (scope TEXT NOT NULL, principal_hmac TEXT NOT NULL CHECK (length(principal_hmac) = 64), blocked_at TEXT NOT NULL, blocked_by TEXT NOT NULL DEFAULT 'owner', PRIMARY KEY (scope, principal_hmac))
+
+table bot_day on bot_day
+CREATE TABLE bot_day (bot_id TEXT NOT NULL, principal_id TEXT NOT NULL, day TEXT NOT NULL, messages INTEGER NOT NULL DEFAULT 0 CHECK (messages >= 0), extra_allowed INTEGER NOT NULL DEFAULT 0 CHECK (extra_allowed >= 0), extra_spend_micros INTEGER NOT NULL DEFAULT 0 CHECK (extra_spend_micros >= 0), limit_text_sent INTEGER NOT NULL DEFAULT 0 CHECK (limit_text_sent IN (0, 1)), spend_text_sent INTEGER NOT NULL DEFAULT 0 CHECK (spend_text_sent IN (0, 1)), away_text_sent INTEGER NOT NULL DEFAULT 0 CHECK (away_text_sent IN (0, 1)), silent_until TEXT, PRIMARY KEY (bot_id, principal_id, day))
+
+table bot_person on bot_person
+CREATE TABLE bot_person (bot_id TEXT NOT NULL, principal_id TEXT NOT NULL, account TEXT NOT NULL DEFAULT '', display_name TEXT NOT NULL DEFAULT '' CHECK (length(display_name) <= 64), username TEXT NOT NULL DEFAULT '' CHECK (length(username) <= 64), first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL, assistant_notified INTEGER NOT NULL DEFAULT 0 CHECK (assistant_notified IN (0, 1)), PRIMARY KEY (bot_id, principal_id))
+
 table broadcast_destination on broadcast_destination
 CREATE TABLE broadcast_destination (alias TEXT PRIMARY KEY, next_eligible_at TEXT NOT NULL, updated_at TEXT NOT NULL)
 
@@ -440,7 +449,7 @@ table owner_halt on owner_halt
 CREATE TABLE owner_halt (owner_id TEXT PRIMARY KEY, halted_at TEXT NOT NULL, halted_on TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', result_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(result_json)), resumed_at TEXT)
 
 table pairing_request on pairing_request
-CREATE TABLE pairing_request (code_sha256 TEXT PRIMARY KEY, principal_id TEXT NOT NULL, account TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, failed_attempts INTEGER NOT NULL DEFAULT 0)
+CREATE TABLE pairing_request (code_sha256 TEXT PRIMARY KEY, principal_id TEXT NOT NULL, account TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, failed_attempts INTEGER NOT NULL DEFAULT 0, id TEXT NOT NULL DEFAULT '', bot_id TEXT NOT NULL DEFAULT '', display_name TEXT NOT NULL DEFAULT '' CHECK (length(display_name) <= 64), username TEXT NOT NULL DEFAULT '' CHECK (length(username) <= 64), first_message TEXT NOT NULL DEFAULT '' CHECK (length(first_message) <= 1200), reply_context_json TEXT NOT NULL DEFAULT '' CHECK (length(reply_context_json) <= 4096))
 
 table pending_clarification on pending_clarification
 CREATE TABLE pending_clarification (token_id TEXT PRIMARY KEY, clarification_id TEXT NOT NULL UNIQUE, run_key TEXT NOT NULL REFERENCES durable_run(key) ON DELETE CASCADE, signal_name TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT NOT NULL, persona_id TEXT NOT NULL, channel TEXT NOT NULL CHECK (channel IN ('telegram','discord','http','app')), account_name TEXT NOT NULL DEFAULT '', owner_actor TEXT NOT NULL DEFAULT '', scope_a TEXT NOT NULL DEFAULT '', scope_b TEXT NOT NULL DEFAULT '', delivery_channel TEXT NOT NULL DEFAULT '', delivery_message_id TEXT NOT NULL DEFAULT '', delivery_closed INTEGER NOT NULL DEFAULT 0 CHECK (delivery_closed IN (0, 1)), questions_json TEXT NOT NULL CHECK (json_valid(questions_json) AND length(CAST(questions_json AS BLOB)) <= 16384), draft_answers_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(draft_answers_json) AND length(CAST(draft_answers_json AS BLOB)) <= 32768), current_index INTEGER NOT NULL DEFAULT 0 CHECK (current_index >= 0 AND current_index < 4), awaiting_free_text INTEGER NOT NULL DEFAULT 0 CHECK (awaiting_free_text IN (0, 1)), state TEXT NOT NULL CHECK (state IN ('opening','pending','answered','free_text','cancelled','expired')), resolution_json TEXT NOT NULL DEFAULT '' CHECK (resolution_json = '' OR json_valid(resolution_json)), resolved_by TEXT NOT NULL DEFAULT '', resolved_surface TEXT NOT NULL DEFAULT '', resolved_device_label TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, expires_at TEXT NOT NULL, resolved_at TEXT NOT NULL DEFAULT '', CHECK ((state IN ('answered','free_text') AND resolved_by <> '') OR (state = 'cancelled') OR (state IN ('opening','pending','expired') AND resolved_by = '')), CHECK ((state IN ('answered','free_text')) = (resolution_json <> '')), CHECK ((state IN ('answered','free_text','cancelled','expired')) = (resolved_at <> '')))
@@ -593,7 +602,7 @@ table session_fork on session_fork
 CREATE TABLE session_fork (id TEXT PRIMARY KEY, source_session_id TEXT NOT NULL REFERENCES session(id) ON DELETE RESTRICT, child_session_id TEXT NOT NULL UNIQUE REFERENCES session(id) ON DELETE CASCADE, source_sequence INTEGER NOT NULL CHECK (source_sequence > 0), source_event_digest TEXT NOT NULL, idempotency_key TEXT UNIQUE, created_at TEXT NOT NULL, CHECK (source_session_id <> child_session_id))
 
 table session_handoff on session_handoff
-CREATE TABLE session_handoff (session_id TEXT PRIMARY KEY REFERENCES session(id) ON DELETE CASCADE, reason TEXT NOT NULL, opened_at TEXT NOT NULL, released_at TEXT, principal_id TEXT NOT NULL DEFAULT '', agent_id TEXT NOT NULL DEFAULT '', account TEXT NOT NULL DEFAULT '', reply_channel_id TEXT NOT NULL DEFAULT '', channel TEXT NOT NULL DEFAULT 'discord' CHECK (channel IN ('discord','telegram','http','email')), reply_thread_id TEXT NOT NULL DEFAULT '')
+CREATE TABLE session_handoff (session_id TEXT PRIMARY KEY REFERENCES session(id) ON DELETE CASCADE, reason TEXT NOT NULL, opened_at TEXT NOT NULL, released_at TEXT, principal_id TEXT NOT NULL DEFAULT '', agent_id TEXT NOT NULL DEFAULT '', account TEXT NOT NULL DEFAULT '', reply_channel_id TEXT NOT NULL DEFAULT '', channel TEXT NOT NULL DEFAULT 'discord' CHECK (channel IN ('discord','telegram','http','email')), reply_thread_id TEXT NOT NULL DEFAULT '', release_reason TEXT NOT NULL DEFAULT '' CHECK (release_reason IN ('', 'owner', 'timeout')), timeout_acknowledged_at TEXT)
 
 table skill_package on skill_package
 CREATE TABLE skill_package (id TEXT PRIMARY KEY, canonical_name TEXT NOT NULL, origin_json TEXT NOT NULL, content_digest TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('quarantined','active','disabled','rejected','conflict')), validation_json TEXT NOT NULL, requested_capabilities_json TEXT NOT NULL DEFAULT '[]', granted_capabilities_json TEXT NOT NULL DEFAULT '[]', reviewed_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, accepted_taint_source TEXT, activation_count INTEGER NOT NULL DEFAULT 0 CHECK (activation_count >= 0), last_activated_at TEXT, retired_reason TEXT NOT NULL DEFAULT '' CHECK (length(retired_reason) <= 512), UNIQUE (canonical_name, origin_json, content_digest))
@@ -792,6 +801,21 @@ CREATE INDEX benchmark_run_suite_variant_idx ON benchmark_run(suite_digest, vari
 
 index benchmark_trial_fixture_idx on benchmark_trial
 CREATE INDEX benchmark_trial_fixture_idx ON benchmark_trial(fixture_id, run_id)
+
+index bot_block_hmac_idx on bot_block
+CREATE INDEX bot_block_hmac_idx ON bot_block(principal_hmac)
+
+index bot_day_bot_day_idx on bot_day
+CREATE INDEX bot_day_bot_day_idx ON bot_day(bot_id, day)
+
+index bot_day_principal_idx on bot_day
+CREATE INDEX bot_day_principal_idx ON bot_day(principal_id)
+
+index bot_person_bot_last_seen_idx on bot_person
+CREATE INDEX bot_person_bot_last_seen_idx ON bot_person(bot_id, last_seen_at DESC)
+
+index bot_person_principal_idx on bot_person
+CREATE INDEX bot_person_principal_idx ON bot_person(principal_id)
 
 index broadcast_due_idx on broadcast_item
 CREATE INDEX broadcast_due_idx ON broadcast_item(state, not_before, priority, created_at, id)
@@ -1162,6 +1186,12 @@ CREATE INDEX operation_receipt_created_idx ON operation_receipt(created_at)
 index pairing_request_account_idx on pairing_request
 CREATE INDEX pairing_request_account_idx ON pairing_request(account, expires_at)
 
+index pairing_request_bot_idx on pairing_request
+CREATE INDEX pairing_request_bot_idx ON pairing_request(bot_id, expires_at)
+
+index pairing_request_id_idx on pairing_request
+CREATE UNIQUE INDEX pairing_request_id_idx ON pairing_request(id) WHERE id != ''
+
 index pending_clarification_active_session_uidx on pending_clarification
 CREATE UNIQUE INDEX pending_clarification_active_session_uidx ON pending_clarification(session_id) WHERE state IN ('opening', 'pending')
 
@@ -1326,6 +1356,9 @@ CREATE INDEX session_fork_source_idx ON session_fork(source_session_id, source_s
 
 index session_handoff_open_idx on session_handoff
 CREATE INDEX session_handoff_open_idx ON session_handoff(released_at, opened_at)
+
+index session_handoff_timeout_unack_idx on session_handoff
+CREATE INDEX session_handoff_timeout_unack_idx ON session_handoff(release_reason, timeout_acknowledged_at, released_at)
 
 index session_owner_origin_updated_idx on session
 CREATE INDEX session_owner_origin_updated_idx ON session(owner_id, origin, updated_at DESC, id DESC)

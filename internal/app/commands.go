@@ -26,6 +26,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/attachments"
 	"github.com/anggasct/aura/internal/modules/avatar"
+	"github.com/anggasct/aura/internal/modules/bots"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/browser/dist"
@@ -639,6 +640,11 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 	}
 }
 
+type principalOpsExtra struct {
+	botsSvc    *bots.Service
+	onApproved func(ctx context.Context, req *principal.PairingRequest)
+}
+
 func buildPrincipalOperations(
 	cfg *appconfig.Config,
 	db *sql.DB,
@@ -647,6 +653,7 @@ func buildPrincipalOperations(
 	registry *auraagent.Registry,
 	liveRuns principal.LiveRunCanceller,
 	artifactRoot string,
+	extra ...*principalOpsExtra,
 ) (*principalops.Operations, error) {
 	owners, err := ownerResolver(cfg)
 	if err != nil {
@@ -663,6 +670,22 @@ func buildPrincipalOperations(
 	rekeyers, err := rekeyParticipants(db)
 	if err != nil {
 		return nil, err
+	}
+	var botsSvc *bots.Service
+	var onApproved func(ctx context.Context, req *principal.PairingRequest)
+	if len(extra) > 0 && extra[0] != nil {
+		botsSvc = extra[0].botsSvc
+		onApproved = extra[0].onApproved
+	}
+	blockVisitor := func(ctx context.Context, scope, principalID, blockedBy string) error {
+		if botsSvc != nil {
+			return botsSvc.Block(ctx, scope, principalID, blockedBy)
+		}
+		mod, mErr := buildBotsModule(ctx, cfg, db, nil, nil, nil, logger, nil, nil)
+		if mErr != nil {
+			return mErr
+		}
+		return mod.Service().Block(ctx, scope, principalID, blockedBy)
 	}
 	return principalops.NewOperations(&principalops.OperationDeps{
 		Logger:   logger,
@@ -682,8 +705,10 @@ func buildPrincipalOperations(
 		RekeyMoves: func(osUser string) ([]principal.OwnerMove, error) {
 			return ownerRekeyMoves(cfg, osUser)
 		},
-		ArtifactRoot: artifactRoot,
-		CollectBlobs: collectErasedBlobs,
+		ArtifactRoot:      artifactRoot,
+		CollectBlobs:      collectErasedBlobs,
+		BlockVisitor:      blockVisitor,
+		OnPairingApproved: onApproved,
 	})
 }
 

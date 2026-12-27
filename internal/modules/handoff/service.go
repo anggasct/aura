@@ -65,33 +65,93 @@ func (s *Service) OpenHandoff(ctx context.Context, request *Request) error {
 	return fault.New(ErrorCodeUnavailable, "handoff: no channel knows where this session's requester is")
 }
 
+func (s *Service) TakeOver(ctx context.Context, handoff *Handoff) error {
+	if s == nil || s.handoffs == nil {
+		return fault.New(ErrorCodeUnavailable, "handoff service is unavailable")
+	}
+	if handoff == nil {
+		return fault.New(ErrorCodeInvalidArgument, "handoff must not be nil")
+	}
+	cp := *handoff
+	if cp.Reason == "" {
+		cp.Reason = "owner_takeover"
+	}
+	if cp.OpenedAt.IsZero() {
+		cp.OpenedAt = s.now().UTC()
+	}
+	return s.handoffs.Open(ctx, &cp)
+}
+
 type Gate struct {
-	handoffs Store
-	timeout  time.Duration
-	now      func() time.Time
+	handoffs   Store
+	replies    ReplyStore
+	timeout    time.Duration
+	now        func() time.Time
+	onTimedOut func(ctx context.Context, handoff *Handoff)
+}
+
+type GateOptions struct {
+	Store      Store
+	Replies    ReplyStore
+	Timeout    time.Duration
+	Now        func() time.Time
+	OnTimedOut func(ctx context.Context, handoff *Handoff)
 }
 
 func NewGate(handoffs Store, timeout time.Duration, now func() time.Time) (*Gate, error) {
-	if handoffs == nil {
+	return NewGateWithReplies(handoffs, nil, timeout, now)
+}
+
+func NewGateWithReplies(handoffs Store, replies ReplyStore, timeout time.Duration, now func() time.Time) (*Gate, error) {
+	return NewGateWithOptions(&GateOptions{
+		Store:   handoffs,
+		Replies: replies,
+		Timeout: timeout,
+		Now:     now,
+	})
+}
+
+func NewGateWithOptions(opts *GateOptions) (*Gate, error) {
+	if opts == nil || opts.Store == nil {
 		return nil, fault.New(ErrorCodeInvalidArgument, "handoff store must not be nil")
 	}
+	now := opts.Now
 	if now == nil {
 		now = time.Now
 	}
-	return &Gate{handoffs: handoffs, timeout: timeout, now: now}, nil
+	return &Gate{
+		handoffs:   opts.Store,
+		replies:    opts.Replies,
+		timeout:    opts.Timeout,
+		now:        now,
+		onTimedOut: opts.OnTimedOut,
+	}, nil
 }
 
 func (g *Gate) Check(ctx context.Context, sessionID string) (string, error) {
-	state, _, err := g.handoffs.Check(ctx, sessionID, g.timeout, g.now().UTC())
-	if err != nil {
+	now := g.now().UTC()
+	handoff, found, err := g.handoffs.Get(ctx, sessionID)
+	if err != nil || !found || !handoff.ReleasedAt.IsZero() {
 		return StateNone, err
 	}
-	switch state {
-	case StateOpen:
+	if now.Before(handoff.OpenedAt.Add(g.timeout)) {
 		return StateOpen, nil
-	case StateExpired:
-		return StateExpired, nil
-	default:
-		return StateNone, nil
 	}
+	if g.replies != nil {
+		replied, rErr := hasOwnerReplySince(ctx, g.replies, sessionID, handoff.OpenedAt)
+		if rErr != nil {
+			return StateOpen, rErr
+		}
+		if replied {
+			return StateOpen, nil
+		}
+	}
+	released, ok, err := g.handoffs.ReleaseTimeout(ctx, sessionID, now)
+	if err != nil || !ok {
+		return StateNone, err
+	}
+	if g.onTimedOut != nil {
+		g.onTimedOut(ctx, &released)
+	}
+	return StateExpired, nil
 }

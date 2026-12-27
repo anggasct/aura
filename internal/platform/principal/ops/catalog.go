@@ -21,6 +21,7 @@ const (
 	operationOwnerWhoami     = "owner.whoami"
 	operationPairingApprove  = "pairing.approve"
 	operationPairingClear    = "pairing.clear-pending"
+	operationPairingDeny     = "pairing.deny"
 	operationPairingList     = "pairing.list"
 	operationPairingRevoke   = "pairing.revoke"
 	operationPrincipalForget = "principal.forget"
@@ -263,24 +264,39 @@ func PairingCatalog() operation.Catalog {
 		Descriptors: []operation.Descriptor{
 			{
 				ID:          operationPairingApprove,
-				Summary:     "Grant trusted access to the sender of a pairing code",
-				Description: "Approves a pending DM pairing code for Discord or Telegram, granting trusted access to that sender.",
+				Summary:     "Grant trusted access to a pending pairing request",
+				Description: "Approves a pending DM pairing request by opaque request id or by channel and pairing code, granting trusted access to that sender and answering their first message when present.",
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskTrustGrant,
 				Commit:      operation.CommitTransactional,
 				Params: []operation.Param{
-					pairingChannelParam(),
+					{
+						Name:     "channel",
+						Kind:     operation.KindEnum,
+						Position: 1,
+						Summary:  "messenger channel (required with code)",
+						Enum: []operation.EnumValue{
+							{Value: principal.ChannelDiscord},
+							{Value: principal.ChannelTelegram},
+						},
+					},
 					{
 						Name:      "code",
 						Kind:      operation.KindString,
-						Required:  true,
 						Position:  2,
 						MinLength: 1,
 						MaxLength: 64,
 						Summary:   "pending pairing code",
 					},
+					{
+						Name:      "id",
+						Kind:      operation.KindString,
+						MinLength: 1,
+						MaxLength: maxIDBytes,
+						Summary:   "opaque pending pairing request id",
+					},
 				},
-				Output: fieldsOutput(operation.OutputRecord, "principal", "account", "channel"),
+				Output: fieldsOutput(operation.OutputRecord, "principal", "account", "channel", "bot"),
 			},
 			{
 				ID:          operationPairingClear,
@@ -300,13 +316,39 @@ func PairingCatalog() operation.Catalog {
 				Output: fieldsOutput(operation.OutputRecord, "cleared"),
 			},
 			{
-				ID:          operationPairingList,
-				Summary:     "List pending pairing requests",
-				Description: "Lists all unexpired pending DM pairing requests.",
+				ID:          operationPairingDeny,
+				Summary:     "Deny a pending pairing request by id",
+				Description: "Deletes one pending DM pairing request by opaque request id, and optionally blocks the requester from messaging the bot again.",
 				Exposure:    operation.ExposureOwner,
-				Risk:        operation.RiskRead,
-				Commit:      operation.CommitNone,
-				Output:      fieldsOutput(operation.OutputTable, "account", "principal", "expires"),
+				Risk:        operation.RiskChange,
+				Commit:      operation.CommitTransactional,
+				Params: []operation.Param{
+					{
+						Name:      "id",
+						Kind:      operation.KindString,
+						Required:  true,
+						Position:  1,
+						MinLength: 1,
+						MaxLength: maxIDBytes,
+						Summary:   "opaque pending pairing request id",
+					},
+					{
+						Name:    "block",
+						Kind:    operation.KindBoolean,
+						Summary: "also block this person from the bot",
+					},
+				},
+				Output: fieldsOutput(operation.OutputRecord, "id", "principal", "account", "bot", "blocked"),
+			},
+			{
+				ID:              operationPairingList,
+				Summary:         "List pending pairing requests",
+				Description:     "Lists all unexpired pending DM pairing requests.",
+				Exposure:        operation.ExposureOwner,
+				Risk:            operation.RiskRead,
+				Commit:          operation.CommitNone,
+				UntrustedOutput: true,
+				Output:          fieldsOutput(operation.OutputTable, "account", "principal", "expires", "id", "bot", "display_name", "username", "first_message"),
 			},
 			{
 				ID:          operationPairingRevoke,

@@ -22,6 +22,7 @@ type OperationDeps struct {
 	ClosedMessage func(agentID string) string
 	AppendReply   func(ctx context.Context, handoff *Handoff, author, text string, at time.Time) error
 	RecordAction  func(ctx context.Context, action string, handoff *Handoff, eventID string, at time.Time) error
+	OnChanged     func(ctx context.Context)
 	Logger        *slog.Logger
 	Now           func() time.Time
 }
@@ -33,6 +34,7 @@ type Operations struct {
 	closedMessage func(agentID string) string
 	appendReply   func(ctx context.Context, handoff *Handoff, author, text string, at time.Time) error
 	recordAction  func(ctx context.Context, action string, handoff *Handoff, eventID string, at time.Time) error
+	onChanged     func(ctx context.Context)
 	logger        *slog.Logger
 	now           func() time.Time
 }
@@ -56,6 +58,7 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 		closedMessage: deps.ClosedMessage,
 		appendReply:   deps.AppendReply,
 		recordAction:  deps.RecordAction,
+		onChanged:     deps.OnChanged,
 		logger:        logger,
 		now:           now,
 	}, nil
@@ -141,11 +144,29 @@ func (o *Operations) release(ctx context.Context, call *operation.Call) (operati
 	}
 	var committed Handoff
 	var didCommit bool
+	var acknowledged bool
 	result, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
-		if _, err := openHandoffRecord(ctx, o.store, session); err != nil {
-			return operation.Result{}, err
+		existing, found, gErr := o.store.Get(ctx, session)
+		if gErr != nil {
+			return operation.Result{}, gErr
+		}
+		if !found {
+			return operation.Result{}, fault.New(ErrorCodeNotOpen, "this session has no open handoff")
 		}
 		now := o.now().UTC()
+		if !existing.ReleasedAt.IsZero() {
+			if existing.ReleaseReason == ReleaseReasonTimeout && existing.TimeoutAcknowledgedAt.IsZero() {
+				ackOK, ackErr := o.store.AcknowledgeTimeout(ctx, session, now)
+				if ackErr != nil {
+					return operation.Result{}, ackErr
+				}
+				if ackOK {
+					acknowledged = true
+					return operation.JSONResult(map[string]any{"released": session, "acknowledged": true})
+				}
+			}
+			return operation.Result{}, fault.New(ErrorCodeNotOpen, "this session has no open handoff")
+		}
 		releasedHandoff, released, err := o.store.Release(ctx, session, now)
 		if err != nil {
 			return operation.Result{}, err
@@ -169,6 +190,9 @@ func (o *Operations) release(ctx context.Context, call *operation.Call) (operati
 		if err := o.deliver(ctx, &committed, o.closedMessage(committed.AgentID)); err != nil {
 			o.logger.WarnContext(ctx, "handoff release notice failed", "component", "access")
 		}
+	}
+	if (didCommit || acknowledged) && o.onChanged != nil {
+		o.onChanged(ctx)
 	}
 	return result, nil
 }
@@ -222,6 +246,9 @@ func (o *Operations) reply(ctx context.Context, call *operation.Call) (operation
 		if err := o.recordAction(ctx, ActionReply, &handoff, "reply-"+handoff.SessionID+"-"+now.Format(time.RFC3339Nano), now); err != nil {
 			return operation.Result{}, err
 		}
+	}
+	if o.onChanged != nil {
+		o.onChanged(ctx)
 	}
 	return operation.JSONResult(map[string]any{"replied": handoff.SessionID})
 }

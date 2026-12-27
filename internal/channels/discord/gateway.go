@@ -17,8 +17,10 @@ import (
 
 	"golang.org/x/net/websocket"
 
+	"github.com/anggasct/aura/internal/channels/kit/access"
 	"github.com/anggasct/aura/internal/channels/kit/media"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
+	"github.com/anggasct/aura/internal/platform/command"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/halt"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -632,8 +634,17 @@ func (a *Adapter) admit(ctx context.Context, msg *messagePayload) (bool, error) 
 		return false, err
 	}
 	scope := messageScope(msg)
-	if reason != "" && a.tryPairing(ctx, msg) {
-		return a.drop(ctx, msg, scope, dropPairing)
+	if reason != "" {
+		if msg.Author.ID != "" && !msg.Author.Bot && msg.Author.ID != a.selfID {
+			if persona, routed := a.routePersona(ctx, &auraagent.RouteScope{GuildID: msg.GuildID, ChannelID: msg.ChannelID, UserID: msg.Author.ID}); routed {
+				if a.isBlockedOnBot(ctx, persona, principal.Namespaced(principal.ChannelDiscord, msg.Author.ID)) {
+					return a.drop(ctx, msg, scope, dropBlocked)
+				}
+			}
+		}
+		if a.tryPairing(ctx, msg) {
+			return a.drop(ctx, msg, scope, dropPairing)
+		}
 	}
 	if a.threadClassificationNeeded(ctx, msg, reason == "") {
 		probe, probeErr := a.probeChannel(ctx, msg.ChannelID)
@@ -660,23 +671,39 @@ func (a *Adapter) admit(ctx context.Context, msg *messagePayload) (bool, error) 
 		return a.drop(ctx, msg, scope, dropPersonaUnrouted)
 	}
 	envelope.AgentID = persona
-	if !a.personaAdmits(ctx, persona, principal.ParseClass(envelope.PrincipalClass)) {
-		if a.tryPairing(ctx, msg) {
+	definition, _ := a.personaDefinition(persona)
+	ownerPreview := false
+	if principal.ParseClass(envelope.PrincipalClass) == principal.ClassOwner && definition.OwnerAsVisitor() {
+		envelope.PrincipalID = principal.BotOwnerPreviewID(persona)
+		envelope.PrincipalClass = string(access.VisitorPreviewClass(&definition))
+		ownerPreview = true
+	}
+	class := principal.ParseClass(envelope.PrincipalClass)
+	if class != principal.ClassOwner && a.isBlockedOnBot(ctx, persona, envelope.PrincipalID) {
+		return a.drop(ctx, msg, scope, dropBlocked)
+	}
+	if !a.personaAdmits(ctx, persona, class) {
+		if !ownerPreview && a.tryPairing(ctx, msg) {
 			return a.drop(ctx, msg, scope, dropPairing)
 		}
 		return a.drop(ctx, msg, scope, dropAudience)
 	}
-	if !a.personaEvaluated(ctx, msg, persona, principal.ParseClass(envelope.PrincipalClass)) {
+	if !a.personaEvaluated(ctx, msg, persona, envelope.PrincipalID, class) {
 		return a.drop(ctx, msg, scope, dropPersonaEvalMissing)
 	}
 	if msg.GuildID != "" {
-		envelope.ConversationID = a.channelConversation(persona, msg.ChannelID, envelope.PrincipalID, principal.ParseClass(envelope.PrincipalClass))
-	} else {
+		envelope.ConversationID = a.channelConversation(persona, msg.ChannelID, envelope.PrincipalID, class)
+	} else if !ownerPreview {
 		a.latestDM.record(msg.ChannelID, msg.Author.ID, msg.ID)
 	}
+	if ownerPreview {
+		envelope.ConversationID = "preview:" + envelope.ConversationID
+	}
 	if inv, ok := a.commandInvocation(msg); ok {
-		if handled, err := a.runCommand(ctx, msg, &inv, envelope); handled || err != nil {
-			return handled, err
+		if !ownerPreview || inv.Name == command.NameForgetMe {
+			if handled, err := a.runCommand(ctx, msg, &inv, envelope); handled || err != nil {
+				return handled, err
+			}
 		}
 	}
 	if msg.GuildID != "" && !skipThreadCreate(msg.ChannelType) {
@@ -728,21 +755,36 @@ func (a *Adapter) admitThreadMessage(ctx context.Context, msg *messagePayload, t
 		return a.drop(ctx, msg, dropScopeThread, dropPersonaUnrouted)
 	}
 	principalID, class, _ := resolveAuthor(a.account, a.owners, msg.Author.ID, a.authorAccess(ctx))
+	definition, _ := a.personaDefinition(persona)
+	ownerPreview := false
+	if class == principal.ClassOwner && definition.OwnerAsVisitor() {
+		principalID = principal.BotOwnerPreviewID(persona)
+		class = access.VisitorPreviewClass(&definition)
+		ownerPreview = true
+	}
+	if class != principal.ClassOwner && a.isBlockedOnBot(ctx, persona, principalID) {
+		return a.drop(ctx, msg, dropScopeThread, dropBlocked)
+	}
 	if !a.personaAdmits(ctx, persona, class) {
 		return a.drop(ctx, msg, dropScopeThread, dropAudience)
 	}
-	if !a.personaEvaluated(ctx, msg, persona, class) {
+	if !a.personaEvaluated(ctx, msg, persona, principalID, class) {
 		return a.drop(ctx, msg, dropScopeThread, dropPersonaEvalMissing)
 	}
 	envelope, err := buildThreadEnvelope(a.account.Name, principalID, class, msg, threadID, route.parent)
 	if err != nil {
 		return false, err
 	}
+	if ownerPreview {
+		envelope.ConversationID = "preview:" + envelope.ConversationID
+	}
 	envelope.Parts = a.inputParts(msg)
 	envelope.AgentID = persona
 	if inv, ok := a.commandInvocation(msg); ok {
-		if handled, err := a.runCommand(ctx, msg, &inv, envelope); handled || err != nil {
-			return handled, err
+		if !ownerPreview || inv.Name == command.NameForgetMe {
+			if handled, err := a.runCommand(ctx, msg, &inv, envelope); handled || err != nil {
+				return handled, err
+			}
 		}
 	}
 	return a.acceptEnvelope(ctx, msg, envelope, threadID)
@@ -834,16 +876,49 @@ func (a *Adapter) admitThreadRoute(ctx context.Context, msg *messagePayload, rou
 
 func (a *Adapter) acceptEnvelope(ctx context.Context, msg *messagePayload, envelope *runtimeingress.IngressEnvelope, bindingChannel string) (bool, error) {
 	scope, _, _ := strings.Cut(envelope.ConversationID, ":")
-	if reason := a.budgetDrop(ctx, msg, envelope); reason != "" {
-		return a.drop(ctx, msg, scope, reason)
-	}
 	active, err := a.activeSession(ctx, a.sessionKey(envelope.AgentID, envelope.ConversationID))
 	if err != nil {
 		return false, err
 	}
 	envelope.ConversationID = active
-	if a.handoffHeld(ctx, msg, envelope) {
+	held, handoffErr := a.handoffHeld(ctx, msg, envelope)
+	if handoffErr != nil {
+		return false, handoffErr
+	}
+	if held {
 		return true, nil
+	}
+	isOwner := principal.ParseClass(envelope.PrincipalClass) == principal.ClassOwner
+	if !isOwner && a.haltGate != nil {
+		if halted, hErr := a.haltGate.IsHalted(ctx, principal.OwnerID); hErr != nil || halted {
+			reply := auraagent.DefaultMessage(auraagent.MessageUnavailable)
+			if a.router != nil {
+				if def, ok := a.router.Persona(envelope.AgentID); ok {
+					if custom := def.Message(auraagent.MessageUnavailable); custom != "" {
+						reply = custom
+					}
+				}
+			}
+			if a.access.Bots != nil {
+				reply = a.resolveBotAwayNotice(ctx, envelope.AgentID, envelope.PrincipalID, reply)
+				if reply == "" {
+					return true, nil
+				}
+			}
+			if token, tErr := a.tokenRef.Resolve(); tErr == nil {
+				a.postNotice(ctx, token, bindingChannel, reply)
+			}
+			return true, nil
+		}
+	}
+	definition, hasDef := a.personaDefinition(envelope.AgentID)
+	isBotVisitor := hasDef && definition.IsBot() && a.access.Bots != nil && !isOwner
+	if isBotVisitor {
+		if reason := a.admitBotTurn(ctx, msg, envelope); reason != "" {
+			return a.drop(ctx, msg, scope, reason)
+		}
+	} else if reason := a.budgetDrop(ctx, msg, envelope); reason != "" {
+		return a.drop(ctx, msg, scope, reason)
 	}
 	if a.clarificationHeld(ctx, msg, envelope, bindingChannel) {
 		return true, nil
@@ -855,20 +930,10 @@ func (a *Adapter) acceptEnvelope(ctx context.Context, msg *messagePayload, envel
 	if err := a.sessions.EnsureSession(ctx, envelope.ConversationID, envelope.PrincipalID, envelope.AgentID); err != nil {
 		return false, fmt.Errorf("ensure session: %w", err)
 	}
-	if a.haltGate != nil {
+	if isOwner && a.haltGate != nil {
 		if halted, hErr := a.haltGate.IsHalted(ctx, principal.OwnerID); hErr != nil || halted {
 			reply := halt.OwnerStoppedReply
-			isOwner := principal.ParseClass(envelope.PrincipalClass) == principal.ClassOwner
-			if !isOwner {
-				reply = auraagent.DefaultMessage(auraagent.MessageUnavailable)
-				if a.router != nil {
-					if def, ok := a.router.Persona(envelope.AgentID); ok {
-						if custom := def.Message(auraagent.MessageUnavailable); custom != "" {
-							reply = custom
-						}
-					}
-				}
-			} else if a.haltedRecorder != nil {
+			if a.haltedRecorder != nil {
 				now := time.Now().UTC()
 				turnID := "halt-" + envelope.ExternalID
 				var textParts []string

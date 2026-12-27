@@ -433,7 +433,7 @@ func TestChatGatesRunInDiscordOrderBeforeAnyWork(t *testing.T) {
 
 	decodeCompletion(t, fixture.post(t, issued.Plaintext, chatBody(userMessage("hi")), SessionHeader, session))
 
-	want := []string{"eval:support", "budget:http:" + issued.ID + ":trusted", "handoff:" + session}
+	want := []string{"eval:support", "handoff:" + session, "budget:http:" + issued.ID + ":trusted"}
 	got := fixture.gates.order()
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("gate order = %v, want %v", got, want)
