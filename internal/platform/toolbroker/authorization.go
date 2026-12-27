@@ -178,7 +178,8 @@ func (b *Broker) authorizeDurable(ctx context.Context, scope *durable.TurnScope,
 				PrincipalID:   call.canonical.PrincipalID,
 				Arguments:     string(call.canonical.Arguments),
 				RiskClass:     string(call.definition.Risk),
-				FreshApproval: call.definition.FreshApproval,
+				ReasonCode:    call.decision.ReasonCode,
+				FreshApproval: call.definition.FreshApproval || call.freshApproval,
 				TaintSource:   taintSourceOf(call.canonical),
 			}
 			rev.ObserveOwnerDecision(actionCtx, obsPrompt, outcome.Approved)

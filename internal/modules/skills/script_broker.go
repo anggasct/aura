@@ -129,9 +129,17 @@ func (b *sandboxScriptBroker) RunScriptTool(ctx context.Context, call *ScriptCal
 	workingDirRO := false
 	extraRO := make([]string, 0)
 	extraRW := make([]string, 0)
-	if meta.Delegation != nil && strings.TrimSpace(meta.Delegation.WorkspaceRoot) != "" {
+	switch {
+	case meta.Delegation != nil && strings.TrimSpace(meta.Delegation.WorkspaceRoot) != "":
 		effectiveWS = filepath.Clean(strings.TrimSpace(meta.Delegation.WorkspaceRoot))
-	} else if meta.ExecutionTarget != nil {
+	case meta.Delegation != nil && strings.TrimSpace(meta.Delegation.ConfinedWorkDir) != "":
+		tmpReq := &toolbroker.ToolRequest{Delegation: meta.Delegation}
+		selected, _, fErr := toolbroker.ResolveStationFolder(tmpReq, "", meta.Cwd)
+		if fErr != nil {
+			return ScriptResult{}, fErr
+		}
+		effectiveWS = selected.RootPath
+	case meta.ExecutionTarget != nil:
 		if meta.ExecutionTarget.HasProject() && !meta.ExecutionTarget.HasFolders() {
 			return ScriptResult{}, toolbroker.NotPerformed(toolbroker.ErrorCodeProjectNoWorkspace, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "project has no attached workspace folders"))
 		}

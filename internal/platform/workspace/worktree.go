@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/anggasct/aura/internal/platform/fault"
 )
 
 const (
@@ -25,15 +27,103 @@ const (
 	defaultInspectTimeout       = 5 * time.Second
 	maxInspectChangedFiles      = 64
 	maxInspectDiffStatBytes     = 2048
+	defaultWorktreeMinFreeBytes = 1 << 20
 )
 
 type CreateWorktreeOptions struct {
 	RepoPath        string
+	ConfineRoot     string
 	WorktreeBaseDir string
 	ID              string
 	BranchPrefix    string
 	BaseRef         string
 	Timeout         time.Duration
+	MinFreeBytes    int64
+	FreeSpaceFn     func(dir string) (int64, error)
+}
+
+type GitRepoStatus struct {
+	IsGitRepo   bool
+	RepoRoot    string
+	HasCommit   bool
+	Uncommitted bool
+}
+
+func InspectGitRepo(ctx context.Context, dir string) GitRepoStatus {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" || !filepath.IsAbs(trimmed) {
+		return GitRepoStatus{}
+	}
+	topRaw, err := runGitHelper(ctx, trimmed, defaultInspectTimeout, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return GitRepoStatus{}
+	}
+	repoRoot, evalErr := filepath.EvalSymlinks(filepath.Clean(strings.TrimSpace(topRaw)))
+	if evalErr != nil {
+		repoRoot = filepath.Clean(strings.TrimSpace(topRaw))
+	}
+	status := GitRepoStatus{
+		IsGitRepo: true,
+		RepoRoot:  repoRoot,
+	}
+	if _, headErr := runGitHelper(ctx, repoRoot, defaultInspectTimeout, "rev-parse", "--verify", "HEAD^{commit}"); headErr == nil {
+		status.HasCommit = true
+	}
+	if porcelain, sErr := runGitHelper(ctx, repoRoot, defaultInspectTimeout, "status", "--porcelain=v1"); sErr == nil && strings.TrimSpace(porcelain) != "" {
+		status.Uncommitted = true
+	}
+	return status
+}
+
+func existingAncestor(dir string) string {
+	cur := filepath.Clean(strings.TrimSpace(dir))
+	for {
+		if _, err := os.Stat(cur); err == nil {
+			return cur
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return cur
+		}
+		cur = parent
+	}
+}
+
+func checkWorktreeDiskSpace(baseDir string, minFreeBytes int64, freeSpaceFn func(string) (int64, error)) error {
+	minBytes := minFreeBytes
+	if minBytes <= 0 {
+		minBytes = defaultWorktreeMinFreeBytes
+	}
+	fn := freeSpaceFn
+	if fn == nil {
+		fn = freeDiskBytes
+	}
+	probeDir := existingAncestor(baseDir)
+	free, err := fn(probeDir)
+	if err != nil {
+		if fault.HasCode(err, ErrorCodeUnsupported) {
+			return nil
+		}
+		if isNoSpaceError(err) {
+			return fault.Wrap(ErrorCodeWorktreeNoSpace, "insufficient disk space to create git worktree", err)
+		}
+		return nil
+	}
+	if free < minBytes {
+		return fault.New(ErrorCodeWorktreeNoSpace, "insufficient disk space to create git worktree")
+	}
+	return nil
+}
+
+func isNoSpaceError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isNoSpaceSysError(err) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "no space left on device") || strings.Contains(lower, "enospc")
 }
 
 type WorktreeInfo struct {
@@ -212,21 +302,36 @@ func CreateWorktree(ctx context.Context, opts *CreateWorktreeOptions) (WorktreeI
 
 	topRaw, err := runGitHelper(ctx, repoPath, timeout, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return WorktreeInfo{}, fmt.Errorf("workspace: repo_path is not a git repository: %w", err)
+		return WorktreeInfo{}, fault.Wrap(ErrorCodeWorktreeFailed, "workspace: repo_path is not a git repository", err)
 	}
 	repoRoot, err := filepath.EvalSymlinks(filepath.Clean(strings.TrimSpace(topRaw)))
 	if err != nil {
 		repoRoot = filepath.Clean(strings.TrimSpace(topRaw))
 	}
+	if confine := strings.TrimSpace(opts.ConfineRoot); confine != "" {
+		canonConfine, cErr := CanonicalizePath(confine)
+		if cErr != nil || !IsPathWithin(canonConfine, repoRoot) {
+			return WorktreeInfo{}, fault.New(ErrorCodeOutside, "workspace: git repository root escapes the confined workspace")
+		}
+	}
 
 	baseCommitRaw, err := runGitHelper(ctx, repoRoot, timeout, "rev-parse", "--verify", baseRef+"^{commit}")
 	if err != nil {
-		return WorktreeInfo{}, fmt.Errorf("workspace: base_ref %q could not be resolved: %w", baseRef, err)
+		if _, headErr := runGitHelper(ctx, repoRoot, timeout, "rev-parse", "--verify", "HEAD^{commit}"); headErr != nil {
+			return WorktreeInfo{}, fault.Wrap(ErrorCodeWorktreeNoCommit, "workspace: repository has no commits yet", err)
+		}
+		return WorktreeInfo{}, fault.Wrap(ErrorCodeWorktreeFailed, fmt.Sprintf("workspace: base_ref %q could not be resolved", baseRef), err)
 	}
 	baseCommit := strings.TrimSpace(baseCommitRaw)
 
+	if err := checkWorktreeDiskSpace(baseDir, opts.MinFreeBytes, opts.FreeSpaceFn); err != nil {
+		return WorktreeInfo{}, err
+	}
 	if err := os.MkdirAll(baseDir, 0o700); err != nil {
-		return WorktreeInfo{}, fmt.Errorf("workspace: create worktree base directory: %w", err)
+		if isNoSpaceError(err) {
+			return WorktreeInfo{}, fault.Wrap(ErrorCodeWorktreeNoSpace, "workspace: insufficient disk space for worktree directory", err)
+		}
+		return WorktreeInfo{}, fault.Wrap(ErrorCodeWorktreeFailed, "workspace: create worktree base directory", err)
 	}
 	canonicalBase, err := filepath.EvalSymlinks(baseDir)
 	if err != nil {
@@ -236,7 +341,10 @@ func CreateWorktree(ctx context.Context, opts *CreateWorktreeOptions) (WorktreeI
 	branch := prefix + safeID
 
 	if _, err := runGitHelper(ctx, repoRoot, timeout, "worktree", "add", "-b", branch, wtPath, baseCommit); err != nil {
-		return WorktreeInfo{}, fmt.Errorf("workspace: create git worktree: %w", err)
+		if isNoSpaceError(err) {
+			return WorktreeInfo{}, fault.Wrap(ErrorCodeWorktreeNoSpace, "workspace: insufficient disk space to create git worktree", err)
+		}
+		return WorktreeInfo{}, fault.Wrap(ErrorCodeWorktreeFailed, "workspace: create git worktree", err)
 	}
 	canonicalWT, err := filepath.EvalSymlinks(wtPath)
 	if err != nil {
@@ -293,20 +401,35 @@ func EnsureWorktree(ctx context.Context, opts *CreateWorktreeOptions) (info Work
 
 	topRaw, err := runGitHelper(ctx, repoPath, timeout, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return WorktreeInfo{}, false, fmt.Errorf("workspace: repo_path is not a git repository: %w", err)
+		return WorktreeInfo{}, false, fault.Wrap(ErrorCodeWorktreeFailed, "workspace: repo_path is not a git repository", err)
 	}
 	repoRoot, err := filepath.EvalSymlinks(filepath.Clean(strings.TrimSpace(topRaw)))
 	if err != nil {
 		repoRoot = filepath.Clean(strings.TrimSpace(topRaw))
 	}
+	if confine := strings.TrimSpace(opts.ConfineRoot); confine != "" {
+		canonConfine, cErr := CanonicalizePath(confine)
+		if cErr != nil || !IsPathWithin(canonConfine, repoRoot) {
+			return WorktreeInfo{}, false, fault.New(ErrorCodeOutside, "workspace: git repository root escapes the confined workspace")
+		}
+	}
 	baseCommitRaw, err := runGitHelper(ctx, repoRoot, timeout, "rev-parse", "--verify", baseRef+"^{commit}")
 	if err != nil {
-		return WorktreeInfo{}, false, fmt.Errorf("workspace: base_ref %q could not be resolved: %w", baseRef, err)
+		if _, headErr := runGitHelper(ctx, repoRoot, timeout, "rev-parse", "--verify", "HEAD^{commit}"); headErr != nil {
+			return WorktreeInfo{}, false, fault.Wrap(ErrorCodeWorktreeNoCommit, "workspace: repository has no commits yet", err)
+		}
+		return WorktreeInfo{}, false, fault.Wrap(ErrorCodeWorktreeFailed, fmt.Sprintf("workspace: base_ref %q could not be resolved", baseRef), err)
 	}
 	baseCommit := strings.TrimSpace(baseCommitRaw)
 
+	if err := checkWorktreeDiskSpace(baseDir, opts.MinFreeBytes, opts.FreeSpaceFn); err != nil {
+		return WorktreeInfo{}, false, err
+	}
 	if err := os.MkdirAll(baseDir, 0o700); err != nil {
-		return WorktreeInfo{}, false, fmt.Errorf("workspace: create worktree base directory: %w", err)
+		if isNoSpaceError(err) {
+			return WorktreeInfo{}, false, fault.Wrap(ErrorCodeWorktreeNoSpace, "workspace: insufficient disk space for worktree directory", err)
+		}
+		return WorktreeInfo{}, false, fault.Wrap(ErrorCodeWorktreeFailed, "workspace: create worktree base directory", err)
 	}
 	canonicalBase, err := filepath.EvalSymlinks(baseDir)
 	if err != nil {

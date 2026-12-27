@@ -57,6 +57,9 @@ type Budget struct {
 	AllowedDomains    []string              `json:"allowed_domains,omitempty"`
 	DenyDestructive   bool                  `json:"deny_destructive,omitempty"`
 	DenyTrustGrant    bool                  `json:"deny_trust_grant,omitempty"`
+	Access            string                `json:"access,omitempty"`
+	HasPrivateContext bool                  `json:"has_private_context,omitempty"`
+	ConfinedWorkDir   string                `json:"confined_work_dir,omitempty"`
 	ExecutionTarget   *turn.ExecutionTarget `json:"execution_target,omitempty"`
 }
 

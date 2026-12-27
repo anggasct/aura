@@ -372,8 +372,8 @@ func TestChildStoreSettleNonSucceededAndGen2Failure(t *testing.T) {
 		if got.State != StatusDeadline {
 			t.Fatalf("state = %q, want %q", got.State, StatusDeadline)
 		}
-		if got.ResultStatus != "" || got.ResultOutput != "" || got.ResultArtifactsJSON != "[]" {
-			t.Fatalf("deadline settle persisted result: %+v", got)
+		if got.ResultStatus != "" || got.ResultOutput != "should not persist" || got.ResultArtifactsJSON != "[]" {
+			t.Fatalf("deadline settle result = (%q, %q, %q), want preserved partial output with empty status/artifacts", got.ResultStatus, got.ResultOutput, got.ResultArtifactsJSON)
 		}
 		if got.TokensUsed != 99 || got.CostMicros != 500 {
 			t.Fatalf("deadline settle usage = (%d, %d), want (99, 500)", got.TokensUsed, got.CostMicros)
@@ -407,8 +407,8 @@ func TestChildStoreSettleNonSucceededAndGen2Failure(t *testing.T) {
 		if err != nil || !found {
 			t.Fatalf("GetRun: %+v, %v, %v", got, found, err)
 		}
-		if got.State != StatusFailed || got.ResultOutput != "" {
-			t.Fatalf("budget exceeded run = %+v, want failed with cleared output", got)
+		if got.State != StatusFailed || got.ResultOutput != "gen2-over" {
+			t.Fatalf("budget exceeded run = %+v, want failed with preserved partial output", got)
 		}
 		if got.TokensUsed != 16 || got.CostMicros != 80 {
 			t.Fatalf("budget exceeded usage = (%d, %d), want (16, 80)", got.TokensUsed, got.CostMicros)

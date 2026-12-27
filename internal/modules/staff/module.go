@@ -24,6 +24,7 @@ type ModuleDeps struct {
 	Privacy       PrivacyResolver
 	UsageCaps     UsageGroupCapStore
 	ToolInspector ToolActivityInspector
+	Snapshotter   TaskSnapshotter
 	Approvals     ApprovalInspector
 	CheckObserver CheckObserver
 	TaintReader   TaintReader
@@ -109,6 +110,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 		Privacy:       deps.Privacy,
 		UsageCaps:     deps.UsageCaps,
 		ToolInspector: deps.ToolInspector,
+		Snapshotter:   deps.Snapshotter,
 		Approvals:     deps.Approvals,
 		CheckObserver: deps.CheckObserver,
 		Secrets:       deps.Secrets,
@@ -121,19 +123,21 @@ func New(deps *ModuleDeps) (*Module, error) {
 		return nil, err
 	}
 	service, err := NewService(&ServiceDeps{
-		Config:      cfg,
-		Catalog:     deps.Catalog,
-		Backend:     deps.Backend,
-		Store:       store,
-		Bus:         bus,
-		GroupBus:    groupBus,
-		Dispatcher:  dispatcher,
-		Privacy:     deps.Privacy,
-		UsageCaps:   deps.UsageCaps,
-		Approvals:   deps.Approvals,
-		TaintReader: deps.TaintReader,
-		Secrets:     deps.Secrets,
-		Now:         now,
+		Config:        cfg,
+		Catalog:       deps.Catalog,
+		Backend:       deps.Backend,
+		Store:         store,
+		Bus:           bus,
+		GroupBus:      groupBus,
+		Dispatcher:    dispatcher,
+		Privacy:       deps.Privacy,
+		UsageCaps:     deps.UsageCaps,
+		ToolInspector: deps.ToolInspector,
+		Snapshotter:   deps.Snapshotter,
+		Approvals:     deps.Approvals,
+		TaintReader:   deps.TaintReader,
+		Secrets:       deps.Secrets,
+		Now:           now,
 	})
 	if err != nil {
 		return nil, err

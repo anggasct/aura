@@ -83,6 +83,7 @@ type BuiltinToolRequest struct {
 	VisionSupported     bool
 	ForceApprovalReason string
 	PreCallText         string
+	ReadModeExfilGuard  bool
 }
 
 type BuiltinToolResult struct {

@@ -238,6 +238,47 @@ func (d *Definition) RunsAlone() bool {
 	return d.Effectful || d.ExternalDispatch || d.Orchestration
 }
 
+func IsActingTool(def *Definition) bool {
+	if def == nil {
+		return true
+	}
+	if def.Name == "code_execute" {
+		return true
+	}
+	return def.Effectful || def.StateChanging || def.ExternalDispatch
+}
+
+func IsForbiddenChildCapability(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	switch lower {
+	case "spawn_child", "wait_children", "message_child",
+		"cc_start_run", "cc_spawn_worker", "cc_update_steps", "cc_verify_proposal", "cc_finish_run",
+		"plan_submit", "plan_step", "plan_begin", "plan_finish",
+		"ask_question", "todo_update", "handoff_to_owner":
+		return true
+	}
+	return strings.HasPrefix(lower, "workflow_") ||
+		strings.HasPrefix(lower, "aura_") ||
+		strings.HasPrefix(lower, "staff.")
+}
+
+func IsLocalOrPrivateReadTool(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" {
+		return true
+	}
+	switch lower {
+	case "web_search", "web_fetch", "browser_navigate", "browser_screenshot", "browser_snapshot",
+		"ask_coordinator", "tool_search", "aura_operation_search":
+		return false
+	default:
+		if strings.HasPrefix(lower, "aura_staff_") {
+			return false
+		}
+		return true
+	}
+}
+
 func (d *Definition) IsReadCacheEligible() bool {
 	if d == nil || d.ReadCache == nil || !d.ReadCache.Cacheable || strings.TrimSpace(d.ReadCache.Domain) == "" {
 		return false

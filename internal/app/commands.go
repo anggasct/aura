@@ -1177,6 +1177,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 				taintReader: turnstore.NewTaintReader(a.db),
 				vault:       resolvedAllSecrets(cfg),
 				cfg:         cfg.Children,
+				staffCfg:    cfg.Staff,
 			}
 			clarSvc, err := staff.NewClarificationService(&staff.ClarificationServiceDeps{
 				Store:   staffStore,

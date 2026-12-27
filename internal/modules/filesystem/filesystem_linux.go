@@ -74,6 +74,19 @@ func resolveRequestWorkspace(ctx context.Context, base *Options, request *toolbr
 			}
 			return &copied, rel, false, nil
 		}
+		if confined := strings.TrimSpace(request.Delegation.ConfinedWorkDir); confined != "" && filepath.IsAbs(confined) {
+			folder, _, fErr := toolbroker.ResolveStationFolder(request, folderAlias, rawPath)
+			if fErr != nil {
+				return nil, "", false, fErr
+			}
+			rel, rErr := toolbroker.RelativePathInFolder(folder.RootPath, rawPath)
+			if rErr != nil {
+				return nil, "", false, rErr
+			}
+			copied := *base
+			copied.Workspace = folder.RootPath
+			return &copied, rel, false, nil
+		}
 	}
 	if request != nil && request.ExecutionTarget != nil {
 		if request.ExecutionTarget.HasProject() && !request.ExecutionTarget.HasFolders() {
@@ -120,6 +133,9 @@ func effectiveOptions(base *Options, request *toolbroker.ToolRequest) *Options {
 		return base
 	}
 	delegated := strings.TrimSpace(request.Delegation.WorkspaceRoot)
+	if delegated == "" {
+		delegated = strings.TrimSpace(request.Delegation.ConfinedWorkDir)
+	}
 	if delegated == "" || !filepath.IsAbs(delegated) {
 		return base
 	}

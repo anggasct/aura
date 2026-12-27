@@ -9,6 +9,7 @@ const checkpointStepVersion = 100
 const projectsStepVersion = 126
 const projectSecurityModesStepVersion = 131
 const projectApprovalExpiryStepVersion = 151
+const checkpointPinStepVersion = 175
 
 const taintStepSQL = `
 CREATE TABLE workspace_taint (
@@ -151,6 +152,11 @@ SET approval_expires_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+24 hours')
 WHERE default_approval_mode = 'bypass' AND approval_expires_at IS NULL;
 `
 
+const checkpointPinStepSQL = `
+ALTER TABLE workspace_checkpoint ADD COLUMN pinned_until TEXT NOT NULL DEFAULT '';
+ALTER TABLE workspace_checkpoint ADD COLUMN skipped_symlinks INTEGER NOT NULL DEFAULT 0 CHECK (skipped_symlinks >= 0);
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "workspace",
@@ -160,6 +166,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: projectsStepVersion, SQL: projectsStepSQL},
 			{Version: projectSecurityModesStepVersion, SQL: projectSecurityModesStepSQL},
 			{Version: projectApprovalExpiryStepVersion, SQL: projectApprovalExpiryStepSQL},
+			{Version: checkpointPinStepVersion, SQL: checkpointPinStepSQL},
 		},
 	}
 }

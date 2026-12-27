@@ -47,8 +47,22 @@ const (
 	ChildRoleWorker  = "worker"
 	ChildRoleChecker = "checker"
 
+	TaskAccessRead  = "read"
+	TaskAccessWrite = "write"
+
+	WorkspaceModeShared   = "shared"
+	WorkspaceModeWorktree = "worktree"
+	WorkspaceModeNone     = "none"
+
 	GroupUsageKeyPrefix = "staff-group:"
 )
+
+func normalizeTaskAccess(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), TaskAccessWrite) {
+		return TaskAccessWrite
+	}
+	return TaskAccessRead
+}
 
 func GroupUsageKey(groupID string) string {
 	return GroupUsageKeyPrefix + strings.TrimSpace(groupID)
@@ -82,23 +96,37 @@ func IsSettledTaskState(state string) bool {
 }
 
 type StoredTaskRequest struct {
-	Prompt          string                `json:"prompt"`
-	RequestedTools  []string              `json:"requested_tools,omitempty"`
-	AllowedTools    []string              `json:"allowed_tools,omitempty"`
-	BudgetTokens    int64                 `json:"budget_tokens"`
-	BudgetCost      int64                 `json:"budget_cost,omitempty"`
-	BudgetTools     int                   `json:"budget_tools,omitempty"`
-	TimeoutNanos    int64                 `json:"timeout_ns"`
-	WorkspaceMode   string                `json:"workspace_mode,omitempty"`
-	RepoPath        string                `json:"repo_path,omitempty"`
-	BaseRef         string                `json:"base_ref,omitempty"`
-	ExecutionTarget *turn.ExecutionTarget `json:"execution_target,omitempty"`
-	ToolRestriction *turn.ToolRestriction `json:"tool_restriction,omitempty"`
-	BudgetPool      string                `json:"budget_pool,omitempty"`
-	BudgetScopeKey  string                `json:"budget_scope_key,omitempty"`
-	OwnerID         string                `json:"owner_id"`
-	PrincipalClass  principal.Class       `json:"principal_class"`
-	TaskSummary     string                `json:"task_summary,omitempty"`
+	Prompt                string                `json:"prompt"`
+	Access                string                `json:"access,omitempty"`
+	DoneWhen              string                `json:"done_when,omitempty"`
+	RequestedTools        []string              `json:"requested_tools,omitempty"`
+	AllowedTools          []string              `json:"allowed_tools,omitempty"`
+	ToolsResolved         bool                  `json:"tools_resolved,omitempty"`
+	BudgetTokens          int64                 `json:"budget_tokens"`
+	BudgetCost            int64                 `json:"budget_cost,omitempty"`
+	BudgetTools           int                   `json:"budget_tools,omitempty"`
+	TimeoutNanos          int64                 `json:"timeout_ns"`
+	WorkspaceMode         string                `json:"workspace_mode,omitempty"`
+	RepoPath              string                `json:"repo_path,omitempty"`
+	BaseRef               string                `json:"base_ref,omitempty"`
+	WorktreeRoot          string                `json:"worktree_root,omitempty"`
+	ResolvedWorkDir       string                `json:"resolved_work_dir,omitempty"`
+	ProjectID             string                `json:"project_id,omitempty"`
+	FolderID              string                `json:"folder_id,omitempty"`
+	HasPrivateContext     bool                  `json:"has_private_context,omitempty"`
+	UncommittedLeftOut    bool                  `json:"uncommitted_left_out,omitempty"`
+	SkippedLargeFiles     int                   `json:"skipped_large_files,omitempty"`
+	SkippedSymlinks       int                   `json:"skipped_symlinks,omitempty"`
+	PreTaskCheckpointID   string                `json:"pre_task_checkpoint_id,omitempty"`
+	CopyUnavailableReason string                `json:"copy_unavailable_reason,omitempty"`
+	FailureDetail         string                `json:"failure_detail,omitempty"`
+	ExecutionTarget       *turn.ExecutionTarget `json:"execution_target,omitempty"`
+	ToolRestriction       *turn.ToolRestriction `json:"tool_restriction,omitempty"`
+	BudgetPool            string                `json:"budget_pool,omitempty"`
+	BudgetScopeKey        string                `json:"budget_scope_key,omitempty"`
+	OwnerID               string                `json:"owner_id"`
+	PrincipalClass        principal.Class       `json:"principal_class"`
+	TaskSummary           string                `json:"task_summary,omitempty"`
 }
 
 type GroupRecord struct {
@@ -138,22 +166,32 @@ type GroupRecord struct {
 }
 
 type GroupTaskRecord struct {
-	GroupID        string
-	Position       int
-	Title          string
-	AgentID        string
-	RequestJSON    string
-	AfterJSON      string
-	State          string
-	Attempt        int
-	ChildID        string
-	ClaimedAt      time.Time
-	PendingMessage string
-	Private        bool
-	StaleInput     bool
-	ErrorCode      string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	GroupID         string
+	Position        int
+	Title           string
+	AgentID         string
+	Access          string
+	DoneWhen        string
+	WorkspaceMode   string
+	ResolvedWorkDir string
+	RequestJSON     string
+	AfterJSON       string
+	State           string
+	Attempt         int
+	ChildID         string
+	ClaimedAt       time.Time
+	PendingMessage  string
+	Private         bool
+	StaleInput      bool
+	ErrorCode       string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+type ActiveWorkDir struct {
+	GroupID         string
+	Position        int
+	ResolvedWorkDir string
 }
 
 func (t *GroupTaskRecord) AfterPositions() []int {
@@ -258,8 +296,8 @@ const selectGroupColumns = `SELECT id, session_id, parent_agent_id, parent_origi
 	waiter_id, waiter_until, delivered_to, wakeup_attempts, wakeup_claimed_at, delivered_round,
 	created_at, updated_at, completed_at FROM staff_group`
 
-const selectGroupTaskColumns = `SELECT group_id, position, title, agent_id, request_json, after_json,
-	state, attempt, child_id, claimed_at, pending_message, private, stale_input, error_code,
+const selectGroupTaskColumns = `SELECT group_id, position, title, agent_id, access, done_when, workspace_mode, resolved_work_dir,
+	request_json, after_json, state, attempt, child_id, claimed_at, pending_message, private, stale_input, error_code,
 	created_at, updated_at FROM staff_group_task`
 
 const selectGroupChildColumns = `SELECT child_id, group_id, role, position, attempt, round,
@@ -334,12 +372,14 @@ func scanGroupTask(scanner interface{ Scan(...any) error }) (GroupTaskRecord, er
 	var priv, stale int
 	var createdAt, updatedAt string
 	if err := scanner.Scan(
-		&t.GroupID, &t.Position, &t.Title, &t.AgentID, &t.RequestJSON, &t.AfterJSON,
+		&t.GroupID, &t.Position, &t.Title, &t.AgentID, &t.Access, &t.DoneWhen, &t.WorkspaceMode, &t.ResolvedWorkDir,
+		&t.RequestJSON, &t.AfterJSON,
 		&t.State, &t.Attempt, &t.ChildID, &claimedAt, &t.PendingMessage, &priv, &stale, &t.ErrorCode,
 		&createdAt, &updatedAt,
 	); err != nil {
 		return GroupTaskRecord{}, err
 	}
+	t.Access = normalizeTaskAccess(t.Access)
 	t.Private = priv != 0
 	t.StaleInput = stale != 0
 	var err error
@@ -413,13 +453,16 @@ func (s *SQLiteStore) CreateGroup(ctx context.Context, group *GroupRecord, tasks
 		if afterJSON == "" {
 			afterJSON = "[]"
 		}
+		access := normalizeTaskAccess(t.Access)
 		if _, err := conn.ExecContext(ctx, `
 			INSERT INTO staff_group_task (
-				group_id, position, title, agent_id, request_json, after_json,
+				group_id, position, title, agent_id, access, done_when, workspace_mode, resolved_work_dir,
+				request_json, after_json,
 				state, attempt, child_id, claimed_at, pending_message, private, stale_input, error_code,
 				created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			group.ID, t.Position, t.Title, t.AgentID, t.RequestJSON, afterJSON,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			group.ID, t.Position, t.Title, t.AgentID, access, t.DoneWhen, t.WorkspaceMode, t.ResolvedWorkDir,
+			t.RequestJSON, afterJSON,
 			t.State, max(t.Attempt, 1), t.ChildID, nullableTime(t.ClaimedAt), t.PendingMessage,
 			boolToInt(t.Private), boolToInt(t.StaleInput), t.ErrorCode,
 			sqlite.FormatTime(t.CreatedAt.UTC()), sqlite.FormatTime(t.UpdatedAt.UTC()),
@@ -748,6 +791,60 @@ func (s *SQLiteStore) CountStartingSlots(ctx context.Context, sessionID string) 
 	}
 	globalStarting += globalCheckStarting
 	return sessionStarting, globalStarting, nil
+}
+
+func (s *SQLiteStore) ListActiveWorkDirs(ctx context.Context) ([]ActiveWorkDir, error) {
+	if s == nil || s.db == nil {
+		return nil, errNilArgument("db")
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT group_id, position, resolved_work_dir
+		FROM staff_group_task
+		WHERE resolved_work_dir <> '' AND state IN ('starting','running','paused')`)
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list active staff work dirs: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	var out []ActiveWorkDir
+	for rows.Next() {
+		var item ActiveWorkDir
+		if scanErr := rows.Scan(&item.GroupID, &item.Position, &item.ResolvedWorkDir); scanErr != nil {
+			return nil, sqlite.Classify(fmt.Errorf("scan active staff work dir: %w", scanErr))
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("iterate active staff work dirs: %w", err))
+	}
+	return out, nil
+}
+
+func (s *SQLiteStore) UpdateTaskRequestJSON(ctx context.Context, groupID string, position int, requestJSON string, now time.Time) error {
+	if s == nil || s.db == nil {
+		return errNilArgument("db")
+	}
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE staff_group_task SET request_json = ?, updated_at = ? WHERE group_id = ? AND position = ?`,
+		requestJSON, sqlite.FormatTime(now.UTC()), groupID, position,
+	)
+	if err != nil {
+		return sqlite.Classify(fmt.Errorf("update staff group task request_json: %w", err))
+	}
+	return nil
+}
+
+func (s *SQLiteStore) UpdateTaskResolvedWorkDir(ctx context.Context, groupID string, position int, resolvedWorkDir string, now time.Time) error {
+	if s == nil || s.db == nil {
+		return errNilArgument("db")
+	}
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE staff_group_task SET resolved_work_dir = ?, updated_at = ? WHERE group_id = ? AND position = ?`,
+		resolvedWorkDir, sqlite.FormatTime(now.UTC()), groupID, position,
+	)
+	if err != nil {
+		return sqlite.Classify(fmt.Errorf("update staff group task resolved_work_dir: %w", err))
+	}
+	return nil
 }
 
 func (s *SQLiteStore) ClaimTaskStart(ctx context.Context, groupID string, position int, expectedState, expectedChildID, nextChildID string, now time.Time) (bool, error) {

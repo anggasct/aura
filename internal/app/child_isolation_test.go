@@ -374,8 +374,8 @@ func TestChildBudgetExceededFailsTerminally(t *testing.T) {
 		if got.State != child.StatusFailed {
 			t.Fatalf("state = %q, want failed", got.State)
 		}
-		if got.ResultOutput != "" {
-			t.Fatalf("failed run persisted output = %q", got.ResultOutput)
+		if got.ResultOutput != "answer" {
+			t.Fatalf("failed run persisted output = %q, want %q", got.ResultOutput, "answer")
 		}
 		if got.TokensUsed != 10 || got.CostMicros != 200 {
 			t.Fatalf("cost-cap failure usage = (%d, %d), want (10, 200)", got.TokensUsed, got.CostMicros)
@@ -421,8 +421,8 @@ func TestChildBudgetExceededFailsTerminally(t *testing.T) {
 		if finalRun.State != child.StatusFailed {
 			t.Fatalf("final state = %q, want failed", finalRun.State)
 		}
-		if finalRun.ResultOutput != "" {
-			t.Fatalf("failed gen-2 persisted output = %q", finalRun.ResultOutput)
+		if finalRun.ResultOutput != "gen2" {
+			t.Fatalf("failed gen-2 persisted output = %q, want %q", finalRun.ResultOutput, "gen2")
 		}
 		if finalRun.TokensUsed != 16 || finalRun.CostMicros != 80 {
 			t.Fatalf("cumulative budget failure usage = (%d, %d), want (16, 80)", finalRun.TokensUsed, finalRun.CostMicros)

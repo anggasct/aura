@@ -77,6 +77,59 @@ func extractToolFolderArgs(raw json.RawMessage) toolFolderArgs {
 	return args
 }
 
+func validatePathWithinConfinedRoot(canonRoot, rawPath string) error {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" || trimmed == "." {
+		return nil
+	}
+	var candidate string
+	if filepath.IsAbs(trimmed) {
+		candidate = filepath.Clean(trimmed)
+	} else {
+		if err := workspace.ValidateRelative(trimmed); err != nil {
+			return NotPerformed(ErrorCodeProjectPathOutsideFolders, errorf(ResultPolicyDenied, "path escapes the delegated task work folder"))
+		}
+		candidate = filepath.Join(canonRoot, filepath.FromSlash(trimmed))
+	}
+	canonTarget, err := workspace.CanonicalizePath(candidate)
+	if err != nil {
+		return NotPerformed(ErrorCodeProjectPathOutsideFolders, errorf(ResultPolicyDenied, "path escapes the delegated task work folder"))
+	}
+	if !workspace.IsPathWithin(canonRoot, canonTarget) {
+		return NotPerformed(ErrorCodeProjectPathOutsideFolders, errorf(ResultPolicyDenied, "path escapes the delegated task work folder"))
+	}
+	return nil
+}
+
+func validateArgsWithinConfinedRoot(canonRoot string, rawArgs json.RawMessage) error {
+	args := extractToolFolderArgs(rawArgs)
+	if args.Folder != "" && args.Folder != "task-folder" {
+		return NotPerformed(ErrorCodeProjectFolderNotFound, errorf(ResultInvalidArgument, "project folder %q is outside the delegated task work folder", args.Folder))
+	}
+	var extra struct {
+		RepoPath  string `json:"repo_path"`
+		Workspace string `json:"workspace"`
+		File      string `json:"file"`
+	}
+	if len(rawArgs) > 0 {
+		_ = json.Unmarshal(rawArgs, &extra)
+	}
+	for _, p := range []string{args.Path, args.Source, args.Destination, args.Cwd, extra.RepoPath, extra.Workspace, extra.File} {
+		if err := validatePathWithinConfinedRoot(canonRoot, p); err != nil {
+			return err
+		}
+	}
+	for i := range args.Edits {
+		if args.Edits[i].Folder != "" && args.Edits[i].Folder != "task-folder" {
+			return NotPerformed(ErrorCodeProjectFolderNotFound, errorf(ResultInvalidArgument, "project folder %q is outside the delegated task work folder", args.Edits[i].Folder))
+		}
+		if err := validatePathWithinConfinedRoot(canonRoot, args.Edits[i].Path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func IsWorkspaceTool(name string, rawArgs json.RawMessage) bool {
 	switch strings.TrimSpace(name) {
 	case "read_file", "list_dir", "grep_search", "find_files",
@@ -122,6 +175,29 @@ func ResolveStationFolder(req *ToolRequest, folderAlias, rawPath string) (turn.R
 				Alias:     "worktree",
 				Location:  turn.ExecutionTargetModeStation,
 				RootPath:  filepath.Clean(delegated),
+				IsPrimary: true,
+			}, true, nil
+		}
+		if confined := strings.TrimSpace(req.Delegation.ConfinedWorkDir); confined != "" {
+			canonRoot, err := workspace.CanonicalizePath(confined)
+			if err != nil {
+				return turn.ResolvedProjectFolder{}, false, NotPerformed(ErrorCodeProjectRootUnavailable, errorf(ResultPolicyDenied, "delegated task work folder could not be resolved"))
+			}
+			alias := strings.TrimSpace(folderAlias)
+			if alias != "" && alias != "task-folder" {
+				return turn.ResolvedProjectFolder{}, false, NotPerformed(ErrorCodeProjectFolderNotFound, errorf(ResultInvalidArgument, "project folder %q is outside the delegated task work folder", alias))
+			}
+			trimmedPath := strings.TrimSpace(rawPath)
+			if trimmedPath != "" {
+				if err := validatePathWithinConfinedRoot(canonRoot, trimmedPath); err != nil {
+					return turn.ResolvedProjectFolder{}, false, err
+				}
+			}
+			return turn.ResolvedProjectFolder{
+				ID:        "task-folder",
+				Alias:     "task-folder",
+				Location:  turn.ExecutionTargetModeStation,
+				RootPath:  canonRoot,
 				IsPrimary: true,
 			}, true, nil
 		}
@@ -295,7 +371,7 @@ func (b *Broker) resolveAndValidateProjectTarget(ctx context.Context, canonical 
 	if canonical == nil {
 		return projectTargetDecision{}, nil
 	}
-	if b.projectResolver == nil && canonical.ExecutionTarget == nil {
+	if b.projectResolver == nil && canonical.ExecutionTarget == nil && (canonical.Delegation == nil || strings.TrimSpace(canonical.Delegation.ConfinedWorkDir) == "") {
 		return projectTargetDecision{}, nil
 	}
 	if b.projectResolver != nil {
@@ -358,6 +434,35 @@ func (b *Broker) resolveAndValidateProjectTarget(ctx context.Context, canonical 
 		}
 		return projectTargetDecision{
 			selectedFolder: &delegated,
+			targetDigest:   digest,
+			previewLines:   lines,
+			hasFolder:      true,
+		}, nil
+	}
+
+	if canonical.Delegation != nil && strings.TrimSpace(canonical.Delegation.ConfinedWorkDir) != "" {
+		canonRoot, cErr := workspace.CanonicalizePath(strings.TrimSpace(canonical.Delegation.ConfinedWorkDir))
+		if cErr != nil {
+			return projectTargetDecision{}, NotPerformed(ErrorCodeProjectRootUnavailable, errorf(ResultPolicyDenied, "delegated task work folder could not be resolved"))
+		}
+		if err := validateArgsWithinConfinedRoot(canonRoot, canonical.Arguments); err != nil {
+			return projectTargetDecision{}, err
+		}
+		confined := turn.ResolvedProjectFolder{
+			ID:        "task-folder",
+			Alias:     "task-folder",
+			Location:  turn.ExecutionTargetModeStation,
+			RootPath:  canonRoot,
+			IsPrimary: true,
+		}
+		var digest string
+		var lines []string
+		if target.HasProject() {
+			digest = TargetBindingDigest(target, confined.Alias)
+			lines = ProjectApprovalPreviewLines(target, &confined, "")
+		}
+		return projectTargetDecision{
+			selectedFolder: &confined,
 			targetDigest:   digest,
 			previewLines:   lines,
 			hasFolder:      true,
@@ -613,6 +718,17 @@ func ResolveCheckpointTargets(req *ToolRequest) []CheckpointTarget {
 			ProjectID: pid,
 			FolderID:  "worktree",
 			RootPath:  filepath.Clean(strings.TrimSpace(req.Delegation.WorkspaceRoot)),
+		}}
+	}
+	if req.Delegation != nil && strings.TrimSpace(req.Delegation.ConfinedWorkDir) != "" {
+		pid := ""
+		if req.ExecutionTarget != nil {
+			pid = strings.TrimSpace(req.ExecutionTarget.ProjectID)
+		}
+		return []CheckpointTarget{{
+			ProjectID: pid,
+			FolderID:  "task-folder",
+			RootPath:  filepath.Clean(strings.TrimSpace(req.Delegation.ConfinedWorkDir)),
 		}}
 	}
 	if !req.ExecutionTarget.HasFolders() || req.ExecutionTarget.IsNode() {

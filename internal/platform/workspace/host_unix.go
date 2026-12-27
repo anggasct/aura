@@ -5,6 +5,7 @@ package workspace
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -77,4 +78,23 @@ func stationRootIdentity(info os.FileInfo) string {
 		return ""
 	}
 	return fmt.Sprintf("%d:%d", st.Dev, st.Ino)
+}
+
+func freeDiskBytes(path string) (int64, error) {
+	var stats unix.Statfs_t
+	if err := unix.Statfs(path, &stats); err != nil {
+		return 0, err
+	}
+	if stats.Bavail <= 0 || stats.Bsize <= 0 {
+		return 0, nil
+	}
+	free := float64(stats.Bavail) * float64(stats.Bsize)
+	if free >= math.MaxInt64 {
+		return math.MaxInt64, nil
+	}
+	return int64(free), nil
+}
+
+func isNoSpaceSysError(err error) bool {
+	return errors.Is(err, syscall.ENOSPC)
 }

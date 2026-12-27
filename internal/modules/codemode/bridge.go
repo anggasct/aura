@@ -35,10 +35,11 @@ type toolTraceEntry struct {
 }
 
 type taintDelta struct {
-	tainted          bool
-	workspaceTainted bool
-	source           string
-	mark             turn.TaintMark
+	tainted             bool
+	workspaceTainted    bool
+	readModePrivateRead bool
+	source              string
+	mark                turn.TaintMark
 }
 
 type rpcSession struct {
@@ -50,28 +51,42 @@ type rpcSession struct {
 	outerReq *toolbroker.ToolRequest
 	deadline time.Time
 
+	isReadModeChild bool
+
 	mu                  sync.Mutex
 	callsMade           int
 	callsFailed         int
 	runTainted          bool
 	runWorkspaceTainted bool
+	readModePrivateRead bool
 	runTaintSource      string
 	runTaintMark        turn.TaintMark
 	toolTrace           []toolTraceEntry
 }
 
+func isReadModeChildOuter(req *toolbroker.ToolRequest) bool {
+	return req != nil &&
+		req.Origin == turn.OriginChild &&
+		req.Delegation != nil &&
+		!strings.EqualFold(strings.TrimSpace(req.Delegation.Access), "write")
+}
+
 func newRPCSession(cfg *Config, broker Broker, resolver ToolResolver, caps []string, observer Observer, outerReq *toolbroker.ToolRequest, deadline time.Time) *rpcSession {
+	isReadMode := isReadModeChildOuter(outerReq)
+	privateRead := outerReq != nil && (outerReq.ReadModeExfilGuard || (isReadMode && outerReq.Delegation.HasPrivateContext))
 	return &rpcSession{
-		cfg:            cfg,
-		broker:         broker,
-		resolver:       resolver,
-		caps:           caps,
-		observer:       observer,
-		outerReq:       outerReq,
-		deadline:       deadline,
-		runTainted:     outerReq.Tainted,
-		runTaintSource: outerReq.TaintSource,
-		runTaintMark:   outerReq.TaintMark,
+		cfg:                 cfg,
+		broker:              broker,
+		resolver:            resolver,
+		caps:                caps,
+		observer:            observer,
+		outerReq:            outerReq,
+		deadline:            deadline,
+		isReadModeChild:     isReadMode,
+		runTainted:          outerReq.Tainted,
+		readModePrivateRead: privateRead,
+		runTaintSource:      outerReq.TaintSource,
+		runTaintMark:        outerReq.TaintMark,
 	}
 }
 
@@ -81,8 +96,14 @@ func (s *rpcSession) snapshotTaint() (tainted bool, source string, mark turn.Tai
 	return s.runTainted, s.runTaintSource, s.runTaintMark
 }
 
+func (s *rpcSession) snapshotReadModePrivateRead() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.readModePrivateRead
+}
+
 func (s *rpcSession) applyTaint(delta *taintDelta) {
-	if !delta.tainted && !delta.workspaceTainted {
+	if !delta.tainted && !delta.workspaceTainted && !delta.readModePrivateRead {
 		return
 	}
 	s.mu.Lock()
@@ -92,6 +113,9 @@ func (s *rpcSession) applyTaint(delta *taintDelta) {
 	}
 	if delta.workspaceTainted {
 		s.runWorkspaceTainted = true
+	}
+	if delta.readModePrivateRead {
+		s.readModePrivateRead = true
 	}
 	if s.runTaintSource == "" && delta.source != "" {
 		s.runTaintSource = delta.source
@@ -144,7 +168,7 @@ func (s *rpcSession) recordObserverInner(outcome string) {
 	}
 }
 
-func (s *rpcSession) executeInner(ctx context.Context, call toolCallParams, effectiveTainted bool, effectiveSource string, effectiveMark turn.TaintMark) (innerCallOutcome, taintDelta) {
+func (s *rpcSession) executeInner(ctx context.Context, call toolCallParams, effectiveTainted bool, effectiveSource string, effectiveMark turn.TaintMark, effectivePrivateRead bool) (innerCallOutcome, taintDelta) {
 	seq, ok := s.reserveCall()
 	if !ok {
 		s.recordObserverInner(string(ErrorCodeBudgetExceeded))
@@ -188,6 +212,16 @@ func (s *rpcSession) executeInner(ctx context.Context, call toolCallParams, effe
 			OK:        false,
 			ErrorCode: ErrorCodeApprovalRequired,
 			Error:     "tainted tool requires approval and cannot run in code_mode_run",
+		}, taintDelta{}
+	}
+	if effectivePrivateRead && def.IsExternalSink() {
+		s.recordObserverInner(string(ErrorCodeApprovalRequired))
+		s.recordTrace(toolTraceEntry{Seq: seq, Tool: call.Tool, OK: false, ErrorCode: ErrorCodeApprovalRequired})
+		return innerCallOutcome{
+			Tool:      call.Tool,
+			OK:        false,
+			ErrorCode: ErrorCodeApprovalRequired,
+			Error:     "external network tool after local or private read requires owner approval and cannot run in code_mode_run",
 		}, taintDelta{}
 	}
 
@@ -247,6 +281,7 @@ func (s *rpcSession) executeInner(ctx context.Context, call toolCallParams, effe
 		Tainted:             effectiveTainted,
 		TaintSource:         effectiveSource,
 		TaintMark:           effectiveMark,
+		ReadModeExfilGuard:  effectivePrivateRead,
 		FetchCount:          -1,
 		QueryCount:          -1,
 		LinkProvenance:      tools.LinkProvenanceNone,
@@ -303,6 +338,9 @@ func (s *rpcSession) executeInner(ctx context.Context, call toolCallParams, effe
 		if json.Unmarshal([]byte(bounded), &parsed) == nil {
 			decoded = parsed
 		}
+	}
+	if s.isReadModeChild && tools.IsLocalOrPrivateReadTool(call.Tool) {
+		delta.readModePrivateRead = true
 	}
 	s.recordObserverInner("ok")
 	s.recordTrace(toolTraceEntry{Seq: seq, Tool: call.Tool, OK: true, Tainted: delta.tainted, Truncated: truncated})
@@ -432,7 +470,8 @@ func (s *rpcSession) serve(ctx context.Context, stdout io.Reader, stdin io.Write
 				return runFinishParams{}, false, pErr
 			}
 			tainted, src, mark := s.snapshotTaint()
-			outcome, delta := s.executeInner(ctx, params, tainted, src, mark)
+			privateRead := s.snapshotReadModePrivateRead()
+			outcome, delta := s.executeInner(ctx, params, tainted, src, mark, privateRead)
 			s.applyTaint(&delta)
 			if wErr := writeRPCResponse(stdin, &rpcResponse{JSONRPC: "2.0", ID: reqID, Result: outcome}); wErr != nil {
 				return runFinishParams{}, false, wErr
@@ -474,6 +513,15 @@ func (s *rpcSession) serve(ctx context.Context, stdout io.Reader, stdin io.Write
 
 func (s *rpcSession) executeBatch(ctx context.Context, calls []toolCallParams) []innerCallOutcome {
 	tainted, src, mark := s.snapshotTaint()
+	batchPrivateRead := s.snapshotReadModePrivateRead()
+	if s.isReadModeChild && !batchPrivateRead {
+		for i := range calls {
+			if tools.IsLocalOrPrivateReadTool(calls[i].Tool) {
+				batchPrivateRead = true
+				break
+			}
+		}
+	}
 	outcomes := make([]innerCallOutcome, len(calls))
 	deltas := make([]taintDelta, len(calls))
 	sem := make(chan struct{}, max(s.cfg.MaxParallelCalls, 1))
@@ -489,7 +537,7 @@ func (s *rpcSession) executeBatch(ctx context.Context, calls []toolCallParams) [
 				outcomes[idx] = innerCallOutcome{Tool: calls[idx].Tool, OK: false, ErrorCode: ErrorCodeTimeout, Error: "batch cancelled"}
 				return
 			}
-			outcomes[idx], deltas[idx] = s.executeInner(ctx, calls[idx], tainted, src, mark)
+			outcomes[idx], deltas[idx] = s.executeInner(ctx, calls[idx], tainted, src, mark, batchPrivateRead)
 		}(i)
 	}
 	wg.Wait()

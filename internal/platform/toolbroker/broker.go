@@ -85,6 +85,7 @@ type ToolRequest struct {
 	AllocateEventSequence bool
 	ForceApprovalReason   string
 	PreCallText           string
+	ReadModeExfilGuard    bool
 }
 
 type ToolResult struct {
@@ -1139,6 +1140,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	personaLifecycleMutation := isPersonaLifecycleMutation(definition.Operation)
 	safetySettingsMutation := isSafetySettingsMutation(definition.Operation)
 	taintedBypassBlocked := canonical.Tainted && (definition.RequiresTaintedApproval() || definition.RequiresApproval || definition.Effectful || definition.ReachesNetwork)
+	readModeExfilApproval := definition.IsExternalSink() && isReadModeExfilGuardActive(&canonical)
 	computeBypass := func(m security.ApprovalMode, guardedFlag, preGatePins bool) bool {
 		return m == security.ApprovalModeBypass &&
 			!scheduleAskParked &&
@@ -1148,6 +1150,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			!safetySettingsMutation &&
 			!definition.NoStandingGrant &&
 			!taintedBypassBlocked &&
+			!readModeExfilApproval &&
 			!alwaysAskException &&
 			!guardedFlag &&
 			!preGatePins
@@ -1248,12 +1251,16 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		policyOutcome = PolicyOutcomeDeny
 		return ToolResult{}, preGateErr
 	}
-	constitutionPreGatePins := purchaseRequiresOwner || preGate.Outcome == PreGateRequireOwner || preGate.MaxTrustLevel == TrustLevelL0
+	if readModeExfilApproval {
+		preGate.Outcome = PreGateRequireOwner
+		preGate.MaxTrustLevel = TrustLevelL0
+	}
+	constitutionPreGatePins := purchaseRequiresOwner || readModeExfilApproval || preGate.Outcome == PreGateRequireOwner || preGate.MaxTrustLevel == TrustLevelL0
 	if remoteDecision.Routed && (remoteDecision.RequireApproval || remoteDecision.NoStandingGrant) {
 		preGate.Outcome = PreGateRequireOwner
 		preGate.MaxTrustLevel = TrustLevelL0
 	}
-	preGatePinsOwner := purchaseRequiresOwner || preGate.Outcome == PreGateRequireOwner || preGate.MaxTrustLevel == TrustLevelL0
+	preGatePinsOwner := purchaseRequiresOwner || readModeExfilApproval || preGate.Outcome == PreGateRequireOwner || preGate.MaxTrustLevel == TrustLevelL0
 	scheduleAskHasApprover := (scoped && b.durableApprovals != nil) || b.decider != nil
 	scheduleAskOpAllowed := definition.Operation != "" &&
 		definition.Risk != tools.RiskTrustGrant &&
@@ -1261,10 +1268,11 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		!constitutionMutation &&
 		!personaLifecycleMutation &&
 		!safetySettingsMutation &&
-		!purchaseRequiresOwner
+		!purchaseRequiresOwner &&
+		!readModeExfilApproval
 	parkUnattendedAsk := scheduleAskParked && scheduleAskHasApprover && scheduleAskOpAllowed
 	bypass = !scheduleAskParked && computeBypass(mode, false, constitutionPreGatePins)
-	canScheduleReview := !purchaseRequiresOwner && !alwaysAskException && b.activeReviewer() != nil && canReviewerEvaluateUnattended(&canonical, definition, preGate, strict)
+	canScheduleReview := !purchaseRequiresOwner && !readModeExfilApproval && !alwaysAskException && b.activeReviewer() != nil && canReviewerEvaluateUnattended(&canonical, definition, preGate, strict)
 	if definition.Operation != "" {
 		if bypass {
 			if err := operationAttachedApprovalRefusal(&canonical, definition); err != nil {
@@ -1332,7 +1340,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	bypass = computeBypass(mode, guarded, constitutionPreGatePins)
 	settled := false
 	var relief reliefResult
-	if !bypass && !strict {
+	if !bypass && !strict && !readModeExfilApproval {
 		relief, err = b.evaluateRelief(ctx, &canonical, definition, decision)
 		if err != nil {
 			approvalState = relief.approvalState
@@ -1360,7 +1368,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	nonAttendedStateChange := definition.Effectful && definition.StateChanging && (unattendedRequest(&canonical, definition) || (canonical.Origin == turn.OriginChild && (!interactiveOwnerChild || canonical.Tainted)) || canonical.Origin == turn.OriginWorkflow)
 	strictRequiresApproval := strict && (definition.RequiresApproval || definition.Effectful || definition.ExternalSink)
 	hookApproval := strings.TrimSpace(canonical.ForceApprovalReason) != ""
-	if (purchaseRequiresOwner || alwaysAskException || guarded || tainted || nonAttendedStateChange || strictRequiresApproval || hookApproval || preGate.Outcome == PreGateRequireOwner || (class != principal.ClassOwner && definition.Effectful)) && decision.Outcome == approval.OutcomeAllow {
+	if (purchaseRequiresOwner || readModeExfilApproval || alwaysAskException || guarded || tainted || nonAttendedStateChange || strictRequiresApproval || hookApproval || preGate.Outcome == PreGateRequireOwner || (class != principal.ClassOwner && definition.Effectful)) && decision.Outcome == approval.OutcomeAllow {
 		decision.Outcome = approval.OutcomeRequireApproval
 		policyOutcome = decision.Outcome
 	}
@@ -1413,14 +1421,19 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			return ToolResult{}, err
 		}
 	}
-	if canonical.Tainted && decision.Outcome == approval.OutcomeRequireApproval {
-		if definition.Operation != "" && definition.Risk == tools.RiskTrustGrant {
-			decision.ReasonCode = approval.ReasonUntrustedTrustGrant
-		} else {
-			decision.ReasonCode = approval.ReasonUntrustedInput
+	if decision.Outcome == approval.OutcomeRequireApproval {
+		switch {
+		case readModeExfilApproval:
+			decision.ReasonCode = approval.ReasonReadModeExfiltration
+		case canonical.Tainted:
+			if definition.Operation != "" && definition.Risk == tools.RiskTrustGrant {
+				decision.ReasonCode = approval.ReasonUntrustedTrustGrant
+			} else {
+				decision.ReasonCode = approval.ReasonUntrustedInput
+			}
+		case hookApproval:
+			decision.ReasonCode = "hook:" + strings.TrimSpace(canonical.ForceApprovalReason)
 		}
-	} else if hookApproval && decision.Outcome == approval.OutcomeRequireApproval {
-		decision.ReasonCode = "hook:" + strings.TrimSpace(canonical.ForceApprovalReason)
 	}
 	journaledExternal := definition.Effectful || definition.ExternalDispatch || (remoteDecision.Routed && b.effects != nil)
 	if journaledExternal {
@@ -1443,7 +1456,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 	case settled:
 		approvalState = ApprovalReplayed
 	case canonical.Approval != nil:
-		if purchaseRequiresOwner || dynDecision.FreshApproval {
+		if purchaseRequiresOwner || readModeExfilApproval || dynDecision.FreshApproval {
 			policyOutcome = PolicyOutcomeDeny
 			return ToolResult{}, errorf(ResultFreshApprovalRequired, "tool %q needs a new answer from the owner for each call", key)
 		}
@@ -1578,9 +1591,9 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			containment:         remoteDecision.Containment,
 			containmentReason:   remoteDecision.ContainmentReason,
 			purchasePayloadJSON: dynDecision.PurchasePayloadJSON,
-			exactDisplay:        definition.ExactDisplay || dynDecision.Outcome == DynamicPolicyRequireApproval || purchaseRequiresOwner || remoteDecision.ExactDisplay,
-			freshApproval:       dynDecision.FreshApproval || purchaseRequiresOwner || alwaysAskException,
-			standingAllowed:     !purchaseRequiresOwner && !alwaysAskException && !remoteDecision.NoStandingGrant && definition.StandingGrantAllowed() && !dynDecision.NoStandingGrant && !guarded && !hookApproval && !strict && !preGatePinsOwner && canonical.Origin != turn.OriginChild,
+			exactDisplay:        definition.ExactDisplay || dynDecision.Outcome == DynamicPolicyRequireApproval || purchaseRequiresOwner || readModeExfilApproval || remoteDecision.ExactDisplay,
+			freshApproval:       dynDecision.FreshApproval || purchaseRequiresOwner || readModeExfilApproval || alwaysAskException,
+			standingAllowed:     !purchaseRequiresOwner && !readModeExfilApproval && !alwaysAskException && !remoteDecision.NoStandingGrant && definition.StandingGrantAllowed() && !dynDecision.NoStandingGrant && !guarded && !hookApproval && !strict && !preGatePinsOwner && canonical.Origin != turn.OriginChild,
 			preGate:             preGate,
 			strict:              strict,
 			alwaysAskException:  alwaysAskException,

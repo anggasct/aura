@@ -383,6 +383,7 @@ func OffersStandingGrant(prompt *Prompt, class principal.Class, offer StandingOf
 	return prompt != nil &&
 		prompt.ReasonCode != policy.ReasonUntrustedInput &&
 		prompt.ReasonCode != policy.ReasonUntrustedTrustGrant &&
+		prompt.ReasonCode != policy.ReasonReadModeExfiltration &&
 		class == principal.ClassTrusted &&
 		offer.Grants != nil &&
 		offer.TTL > 0 &&

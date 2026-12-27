@@ -374,7 +374,12 @@ func (h *Handler) handle(ctx stdcontext.Context, inv durable.Invocation, payload
 		res = &result
 	} else {
 		errCode, errMsg, failedTool := ClassifyFailure(state, &result, execErr, h.vault)
+		var partialOut string
+		if isLimitFailure(state, errCode) {
+			partialOut = truncateUTF8Bytes(strings.TrimSpace(result.Output), 8192)
+		}
 		res = &Result{
+			Output:       partialOut,
 			TokensUsed:   max(result.TokensUsed, 0),
 			CostMicros:   max(result.CostMicros, 0),
 			ErrorCode:    errCode,

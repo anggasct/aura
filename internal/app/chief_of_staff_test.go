@@ -132,17 +132,20 @@ func TestChiefOfStaffDelegationPolicyAndKnowledgeScope(t *testing.T) {
 	if !ok {
 		t.Fatal("expected main -> researcher to be allowed when listed in delegates_to")
 	}
-	hasWebSearch := false
+	hasReadFile := false
 	for _, name := range resTools {
+		if name == "read_file" {
+			hasReadFile = true
+		}
 		if name == "web_search" {
-			hasWebSearch = true
+			t.Fatalf("delegated specialist under delegates_to must be intersected with coordinator tools, got %v", resTools)
 		}
 		if strings.HasPrefix(name, "aura_") {
 			t.Fatalf("orchestration/operation tool %q must be stripped from delegated specialist", name)
 		}
 	}
-	if !hasWebSearch {
-		t.Fatalf("expected researcher to retain its own web_search tool under delegates_to, got %v", resTools)
+	if !hasReadFile {
+		t.Fatalf("expected researcher to keep shared read_file tool under delegates_to, got %v", resTools)
 	}
 
 	if _, ok := resolver.EffectiveDelegatedTools("main", "unlisted"); ok {
@@ -265,15 +268,16 @@ func TestChiefOfStaffParallelDelegationTaintClarificationAndCascade(t *testing.T
 		cfg:             childCfg,
 	}
 	staffMod, err := staff.New(&staff.ModuleDeps{
-		DB:          db,
-		Config:      staffCfg,
-		Catalog:     staffSpecialistCatalog{registry: agentReg, toolResolver: childAgentToolResolver{registry: agentReg, broker: broker}},
-		Backend:     backend,
-		Signals:     staffSignalSender{runtime: fakeRuntime},
-		TaintReader: taintReader,
-		Secrets:     staticVaultSecretSource{vault: vault},
-		Logger:      slog.New(slog.DiscardHandler),
-		Now:         func() time.Time { return now },
+		DB:            db,
+		Config:        staffCfg,
+		Catalog:       staffSpecialistCatalog{registry: agentReg, toolResolver: childAgentToolResolver{registry: agentReg, broker: broker}},
+		Backend:       backend,
+		Signals:       staffSignalSender{runtime: fakeRuntime},
+		ToolInspector: staffToolActivityInspector{sessions: sessions, broker: broker},
+		TaintReader:   taintReader,
+		Secrets:       staticVaultSecretSource{vault: vault},
+		Logger:        slog.New(slog.DiscardHandler),
+		Now:           func() time.Time { return now },
 	})
 	if err != nil {
 		t.Fatalf("staff.New: %v", err)

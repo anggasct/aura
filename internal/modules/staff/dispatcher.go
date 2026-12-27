@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/secret"
+	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
 	aurausage "github.com/anggasct/aura/internal/platform/usage"
 	"github.com/anggasct/aura/internal/platform/workspace"
@@ -21,6 +23,8 @@ const (
 	defaultDispatchInterval      = 2 * time.Second
 	defaultClaimStaleDuration    = 60 * time.Second
 	defaultPausedLimitExpiry     = 24 * time.Hour
+	defaultSnapshotTimeout       = 30 * time.Second
+	defaultSnapshotPinTTL        = 14 * 24 * time.Hour
 	defaultGroupReportMaxAttempt = 5
 	defaultReportMaxTaskRunes    = 4096
 	defaultReportMaxTotalRunes   = 16384
@@ -82,42 +86,46 @@ func publicTaskErrorCode(taskState, taskCode, childCode string) string {
 }
 
 type DispatcherDeps struct {
-	Config        *Config
-	Store         *SQLiteStore
-	Catalog       SpecialistCatalog
-	Backend       DelegationBackend
-	GroupAdmitter GroupWakeupAdmitter
-	Privacy       PrivacyResolver
-	UsageCaps     UsageGroupCapStore
-	ToolInspector ToolActivityInspector
-	Approvals     ApprovalInspector
-	CheckObserver CheckObserver
-	Secrets       secret.Source
-	GroupBus      *GroupBus
-	ClarBus       *ClarificationBus
-	Logger        *slog.Logger
-	Now           func() time.Time
-	PollInterval  time.Duration
+	Config          *Config
+	Store           *SQLiteStore
+	Catalog         SpecialistCatalog
+	Backend         DelegationBackend
+	GroupAdmitter   GroupWakeupAdmitter
+	Privacy         PrivacyResolver
+	UsageCaps       UsageGroupCapStore
+	ToolInspector   ToolActivityInspector
+	Snapshotter     TaskSnapshotter
+	SnapshotTimeout time.Duration
+	Approvals       ApprovalInspector
+	CheckObserver   CheckObserver
+	Secrets         secret.Source
+	GroupBus        *GroupBus
+	ClarBus         *ClarificationBus
+	Logger          *slog.Logger
+	Now             func() time.Time
+	PollInterval    time.Duration
 }
 
 type Dispatcher struct {
-	cfg           *Config
-	store         *SQLiteStore
-	catalog       SpecialistCatalog
-	backend       DelegationBackend
-	groupAdmitter GroupWakeupAdmitter
-	privacy       PrivacyResolver
-	usageCaps     UsageGroupCapStore
-	toolInspector ToolActivityInspector
-	approvals     ApprovalInspector
-	checkObserver CheckObserver
-	secrets       secret.Source
-	groupBus      *GroupBus
-	clarBus       *ClarificationBus
-	logger        *slog.Logger
-	now           func() time.Time
-	pollInterval  time.Duration
-	nudge         chan struct{}
+	cfg                *Config
+	store              *SQLiteStore
+	catalog            SpecialistCatalog
+	backend            DelegationBackend
+	groupAdmitter      GroupWakeupAdmitter
+	privacy            PrivacyResolver
+	usageCaps          UsageGroupCapStore
+	toolInspector      ToolActivityInspector
+	snapshotter        TaskSnapshotter
+	snapshotTimeoutDur time.Duration
+	approvals          ApprovalInspector
+	checkObserver      CheckObserver
+	secrets            secret.Source
+	groupBus           *GroupBus
+	clarBus            *ClarificationBus
+	logger             *slog.Logger
+	now                func() time.Time
+	pollInterval       time.Duration
+	nudge              chan struct{}
 
 	repairMu             sync.Mutex
 	checkerRepairTried   map[string]bool
@@ -163,6 +171,8 @@ func NewDispatcher(deps *DispatcherDeps) (*Dispatcher, error) {
 		privacy:              deps.Privacy,
 		usageCaps:            deps.UsageCaps,
 		toolInspector:        deps.ToolInspector,
+		snapshotter:          deps.Snapshotter,
+		snapshotTimeoutDur:   deps.SnapshotTimeout,
 		approvals:            deps.Approvals,
 		checkObserver:        deps.CheckObserver,
 		secrets:              deps.Secrets,
@@ -175,6 +185,25 @@ func NewDispatcher(deps *DispatcherDeps) (*Dispatcher, error) {
 		checkerRepairTried:   make(map[string]bool),
 		checkerBudgetRetried: make(map[string]int64),
 	}, nil
+}
+
+func (d *Dispatcher) defaultTaskTimeout() time.Duration {
+	defaultTimeout := fallbackTaskTimeout
+	if d != nil && d.backend != nil {
+		if ta, ok := d.backend.(TimeoutAwareBackend); ok {
+			if def, _ := ta.TimeoutLimits(); def > 0 {
+				defaultTimeout = def
+			}
+		}
+	}
+	return defaultTimeout
+}
+
+func (d *Dispatcher) snapshotTimeout() time.Duration {
+	if d != nil && d.snapshotTimeoutDur > 0 {
+		return d.snapshotTimeoutDur
+	}
+	return defaultSnapshotTimeout
 }
 
 func (d *Dispatcher) Nudge() {
@@ -224,6 +253,18 @@ func (d *Dispatcher) DispatchOnce(ctx context.Context) error {
 	groups, err := d.store.ListOpenGroups(ctx, 256)
 	if err != nil {
 		return err
+	}
+	for i := range groups {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		tasks, tErr := d.store.ListGroupTasks(ctx, groups[i].ID)
+		if tErr != nil {
+			continue
+		}
+		if sErr := d.syncRunningTasks(ctx, &groups[i], tasks); sErr != nil && ctx.Err() == nil {
+			d.logger.WarnContext(ctx, "staff group sync failed", "component", "staff", "group_id", groups[i].ID, "error", sErr)
+		}
 	}
 	for i := range groups {
 		if ctx.Err() != nil {
@@ -411,6 +452,7 @@ func (d *Dispatcher) syncRunningTasks(ctx context.Context, group *GroupRecord, t
 			return err
 		}
 		d.groupBus.Notify(group.ID)
+		d.Nudge()
 	}
 	return nil
 }
@@ -735,6 +777,36 @@ func (d *Dispatcher) dispatchReadyTasks(ctx context.Context, group *GroupRecord,
 			if slotErr != nil || !free {
 				return slotErr
 			}
+			origStoredWorkDir := strings.TrimSpace(t.ResolvedWorkDir)
+			taskWorkDir := origStoredWorkDir
+			if taskWorkDir == "" && normalizeTaskAccess(t.Access) == TaskAccessWrite && strings.TrimSpace(t.WorkspaceMode) == WorkspaceModeShared {
+				if dec, dErr := t.DecodeRequest(); dErr == nil && strings.TrimSpace(dec.ResolvedWorkDir) != "" {
+					taskWorkDir = strings.TrimSpace(dec.ResolvedWorkDir)
+				}
+			}
+			if taskWorkDir != "" {
+				if canonical, cErr := workspace.CanonicalizePath(taskWorkDir); cErr == nil && canonical != "" {
+					taskWorkDir = canonical
+				}
+				if taskWorkDir != origStoredWorkDir {
+					if uErr := d.store.UpdateTaskResolvedWorkDir(txCtx, group.ID, t.Position, taskWorkDir, now); uErr != nil {
+						return uErr
+					}
+					t.ResolvedWorkDir = taskWorkDir
+				}
+				activeDirs, dirErr := d.store.ListActiveWorkDirs(txCtx)
+				if dirErr != nil {
+					return dirErr
+				}
+				for _, active := range activeDirs {
+					if active.GroupID == group.ID && active.Position == t.Position {
+						continue
+					}
+					if workspace.PathsOverlap(taskWorkDir, active.ResolvedWorkDir) {
+						return nil
+					}
+				}
+			}
 			nextChildID := strings.TrimSpace(t.ChildID)
 			isNewChild := nextChildID == ""
 			if isNewChild {
@@ -782,12 +854,28 @@ func (d *Dispatcher) dispatchReadyTasks(ctx context.Context, group *GroupRecord,
 	return nil
 }
 
+func (d *Dispatcher) failTaskWithStoredDetail(ctx context.Context, groupID string, task *GroupTaskRecord, storedReq *StoredTaskRequest, errorCode, copyReason, detail string, now time.Time) {
+	if storedReq != nil {
+		storedReq.CopyUnavailableReason = copyReason
+		storedReq.FailureDetail = strings.TrimSpace(detail)
+		if raw, mErr := json.Marshal(storedReq); mErr == nil {
+			_ = d.store.UpdateTaskRequestJSON(ctx, groupID, task.Position, string(raw), now)
+		}
+	}
+	_, _ = d.store.TransitionTask(ctx, groupID, task.Position, TaskStateStarting, task.ChildID, TaskStateFailed, errorCode, true, true, now)
+	_ = d.cascadeSkippedDependents(ctx, groupID, now)
+	d.groupBus.Notify(groupID)
+	d.Nudge()
+}
+
 func (d *Dispatcher) launchClaimedTask(ctx context.Context, group *GroupRecord, task *GroupTaskRecord, allTasks []GroupTaskRecord) error {
 	now := d.now().UTC()
 	storedReq, err := task.DecodeRequest()
 	if err != nil {
 		_, _ = d.store.TransitionTask(ctx, group.ID, task.Position, TaskStateStarting, task.ChildID, TaskStateFailed, "spawn_failed", true, true, now)
 		_ = d.cascadeSkippedDependents(ctx, group.ID, now)
+		d.groupBus.Notify(group.ID)
+		d.Nudge()
 		return err
 	}
 
@@ -797,10 +885,92 @@ func (d *Dispatcher) launchClaimedTask(ctx context.Context, group *GroupRecord, 
 		}
 	}
 
-	prompt, inputTainted, inputTaintSource, err := d.composeTaskPrompt(ctx, task, &storedReq, allTasks)
+	effectiveAccess := normalizeTaskAccess(cmpOr(task.Access, storedReq.Access))
+	effectiveAllowed := slices.Clone(storedReq.AllowedTools)
+	effectiveRequested := slices.Clone(storedReq.RequestedTools)
+	toolsResolved := storedReq.ToolsResolved
+	if !toolsResolved {
+		filterLegacyTools := func(in []string) []string {
+			out := make([]string, 0, len(in))
+			for _, raw := range in {
+				name := strings.TrimSpace(raw)
+				if name == "" || tools.IsForbiddenChildCapability(name) {
+					continue
+				}
+				if effectiveAccess == TaskAccessRead && (d.toolInspector == nil || d.toolInspector.IsActingTool(name)) {
+					continue
+				}
+				if !slices.Contains(out, name) {
+					out = append(out, name)
+				}
+			}
+			slices.Sort(out)
+			return out
+		}
+		effectiveAllowed = filterLegacyTools(effectiveAllowed)
+		if len(effectiveRequested) > 0 {
+			effectiveRequested = filterLegacyTools(effectiveRequested)
+		} else {
+			effectiveRequested = slices.Clone(effectiveAllowed)
+		}
+		toolsResolved = true
+		if len(effectiveAllowed) == 0 || len(effectiveRequested) == 0 {
+			detail := fmt.Sprintf("task %d has no permitted tools for access=%s", task.Position, effectiveAccess)
+			d.failTaskWithStoredDetail(ctx, group.ID, task, &storedReq, string(ErrorCodeNoTools), "", detail, now)
+			return Errorf(ErrorCodeNoTools, "%s", detail)
+		}
+	}
+
+	wsMode := cmpOr(task.WorkspaceMode, storedReq.WorkspaceMode)
+	resolvedWorkDir := cmpOr(task.ResolvedWorkDir, storedReq.ResolvedWorkDir)
+	confinedWorkDir := ""
+	if effectiveAccess == TaskAccessWrite && wsMode == WorkspaceModeShared && strings.TrimSpace(resolvedWorkDir) != "" {
+		confinedWorkDir = strings.TrimSpace(resolvedWorkDir)
+	}
+	if effectiveAccess == TaskAccessWrite && wsMode == WorkspaceModeShared && resolvedWorkDir != "" && strings.TrimSpace(storedReq.PreTaskCheckpointID) == "" {
+		if d.snapshotter == nil || !d.snapshotter.Enabled() {
+			detail := "Pre-task snapshots are disabled. Enable tools.checkpoints.enabled before running shared write tasks."
+			d.failTaskWithStoredDetail(ctx, group.ID, task, &storedReq, string(ErrorCodeSnapshotFailed), "", detail, now)
+			return Errorf(ErrorCodeSnapshotFailed, "%s", detail)
+		}
+		snapCtx, cancelSnap := context.WithTimeout(ctx, d.snapshotTimeout())
+		snapRes, snapErr := d.snapshotter.CaptureTaskSnapshot(snapCtx, &TaskSnapshotRequest{
+			SessionID:     group.SessionID,
+			TaskID:        task.ChildID,
+			WorkspaceRoot: resolvedWorkDir,
+			ProjectID:     storedReq.ProjectID,
+			FolderID:      storedReq.FolderID,
+			Label:         "before task " + task.Title,
+			PinnedUntil:   now.Add(defaultSnapshotPinTTL),
+		})
+		cancelSnap()
+		if snapErr != nil {
+			detail := fmt.Sprintf("Pre-task snapshot failed before making changes: %v", snapErr)
+			d.failTaskWithStoredDetail(ctx, group.ID, task, &storedReq, string(ErrorCodeSnapshotFailed), "", detail, now)
+			return Wrapf(ErrorCodeSnapshotFailed, snapErr, "%s", detail)
+		}
+		storedReq.PreTaskCheckpointID = snapRes.CheckpointID
+		storedReq.SkippedLargeFiles = snapRes.SkippedLargeFiles
+		storedReq.SkippedSymlinks = snapRes.SkippedSymlinks
+		if raw, mErr := json.Marshal(storedReq); mErr == nil {
+			_ = d.store.UpdateTaskRequestJSON(ctx, group.ID, task.Position, string(raw), now)
+		}
+	}
+
+	defaultTimeout := d.defaultTaskTimeout()
+	timeout := time.Duration(storedReq.TimeoutNanos)
+	if timeout <= 0 {
+		timeout = defaultTimeout
+	}
+	if !group.DeadlineAt.IsZero() {
+		if rem := group.DeadlineAt.Sub(now); rem > 0 && rem < timeout {
+			timeout = rem
+		}
+	}
+
+	prompt, inputTainted, inputTaintSource, err := d.composeTaskPrompt(ctx, task, &storedReq, effectiveAccess, wsMode, timeout, allTasks)
 	if err != nil {
-		_, _ = d.store.TransitionTask(ctx, group.ID, task.Position, TaskStateStarting, task.ChildID, TaskStateFailed, "spawn_failed", true, true, now)
-		_ = d.cascadeSkippedDependents(ctx, group.ID, now)
+		d.failTaskWithStoredDetail(ctx, group.ID, task, &storedReq, "spawn_failed", "", err.Error(), now)
 		return err
 	}
 	parentTainted := group.Tainted || inputTainted
@@ -828,15 +998,18 @@ func (d *Dispatcher) launchClaimedTask(ctx context.Context, group *GroupRecord, 
 		launchCtx = turn.WithToolRestriction(launchCtx, storedReq.ToolRestriction)
 	}
 
-	timeout := time.Duration(storedReq.TimeoutNanos)
-	if timeout <= 0 {
-		timeout = defaultDelegationTimeout
-	}
-	if !group.DeadlineAt.IsZero() {
-		if rem := group.DeadlineAt.Sub(now); rem > 0 && rem < timeout {
-			timeout = rem
-		}
-	}
+	d.logger.InfoContext(ctx, "staff task starting",
+		"component", "staff",
+		"group_id", group.ID,
+		"position", task.Position,
+		"agent_id", task.AgentID,
+		"access", effectiveAccess,
+		"tool_count", len(effectiveRequested),
+		"workspace_mode", cmpOr(wsMode, WorkspaceModeNone),
+		"timeout_seconds", int(timeout/time.Second),
+		"budget_tokens", storedReq.BudgetTokens,
+		"budget_tools", storedReq.BudgetTools,
+	)
 
 	spawned, spawnErr := d.backend.Spawn(launchCtx, &SpawnDelegationRequest{
 		ChildID:                  task.ChildID,
@@ -849,8 +1022,11 @@ func (d *Dispatcher) launchClaimedTask(ctx context.Context, group *GroupRecord, 
 		TargetAgentID:            task.AgentID,
 		Task:                     prompt,
 		TaskSummary:              cmpOr(storedReq.TaskSummary, task.Title),
-		RequestedTools:           storedReq.RequestedTools,
-		AllowedTools:             storedReq.AllowedTools,
+		RequestedTools:           effectiveRequested,
+		AllowedTools:             effectiveAllowed,
+		ToolsResolved:            toolsResolved,
+		Access:                   effectiveAccess,
+		HasPrivateContext:        storedReq.HasPrivateContext || task.Private,
 		BudgetTokens:             storedReq.BudgetTokens,
 		BudgetCostMicros:         storedReq.BudgetCost,
 		BudgetTools:              storedReq.BudgetTools,
@@ -868,7 +1044,9 @@ func (d *Dispatcher) launchClaimedTask(ctx context.Context, group *GroupRecord, 
 		PrincipalClass:           storedReq.PrincipalClass,
 		ExecutionTarget:          storedReq.ExecutionTarget.Clone(),
 		ToolRestriction:          storedReq.ToolRestriction,
-		WorkspaceMode:            storedReq.WorkspaceMode,
+		WorkspaceMode:            wsMode,
+		WorktreeRoot:             storedReq.WorktreeRoot,
+		ConfinedWorkDir:          confinedWorkDir,
 		RepoPath:                 storedReq.RepoPath,
 		BaseRef:                  storedReq.BaseRef,
 		BaseCommit:               storedBaseCommit,
@@ -880,10 +1058,19 @@ func (d *Dispatcher) launchClaimedTask(ctx context.Context, group *GroupRecord, 
 			_, _ = d.store.TransitionTask(ctx, group.ID, task.Position, TaskStateStarting, task.ChildID, TaskStateWaiting, "", true, false, now)
 			return nil
 		}
-		_, _ = d.store.TransitionTask(ctx, group.ID, task.Position, TaskStateStarting, task.ChildID, TaskStateFailed, "spawn_failed", true, true, now)
-		_ = d.cascadeSkippedDependents(ctx, group.ID, now)
-		d.groupBus.Notify(group.ID)
+		if fault.HasCode(spawnErr, ErrorCodeCopyUnavailable) {
+			reason := CopyUnavailableReasonOf(spawnErr)
+			d.failTaskWithStoredDetail(ctx, group.ID, task, &storedReq, string(ErrorCodeCopyUnavailable), string(reason), spawnErr.Error(), now)
+			return spawnErr
+		}
+		d.failTaskWithStoredDetail(ctx, group.ID, task, &storedReq, "spawn_failed", "", spawnErr.Error(), now)
 		return spawnErr
+	}
+	if spawned.UncommittedLeftOut && !storedReq.UncommittedLeftOut {
+		storedReq.UncommittedLeftOut = true
+		if raw, mErr := json.Marshal(storedReq); mErr == nil {
+			_ = d.store.UpdateTaskRequestJSON(ctx, group.ID, task.Position, string(raw), now)
+		}
 	}
 	if strings.TrimSpace(spawned.BaseCommit) != "" && storedBaseCommit == "" {
 		_ = d.store.SaveChildBaseCommit(ctx, task.ChildID, spawned.BaseCommit)
@@ -896,11 +1083,14 @@ func (d *Dispatcher) launchTaskFollowUp(ctx context.Context, group *GroupRecord,
 	rec, found, err := d.backend.Get(ctx, task.ChildID)
 	if err != nil || !found {
 		_, _ = d.store.TransitionTask(ctx, group.ID, task.Position, TaskStateStarting, task.ChildID, TaskStateFailed, "spawn_failed", true, true, now)
+		d.groupBus.Notify(group.ID)
+		d.Nudge()
 		return err
 	}
+	defaultTimeout := d.defaultTaskTimeout()
 	timeout := time.Duration(storedReq.TimeoutNanos)
 	if timeout <= 0 {
-		timeout = defaultDelegationTimeout
+		timeout = defaultTimeout
 	}
 	followUpMsg, additionalTokens, interrupt := decodePendingFollowUp(task.PendingMessage)
 	idemKey := fmt.Sprintf("sg-msg:%s:r%d:p%d:g%d:%d", group.ID, group.Round, task.Position, max(rec.Generation, 1), group.MaxCostMicros)
@@ -924,16 +1114,65 @@ func (d *Dispatcher) launchTaskFollowUp(ctx context.Context, group *GroupRecord,
 		_, _ = d.store.TransitionTask(ctx, group.ID, task.Position, TaskStateStarting, task.ChildID, TaskStateFailed, "spawn_failed", true, true, now)
 		_ = d.cascadeSkippedDependents(ctx, group.ID, now)
 		d.groupBus.Notify(group.ID)
+		d.Nudge()
 		return msgErr
 	}
 	_, err = d.store.TransitionTask(ctx, group.ID, task.Position, TaskStateStarting, task.ChildID, TaskStateRunning, task.ErrorCode, true, true, now)
 	return err
 }
 
-func (d *Dispatcher) composeTaskPrompt(ctx context.Context, task *GroupTaskRecord, storedReq *StoredTaskRequest, allTasks []GroupTaskRecord) (prompt string, tainted bool, taintSource string, err error) {
+func (d *Dispatcher) composeTaskPrompt(
+	ctx context.Context,
+	task *GroupTaskRecord,
+	storedReq *StoredTaskRequest,
+	access string,
+	wsMode string,
+	timeout time.Duration,
+	allTasks []GroupTaskRecord,
+) (prompt string, tainted bool, taintSource string, err error) {
+	var b strings.Builder
+	b.WriteString(storedReq.Prompt)
+	doneWhen := cmpOr(task.DoneWhen, storedReq.DoneWhen)
+	if doneWhen != "" {
+		fmt.Fprintf(&b, "\n\nDone when:\n%s", doneWhen)
+	}
+	fmt.Fprintf(&b, "\n\nAccess: %s", access)
+	if access == TaskAccessRead {
+		b.WriteString(" (read-only: you cannot modify files or take external actions; if changes are needed, report what is required).")
+	} else {
+		b.WriteString(" (changes allowed within your permitted tools; owner approvals still apply where required).")
+	}
+	switch wsMode {
+	case WorkspaceModeWorktree:
+		b.WriteString("\nWorkspace: separate Git copy.\nYou work in a separate Git copy. Use the project's own build and test commands. Leave your changes in the copy. Do not merge or push.")
+	case WorkspaceModeShared:
+		if access == TaskAccessWrite {
+			b.WriteString("\nWorkspace: shared project folder (a pre-task snapshot was captured before starting).")
+		} else {
+			b.WriteString("\nWorkspace: shared project folder (read-only).")
+		}
+	}
+	confinedSharedWrite := access == TaskAccessWrite && wsMode == WorkspaceModeShared && strings.TrimSpace(cmpOr(task.ResolvedWorkDir, storedReq.ResolvedWorkDir)) != ""
+	if strings.TrimSpace(storedReq.RepoPath) != "" && !confinedSharedWrite {
+		fmt.Fprintf(&b, "\nTarget path: %s", strings.TrimSpace(storedReq.RepoPath))
+	}
+	var limitParts []string
+	if timeout > 0 {
+		limitParts = append(limitParts, fmt.Sprintf("timeout %s", timeout.Round(time.Second)))
+	}
+	if storedReq.BudgetTokens > 0 {
+		limitParts = append(limitParts, fmt.Sprintf("budget %d tokens", storedReq.BudgetTokens))
+	}
+	if storedReq.BudgetTools > 0 {
+		limitParts = append(limitParts, fmt.Sprintf("up to %d tool calls", storedReq.BudgetTools))
+	}
+	if len(limitParts) > 0 {
+		fmt.Fprintf(&b, "\nLimits: %s.", strings.Join(limitParts, ", "))
+	}
+
 	after := task.AfterPositions()
 	if len(after) == 0 {
-		return storedReq.Prompt, false, "", nil
+		return b.String(), false, "", nil
 	}
 	taskByPos := make(map[int]*GroupTaskRecord, len(allTasks))
 	for i := range allTasks {
@@ -943,8 +1182,6 @@ func (d *Dispatcher) composeTaskPrompt(ctx context.Context, task *GroupTaskRecor
 	if perInputRunes < 1 {
 		perInputRunes = 1
 	}
-	var b strings.Builder
-	b.WriteString(storedReq.Prompt)
 	b.WriteString("\n\nPrior task results:\n")
 	for _, depPos := range after {
 		dep := taskByPos[depPos]
@@ -1220,7 +1457,7 @@ func (d *Dispatcher) spawnClaimedChecker(ctx context.Context, group *GroupRecord
 		GroupKey:       GroupUsageKey(group.ID),
 	})
 
-	timeout := defaultDelegationTimeout
+	timeout := d.defaultTaskTimeout()
 	if !group.DeadlineAt.IsZero() {
 		if rem := group.DeadlineAt.Sub(now); rem > 0 && rem < timeout {
 			timeout = rem
@@ -1240,6 +1477,9 @@ func (d *Dispatcher) spawnClaimedChecker(ctx context.Context, group *GroupRecord
 		TaskSummary:              "Check " + group.Title,
 		RequestedTools:           readOnlyTools,
 		AllowedTools:             readOnlyTools,
+		ToolsResolved:            true,
+		Access:                   TaskAccessRead,
+		HasPrivateContext:        group.CheckPrivate,
 		SkipExtraTools:           true,
 		BudgetTokens:             d.cfg.DefaultBudgetTokens,
 		BudgetPool:               storedBase.BudgetPool,
@@ -1281,10 +1521,12 @@ func (d *Dispatcher) collectCheckerInputs(ctx context.Context, group *GroupRecor
 	var worktrees []checkerWorktreeDiff
 	for i := range tasks {
 		t := &tasks[i]
+		decodedReq, _ := t.DecodeRequest()
 		ti := checkerTaskInput{
 			Position:  t.Position,
 			Title:     t.Title,
 			AgentID:   t.AgentID,
+			DoneWhen:  cmpOr(t.DoneWhen, decodedReq.DoneWhen),
 			State:     t.State,
 			ErrorCode: t.ErrorCode,
 		}
@@ -1613,7 +1855,8 @@ func (d *Dispatcher) formatGroupReport(ctx context.Context, group *GroupRecord, 
 			if isPrivate && !allowPrivate {
 				failures = append(failures, fmt.Sprintf("- Task %d (%s): %s (%s)", t.Position, t.Title, FixedErrorSentence(code), code))
 			} else {
-				detail := strings.TrimSpace(rec.ErrorMessage)
+				decodedReq, _ := t.DecodeRequest()
+				detail := cmpOr(rec.ErrorMessage, decodedReq.FailureDetail)
 				if detail != "" {
 					failures = append(failures, fmt.Sprintf("- Task %d (%s): %s: %s", t.Position, t.Title, code, turn.NeutralizeUntrustedMarkers(detail)))
 				} else {

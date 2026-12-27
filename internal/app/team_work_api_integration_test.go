@@ -344,12 +344,13 @@ func TestTeamWorkAPIServiceBridgePushAndClarifications(t *testing.T) {
 			extraChildTools: []string{staff.AskCoordinatorToolName},
 			cfg:             childCfg,
 		},
-		Signals:     staffSignalSender{runtime: fakeRuntime},
-		Admitter:    wakeupRec,
-		TaintReader: turnstore.NewTaintReader(db),
-		Secrets:     staticVaultSecretSource{vault: rig.notifier.vault},
-		Logger:      slog.New(slog.DiscardHandler),
-		Now:         func() time.Time { return now },
+		Signals:       staffSignalSender{runtime: fakeRuntime},
+		Admitter:      wakeupRec,
+		ToolInspector: staffToolActivityInspector{sessions: turnstore.NewSessionService(db), broker: broker},
+		TaintReader:   turnstore.NewTaintReader(db),
+		Secrets:       staticVaultSecretSource{vault: rig.notifier.vault},
+		Logger:        slog.New(slog.DiscardHandler),
+		Now:           func() time.Time { return now },
 	})
 	if err != nil {
 		t.Fatalf("staff.New: %v", err)

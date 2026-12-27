@@ -115,6 +115,7 @@ type Checkpoint struct {
 	SkippedSymlinks   int            `json:"skipped_symlinks,omitempty"`
 	Tainted           bool           `json:"tainted"`
 	Label             string         `json:"label,omitempty"`
+	PinnedUntil       time.Time      `json:"pinned_until,omitempty"`
 	CreatedAt         time.Time      `json:"created_at"`
 }
 
@@ -127,6 +128,7 @@ type CaptureCheckpointRequest struct {
 	ProjectID     string
 	FolderID      string
 	Label         string
+	PinnedUntil   time.Time
 }
 
 type CheckpointDiff struct {
@@ -316,12 +318,18 @@ func (m *CheckpointManager) captureLocked(ctx context.Context, req *CaptureCheck
 	if tainted {
 		taintedInt = 1
 	}
+	pinnedUntilStr := ""
+	var pinnedUntil time.Time
+	if !req.PinnedUntil.IsZero() {
+		pinnedUntil = req.PinnedUntil.UTC()
+		pinnedUntilStr = pinnedUntil.Format(time.RFC3339Nano)
+	}
 
 	res, err := sqlite.Conn(ctx, m.db).ExecContext(ctx,
 		`INSERT INTO workspace_checkpoint (
 			id, session_id, turn_id, event_sequence, kind, workspace_root, project_id, folder_id, shadow_repo,
-			tree_oid, git_head_oid, file_count, byte_size, skipped_large_files, tainted, label, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			tree_oid, git_head_oid, file_count, byte_size, skipped_large_files, skipped_symlinks, tainted, label, pinned_until, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT DO NOTHING`,
 		id,
 		sessionID,
@@ -337,8 +345,10 @@ func (m *CheckpointManager) captureLocked(ctx context.Context, req *CaptureCheck
 		snap.fileCount,
 		snap.byteSize,
 		snap.skippedLargeFiles,
+		snap.skippedSymlinks,
 		taintedInt,
 		label,
+		pinnedUntilStr,
 		now.Format(time.RFC3339Nano),
 	)
 	if err != nil {
@@ -383,6 +393,7 @@ func (m *CheckpointManager) captureLocked(ctx context.Context, req *CaptureCheck
 		SkippedSymlinks:   snap.skippedSymlinks,
 		Tainted:           tainted,
 		Label:             label,
+		PinnedUntil:       pinnedUntil,
 		CreatedAt:         now,
 	}, nil
 }
@@ -397,7 +408,7 @@ func (m *CheckpointManager) Get(ctx context.Context, id string) (Checkpoint, boo
 	}
 	row := sqlite.Conn(ctx, m.db).QueryRowContext(ctx,
 		`SELECT id, session_id, turn_id, event_sequence, kind, workspace_root, project_id, folder_id, shadow_repo,
-			tree_oid, git_head_oid, file_count, byte_size, skipped_large_files, tainted, label, created_at
+			tree_oid, git_head_oid, file_count, byte_size, skipped_large_files, skipped_symlinks, tainted, label, pinned_until, created_at
 		FROM workspace_checkpoint WHERE id = ?`,
 		trimmed,
 	)
@@ -422,7 +433,7 @@ func (m *CheckpointManager) GetForSessionTurn(ctx context.Context, sessionID, tu
 	}
 	row := sqlite.Conn(ctx, m.db).QueryRowContext(ctx,
 		`SELECT id, session_id, turn_id, event_sequence, kind, workspace_root, project_id, folder_id, shadow_repo,
-			tree_oid, git_head_oid, file_count, byte_size, skipped_large_files, tainted, label, created_at
+			tree_oid, git_head_oid, file_count, byte_size, skipped_large_files, skipped_symlinks, tainted, label, pinned_until, created_at
 		FROM workspace_checkpoint
 		WHERE session_id = ? AND turn_id = ?
 		ORDER BY created_at DESC, id DESC
@@ -459,7 +470,7 @@ func (m *CheckpointManager) List(ctx context.Context, sessionID string, limit in
 	}
 	rows, err := sqlite.Conn(ctx, m.db).QueryContext(ctx,
 		`SELECT id, session_id, turn_id, event_sequence, kind, workspace_root, project_id, folder_id, shadow_repo,
-			tree_oid, git_head_oid, file_count, byte_size, skipped_large_files, tainted, label, created_at
+			tree_oid, git_head_oid, file_count, byte_size, skipped_large_files, skipped_symlinks, tainted, label, pinned_until, created_at
 		FROM workspace_checkpoint
 		WHERE session_id = ?
 		ORDER BY created_at DESC, id DESC
@@ -505,7 +516,7 @@ func (m *CheckpointManager) ListByProjectFolder(ctx context.Context, projectID, 
 		limit = MaxCheckpointMaxPerSession
 	}
 	query := `SELECT id, session_id, turn_id, event_sequence, kind, workspace_root, project_id, folder_id, shadow_repo,
-			tree_oid, git_head_oid, file_count, byte_size, skipped_large_files, tainted, label, created_at
+			tree_oid, git_head_oid, file_count, byte_size, skipped_large_files, skipped_symlinks, tainted, label, pinned_until, created_at
 		FROM workspace_checkpoint
 		WHERE project_id = ?`
 	args := []any{trimmedProject}
@@ -565,7 +576,7 @@ func (m *CheckpointManager) ResolveTarget(ctx context.Context, sessionID, target
 	}
 	row := sqlite.Conn(ctx, m.db).QueryRowContext(ctx,
 		`SELECT id, session_id, turn_id, event_sequence, kind, workspace_root, project_id, folder_id, shadow_repo,
-			tree_oid, git_head_oid, file_count, byte_size, skipped_large_files, tainted, label, created_at
+			tree_oid, git_head_oid, file_count, byte_size, skipped_large_files, skipped_symlinks, tainted, label, pinned_until, created_at
 		FROM workspace_checkpoint
 		WHERE session_id = ? AND turn_id = ?
 		ORDER BY CASE WHEN kind = 'pre_turn' THEN 0 ELSE 1 END, created_at DESC, id DESC
@@ -862,7 +873,7 @@ func (m *CheckpointManager) reconcileTaintAfterRestore(ctx context.Context, chk 
 func (m *CheckpointManager) getPreTurn(ctx context.Context, sessionID, turnID, folderID string) (Checkpoint, bool, error) {
 	row := sqlite.Conn(ctx, m.db).QueryRowContext(ctx,
 		`SELECT id, session_id, turn_id, event_sequence, kind, workspace_root, project_id, folder_id, shadow_repo,
-			tree_oid, git_head_oid, file_count, byte_size, skipped_large_files, tainted, label, created_at
+			tree_oid, git_head_oid, file_count, byte_size, skipped_large_files, skipped_symlinks, tainted, label, pinned_until, created_at
 		FROM workspace_checkpoint
 		WHERE session_id = ? AND turn_id = ? AND folder_id = ? AND kind = 'pre_turn'`,
 		sessionID,
@@ -879,51 +890,68 @@ func (m *CheckpointManager) getPreTurn(ctx context.Context, sessionID, turnID, f
 	return chk, true, nil
 }
 
-type prunedCheckpointRow struct {
-	id         string
-	shadowRepo string
+type retentionCandidateRow struct {
+	id          string
+	shadowRepo  string
+	createdAt   time.Time
+	pinnedUntil time.Time
 }
 
-func (m *CheckpointManager) queryPrunedCheckpoints(ctx context.Context, query string, args ...any) []prunedCheckpointRow {
-	rows, err := sqlite.Conn(ctx, m.db).QueryContext(ctx, query, args...)
+func (m *CheckpointManager) loadRetentionCandidates(ctx context.Context, sessionID string) []retentionCandidateRow {
+	rows, err := sqlite.Conn(ctx, m.db).QueryContext(ctx,
+		`SELECT id, shadow_repo, created_at, pinned_until FROM workspace_checkpoint
+		WHERE session_id = ?
+		ORDER BY created_at DESC, id DESC`,
+		sessionID,
+	)
 	if err != nil {
 		return nil
 	}
 	defer func() { _ = rows.Close() }()
-	var out []prunedCheckpointRow
+	var candidates []retentionCandidateRow
 	for rows.Next() {
-		var p prunedCheckpointRow
-		if scanErr := rows.Scan(&p.id, &p.shadowRepo); scanErr == nil {
-			out = append(out, p)
+		var id, shadowRepo, createdRaw, pinnedRaw string
+		if scanErr := rows.Scan(&id, &shadowRepo, &createdRaw, &pinnedRaw); scanErr != nil {
+			continue
 		}
+		createdAt, parseErr := time.Parse(time.RFC3339Nano, createdRaw)
+		if parseErr != nil {
+			continue
+		}
+		var pinnedUntil time.Time
+		if strings.TrimSpace(pinnedRaw) != "" {
+			if parsedPin, pinErr := time.Parse(time.RFC3339Nano, pinnedRaw); pinErr == nil {
+				pinnedUntil = parsedPin.UTC()
+			}
+		}
+		candidates = append(candidates, retentionCandidateRow{
+			id:          id,
+			shadowRepo:  shadowRepo,
+			createdAt:   createdAt.UTC(),
+			pinnedUntil: pinnedUntil,
+		})
 	}
 	_ = rows.Err()
-	return out
+	return candidates
 }
 
 func (m *CheckpointManager) enforceRetention(ctx context.Context, sessionID string, now time.Time) {
-	cutoff := now.Add(-time.Duration(m.cfg.Retention)).UTC().Format(time.RFC3339Nano)
-	toDelete := m.queryPrunedCheckpoints(ctx,
-		`SELECT id, shadow_repo FROM workspace_checkpoint
-		WHERE session_id = ?
-		ORDER BY created_at DESC, id DESC
-		LIMIT -1 OFFSET ?`,
-		sessionID,
-		m.cfg.MaxPerSession,
-	)
-	toDelete = append(toDelete, m.queryPrunedCheckpoints(ctx,
-		`SELECT id, shadow_repo FROM workspace_checkpoint
-		WHERE session_id = ? AND created_at < ?`,
-		sessionID,
-		cutoff,
-	)...)
+	cutoff := now.Add(-time.Duration(m.cfg.Retention)).UTC()
+	candidates := m.loadRetentionCandidates(ctx, sessionID)
 
-	seen := make(map[string]struct{}, len(toDelete))
-	for _, p := range toDelete {
-		if _, dup := seen[p.id]; dup {
+	var toDelete []retentionCandidateRow
+	unpinnedSeen := 0
+	for _, c := range candidates {
+		if !c.pinnedUntil.IsZero() && c.pinnedUntil.After(now.UTC()) {
 			continue
 		}
-		seen[p.id] = struct{}{}
+		unpinnedSeen++
+		if unpinnedSeen > m.cfg.MaxPerSession || c.createdAt.Before(cutoff) {
+			toDelete = append(toDelete, c)
+		}
+	}
+
+	for _, p := range toDelete {
 		_, _ = sqlite.Conn(ctx, m.db).ExecContext(ctx, `DELETE FROM workspace_checkpoint WHERE id = ?`, p.id)
 		if m.validateCheckpointStorage(p.shadowRepo, strings.Repeat("0", 40)) == nil {
 			_, _ = runGitDirHelper(ctx, p.shadowRepo, defaultInspectTimeout, "update-ref", "-d", checkpointRefPrefix+p.id)
@@ -991,7 +1019,7 @@ func (m *CheckpointManager) snapshotToShadow(ctx context.Context, canonicalRoot,
 
 	var stats snapshotStats
 	if writeErr == nil {
-		writeErr = m.walkAndEmit(ctx, root, canonicalRoot, ".", NewIgnoreStack(), bw, &stats)
+		writeErr = m.walkAndEmit(ctx, root, ".", NewIgnoreStack(), bw, &stats)
 	}
 	if writeErr == nil {
 		if _, err := bw.WriteString("done\n"); err != nil {
@@ -1032,7 +1060,6 @@ func (m *CheckpointManager) snapshotToShadow(ctx context.Context, canonicalRoot,
 func (m *CheckpointManager) walkAndEmit(
 	ctx context.Context,
 	root *os.Root,
-	canonicalRoot string,
 	relDir string,
 	ig *IgnoreStack,
 	bw *bufio.Writer,
@@ -1061,16 +1088,14 @@ func (m *CheckpointManager) walkAndEmit(
 			relPath = relDir + "/" + name
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
-			if symlinkEscapesRoot(canonicalRoot, relPath) {
-				stats.skippedSymlinks++
-			}
+			stats.skippedSymlinks++
 			continue
 		}
 		if entry.IsDir() {
 			if ig.IsIgnored(relPath, true) {
 				continue
 			}
-			if err := m.walkAndEmit(ctx, root, canonicalRoot, relPath, ig, bw, stats); err != nil {
+			if err := m.walkAndEmit(ctx, root, relPath, ig, bw, stats); err != nil {
 				return err
 			}
 			continue
@@ -1163,19 +1188,6 @@ func pushRootGitignore(root *os.Root, relDir string, ig *IgnoreStack) *IgnoreSta
 		return ig
 	}
 	return ig.Push(relDir, data)
-}
-
-func symlinkEscapesRoot(canonicalRoot, relPath string) bool {
-	fullPath := filepath.Join(canonicalRoot, filepath.FromSlash(relPath))
-	resolved, err := filepath.EvalSymlinks(fullPath)
-	if err != nil {
-		return true
-	}
-	rel, err := filepath.Rel(canonicalRoot, resolved)
-	if err != nil {
-		return true
-	}
-	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func quoteFastImportPath(relPath string) string {
@@ -1419,6 +1431,7 @@ func scanCheckpoint(s rowScanner) (Checkpoint, error) {
 	var seq int64
 	var kind string
 	var taintedInt int
+	var pinnedRaw string
 	var createdRaw string
 	if err := s.Scan(
 		&chk.ID,
@@ -1435,8 +1448,10 @@ func scanCheckpoint(s rowScanner) (Checkpoint, error) {
 		&chk.FileCount,
 		&chk.ByteSize,
 		&chk.SkippedLargeFiles,
+		&chk.SkippedSymlinks,
 		&taintedInt,
 		&chk.Label,
+		&pinnedRaw,
 		&createdRaw,
 	); err != nil {
 		return Checkpoint{}, err
@@ -1447,6 +1462,13 @@ func scanCheckpoint(s rowScanner) (Checkpoint, error) {
 	chk.EventSequence = uint64(seq)
 	chk.Kind = CheckpointKind(kind)
 	chk.Tainted = taintedInt != 0
+	if strings.TrimSpace(pinnedRaw) != "" {
+		pinnedTS, pinErr := time.Parse(time.RFC3339Nano, pinnedRaw)
+		if pinErr != nil {
+			return Checkpoint{}, fault.Wrap(ErrorCodeCheckpointCorrupt, "invalid checkpoint pinned_until timestamp", pinErr)
+		}
+		chk.PinnedUntil = pinnedTS.UTC()
+	}
 	ts, err := time.Parse(time.RFC3339Nano, createdRaw)
 	if err != nil {
 		return Checkpoint{}, fault.Wrap(ErrorCodeCheckpointCorrupt, "invalid checkpoint timestamp", err)

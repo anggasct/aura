@@ -419,13 +419,17 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 			runCtx = auramodel.WithSessionID(runCtx, req.SessionID)
 		}
 		callRunner := newToolCallRunner()
-		if definition.Limits.TurnTimeout > 0 {
+		if !req.Deadline.IsZero() && req.Origin == turn.OriginChild {
+			var cancel context.CancelFunc
+			runCtx, cancel = context.WithDeadline(runCtx, req.Deadline.UTC())
+			defer cancel()
+		} else if definition.Limits.TurnTimeout > 0 {
 			var cancel context.CancelFunc
 			runCtx, cancel = context.WithTimeout(runCtx, definition.Limits.TurnTimeout)
 			defer cancel()
 		}
 		effectiveBudget := x.toolBudget
-		if req.Budget.MaxTools > 0 && (effectiveBudget.MaxTools == 0 || req.Budget.MaxTools < effectiveBudget.MaxTools) {
+		if req.Budget.MaxTools > 0 && (req.Origin == turn.OriginChild || effectiveBudget.MaxTools == 0 || req.Budget.MaxTools < effectiveBudget.MaxTools) {
 			effectiveBudget.MaxTools = req.Budget.MaxTools
 		}
 		toolBudget := newTurnToolBudget(runCtx, effectiveBudget, req.TurnID, x.now, x.logger)

@@ -107,7 +107,10 @@ func requestWithEveryFieldSet() *turn.TurnRequest {
 			ParentOrigin:      turn.OriginHTTP,
 			ParentReplyCtx:    json.RawMessage(`{"channel":"7001"}`),
 			AllowedTools:      []string{"read_file", "code_mode_run"},
+			Access:            "read",
+			HasPrivateContext: true,
 			WorkspaceRoot:     "/tmp/aura/worktrees/ch_1",
+			ConfinedWorkDir:   "/tmp/aura/projects/sub1",
 			WorktreeBranch:    "aura/wt/ch_1",
 			ExecutionTarget: &turn.ExecutionTarget{
 				ProjectID: "proj_child_1",
@@ -251,5 +254,24 @@ func TestDurableTurnExecutesWithTheCallersContext(t *testing.T) {
 	}
 	if !seen[0].RequireRecall {
 		t.Error("executor request lost RequireRecall")
+	}
+}
+
+func TestTurnMatchesWorkspaceIncludesConfinedWorkDir(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	other := t.TempDir()
+	req := &turn.TurnRequest{
+		Delegation: &turn.DelegationContext{
+			ChildID:         "c1",
+			Access:          "write",
+			ConfinedWorkDir: dir,
+		},
+	}
+	if !turnMatchesWorkspace(req, dir, "") {
+		t.Fatalf("turnMatchesWorkspace(%q) = false, want true", dir)
+	}
+	if turnMatchesWorkspace(req, other, "") {
+		t.Fatalf("turnMatchesWorkspace(%q) = true, want false", other)
 	}
 }

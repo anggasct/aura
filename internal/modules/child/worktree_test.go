@@ -48,8 +48,11 @@ func TestWorktreeManagerProvisionInspectAndSafeCleanup(t *testing.T) {
 	if _, err := mgr.ResolveRepoPath("../outside", false); err == nil {
 		t.Fatal("expected confined parent traversal repo_path to fail")
 	}
-	if err := ValidateWorkspaceModeArgs("shared", "sub", ""); err == nil {
-		t.Fatal("expected repo_path with workspace_mode=shared to fail")
+	if err := ValidateWorkspaceModeArgs("shared", "sub", ""); err != nil {
+		t.Fatalf("expected repo_path with workspace_mode=shared to succeed: %v", err)
+	}
+	if err := ValidateWorkspaceModeArgs("shared", "", "main"); err == nil {
+		t.Fatal("expected base_ref with workspace_mode=shared to fail")
 	}
 	if err := ValidateWorkspaceModeArgs("worktree", "", "--exec=sh"); err == nil {
 		t.Fatal("expected invalid base_ref to fail")

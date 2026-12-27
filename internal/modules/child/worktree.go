@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/security"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -33,17 +34,22 @@ type WorktreeRequest struct {
 type WorktreeManager struct {
 	DefaultWorkspace string
 	WorktreeBaseDir  string
+	MinFreeBytes     int64
+	FreeSpaceFn      func(dir string) (int64, error)
 }
 
 func ValidateWorkspaceModeArgs(mode, repoPath, baseRef string) error {
 	trimmedMode := strings.TrimSpace(mode)
 	switch trimmedMode {
-	case "", WorkspaceModeShared:
-		if strings.TrimSpace(repoPath) != "" || strings.TrimSpace(baseRef) != "" {
-			return Errorf(ErrorCodeChildInvalid, `arguments "repo_path" and "base_ref" require workspace_mode="worktree"`)
+	case WorkspaceModeShared:
+		if strings.TrimSpace(baseRef) != "" {
+			return Errorf(ErrorCodeChildInvalid, `argument "base_ref" cannot be used with workspace_mode="shared"`)
+		}
+		if len(repoPath) > maxRepoPathRunes || strings.ContainsRune(repoPath, 0) {
+			return Errorf(ErrorCodeChildInvalid, "repo_path is invalid")
 		}
 		return nil
-	case WorkspaceModeWorktree:
+	case "", WorkspaceModeWorktree:
 		if len(repoPath) > maxRepoPathRunes || strings.ContainsRune(repoPath, 0) {
 			return Errorf(ErrorCodeChildInvalid, "repo_path is invalid")
 		}
@@ -141,14 +147,24 @@ func (m *WorktreeManager) Provision(ctx context.Context, childID string, req Wor
 	if err != nil {
 		return workspace.WorktreeInfo{}, err
 	}
+	confineRoot := ""
+	if !req.Unconfined || strings.TrimSpace(req.WorkspaceRoot) != "" {
+		confineRoot = resolver.DefaultWorkspace
+	}
 	info, err := workspace.CreateWorktree(ctx, &workspace.CreateWorktreeOptions{
 		RepoPath:        repoPath,
+		ConfineRoot:     confineRoot,
 		WorktreeBaseDir: m.WorktreeBaseDir,
 		ID:              childID,
 		BaseRef:         req.BaseRef,
+		MinFreeBytes:    m.MinFreeBytes,
+		FreeSpaceFn:     m.FreeSpaceFn,
 	})
 	if err != nil {
-		return workspace.WorktreeInfo{}, Errorf(ErrorCodeChildInvalid, "%v", err)
+		if fault.HasCode(err, workspace.ErrorCodeOutside) {
+			return workspace.WorktreeInfo{}, Wrapf(ErrorCodeChildForbidden, err, "%v", err)
+		}
+		return workspace.WorktreeInfo{}, Wrapf(ErrorCodeChildInvalid, err, "%v", err)
 	}
 	return info, nil
 }
@@ -170,14 +186,24 @@ func (m *WorktreeManager) Ensure(ctx context.Context, childID string, req Worktr
 	if err != nil {
 		return workspace.WorktreeInfo{}, false, err
 	}
+	confineRoot := ""
+	if !req.Unconfined || strings.TrimSpace(req.WorkspaceRoot) != "" {
+		confineRoot = resolver.DefaultWorkspace
+	}
 	info, created, err = workspace.EnsureWorktree(ctx, &workspace.CreateWorktreeOptions{
 		RepoPath:        repoPath,
+		ConfineRoot:     confineRoot,
 		WorktreeBaseDir: m.WorktreeBaseDir,
 		ID:              childID,
 		BaseRef:         req.BaseRef,
+		MinFreeBytes:    m.MinFreeBytes,
+		FreeSpaceFn:     m.FreeSpaceFn,
 	})
 	if err != nil {
-		return workspace.WorktreeInfo{}, false, Errorf(ErrorCodeChildInvalid, "%v", err)
+		if fault.HasCode(err, workspace.ErrorCodeOutside) {
+			return workspace.WorktreeInfo{}, false, Wrapf(ErrorCodeChildForbidden, err, "%v", err)
+		}
+		return workspace.WorktreeInfo{}, false, Wrapf(ErrorCodeChildInvalid, err, "%v", err)
 	}
 	return info, created, nil
 }

@@ -1123,7 +1123,7 @@ func turnMatchesWorkspace(req *turn.TurnRequest, workspaceRoot, projectID string
 		return true
 	}
 	if req.Delegation != nil {
-		if sameWorkspaceRoot(req.Delegation.WorkspaceRoot, workspaceRoot) {
+		if sameWorkspaceRoot(req.Delegation.WorkspaceRoot, workspaceRoot) || sameWorkspaceRoot(req.Delegation.ConfinedWorkDir, workspaceRoot) {
 			return true
 		}
 		if executionTargetMatchesWorkspace(req.Delegation.ExecutionTarget, workspaceRoot, projectID) {

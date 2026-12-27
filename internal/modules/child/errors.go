@@ -35,6 +35,10 @@ func Errorf(code ErrorCode, format string, args ...any) error {
 	return fault.New(code, fmt.Sprintf(format, args...))
 }
 
+func Wrapf(code ErrorCode, cause error, format string, args ...any) error {
+	return fault.Wrap(code, fmt.Sprintf(format, args...), cause)
+}
+
 func errNilArgument(name string) error {
 	return fault.New(ErrorCodeInvalidArgument, name+" must not be nil")
 }

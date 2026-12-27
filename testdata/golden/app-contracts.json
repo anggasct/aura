@@ -17744,6 +17744,15 @@
       ],
       "params": [
         {
+          "name": "access",
+          "kind": "enum",
+          "required": false,
+          "enum": [
+            "read",
+            "write"
+          ]
+        },
+        {
           "name": "agent_id",
           "kind": "string",
           "required": false,
@@ -17771,6 +17780,13 @@
           "name": "check",
           "kind": "boolean",
           "required": false
+        },
+        {
+          "name": "done_when",
+          "kind": "string",
+          "required": false,
+          "min_length": 1,
+          "max_length": 500
         },
         {
           "name": "repo_path",
@@ -17801,7 +17817,7 @@
           "kind": "integer",
           "required": false,
           "minimum": 10,
-          "maximum": 3600
+          "maximum": 86400
         },
         {
           "name": "title",
@@ -18016,7 +18032,7 @@
           "kind": "integer",
           "required": false,
           "minimum": 10,
-          "maximum": 3600
+          "maximum": 86400
         }
       ],
       "output": {

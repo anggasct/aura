@@ -356,6 +356,9 @@ func (p *toolProvider) handleSpawn(ctx context.Context, request *toolbroker.Tool
 			if fErr != nil {
 				return toolbroker.ToolResult{}, fErr
 			}
+			if folder.ReadOnly {
+				return toolbroker.ToolResult{}, toolbroker.NotPerformed(toolbroker.ErrorCodeProjectReadOnly, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "project folder %q is read-only", folder.Alias))
+			}
 			wtRoot = folder.RootPath
 			if rel, rErr := toolbroker.RelativePathInFolder(folder.RootPath, args.RepoPath); rErr == nil {
 				repoArg = rel
@@ -367,7 +370,7 @@ func (p *toolProvider) handleSpawn(ctx context.Context, request *toolbroker.Tool
 			WorkspaceRoot: wtRoot,
 			RepoPath:      repoArg,
 			BaseRef:       args.BaseRef,
-			Unconfined:    AllowWorktreeUnconfined(ctx, p.deps.Unconfined, request.PrincipalClass, request.Origin),
+			Unconfined:    wtRoot == "" && AllowWorktreeUnconfined(ctx, p.deps.Unconfined, request.PrincipalClass, request.Origin),
 		})
 		if wtErr != nil {
 			return toolbroker.ToolResult{}, mapChildToolError(wtErr)

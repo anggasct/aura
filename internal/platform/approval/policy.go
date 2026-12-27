@@ -72,17 +72,19 @@ const (
 )
 
 const (
-	ReasonUntrustedInput      = "untrusted_input"
-	ReasonUntrustedTrustGrant = "untrusted_trust_grant"
-	ReasonContentUnverified   = "content_unverified"
-	UntrustedInputNotice      = "untrusted input: content from outside your control shaped this request, so it can be approved only once"
-	UntrustedTrustGrantNotice = "WARNING: this conversation holds content from outside your control, and it may have asked for this. Approve only what you asked for yourself."
-	ContentUnverifiedNotice   = "content not verified: Aura cannot tell whether content from outside your control shaped this request, so check it before you approve"
+	ReasonUntrustedInput       = "untrusted_input"
+	ReasonUntrustedTrustGrant  = "untrusted_trust_grant"
+	ReasonContentUnverified    = "content_unverified"
+	ReasonReadModeExfiltration = "read_mode_exfiltration"
+	UntrustedInputNotice       = "untrusted input: content from outside your control shaped this request, so it can be approved only once"
+	UntrustedTrustGrantNotice  = "WARNING: this conversation holds content from outside your control, and it may have asked for this. Approve only what you asked for yourself."
+	ContentUnverifiedNotice    = "content not verified: Aura cannot tell whether content from outside your control shaped this request, so check it before you approve"
+	ReadModeExfiltrationNotice = "read-only worker accessed local or private information, so external network requests require owner approval"
 )
 
 func OffersScopedReason(reasonCode string) bool {
 	switch reasonCode {
-	case ReasonUntrustedInput, ReasonUntrustedTrustGrant, ReasonContentUnverified:
+	case ReasonUntrustedInput, ReasonUntrustedTrustGrant, ReasonContentUnverified, ReasonReadModeExfiltration:
 		return false
 	default:
 		return true

@@ -22,6 +22,7 @@ const (
 	maxFailedToolBytes   = 128
 
 	FailureCodeBudgetExceeded      = "budget_exceeded"
+	FailureCodeCostBudgetExceeded  = "cost_budget_exceeded"
 	FailureCodeGroupBudgetExceeded = "group_budget_exceeded"
 	FailureCodeToolBudgetExceeded  = "tool_budget_exceeded"
 	FailureCodeDeadlineExceeded    = "deadline_exceeded"
@@ -35,6 +36,18 @@ const (
 	FailureCodeExecutionFailed     = "child_execution_failed"
 )
 
+func isLimitFailure(state, errorCode string) bool {
+	if state == StatusDeadline {
+		return true
+	}
+	switch strings.TrimSpace(errorCode) {
+	case FailureCodeDeadlineExceeded, FailureCodeBudgetExceeded, FailureCodeCostBudgetExceeded, FailureCodeToolBudgetExceeded, FailureCodeGroupBudgetExceeded:
+		return true
+	default:
+		return false
+	}
+}
+
 func ClassifyFailure(state string, res *Result, execErr error, vault *secret.Vault) (errorCode, errorMessage, failedTool string) {
 	if res != nil && strings.TrimSpace(res.ErrorCode) != "" {
 		errorCode = truncateUTF8Bytes(strings.TrimSpace(res.ErrorCode), maxErrorCodeBytes)
@@ -47,7 +60,7 @@ func ClassifyFailure(state string, res *Result, execErr error, vault *secret.Vau
 		rawFailedTool = strings.TrimSpace(res.FailedTool)
 	}
 	switch errorCode {
-	case FailureCodeBudgetExceeded, FailureCodeGroupBudgetExceeded, FailureCodeDeadlineExceeded, FailureCodeCancelled, FailureCodeInterrupted:
+	case FailureCodeBudgetExceeded, FailureCodeCostBudgetExceeded, FailureCodeGroupBudgetExceeded, FailureCodeToolBudgetExceeded, FailureCodeDeadlineExceeded, FailureCodeCancelled, FailureCodeInterrupted:
 		failedTool = ""
 	default:
 		failedTool = SanitizeFailedTool(rawFailedTool)
@@ -79,6 +92,8 @@ func classifyErrorCode(state string, execErr error) string {
 			fault.HasCode(execErr, turn.ErrorCodeGroupBudgetExhausted),
 			fault.HasCode(execErr, aurausage.ErrorCodeGroupBudgetExceeded):
 			return FailureCodeGroupBudgetExceeded
+		case fault.HasCode(execErr, ErrorCodeBudgetExceeded) && strings.Contains(strings.ToLower(execErr.Error()), "cost budget"):
+			return FailureCodeCostBudgetExceeded
 		case fault.HasCode(execErr, ErrorCodeBudgetExceeded),
 			fault.HasCode(execErr, turn.ErrorCodeBudgetExhausted),
 			fault.HasCode(execErr, turn.ErrorCodeScopeBudgetExhausted),
@@ -123,6 +138,8 @@ func classifyErrorCode(state string, execErr error) string {
 			return FailureCodeToolBudgetExceeded
 		case strings.Contains(lower, "group_budget_exceeded") || strings.Contains(lower, "group_budget_exhausted"):
 			return FailureCodeGroupBudgetExceeded
+		case strings.Contains(lower, "cost_budget_exceeded") || strings.Contains(lower, "cost budget"):
+			return FailureCodeCostBudgetExceeded
 		case strings.Contains(lower, "budget_exceeded") || strings.Contains(lower, "budget exceeded") || strings.Contains(lower, "budget_exhausted"):
 			return FailureCodeBudgetExceeded
 		case strings.Contains(lower, "rate limit") || strings.Contains(lower, "rate_limit") || strings.Contains(lower, "429") || strings.Contains(lower, "too many requests"):
@@ -154,6 +171,8 @@ func humanFailureCause(code string) string {
 	switch code {
 	case FailureCodeBudgetExceeded:
 		return "child token or cost budget exceeded"
+	case FailureCodeCostBudgetExceeded:
+		return "child cost budget exceeded"
 	case FailureCodeGroupBudgetExceeded:
 		return "team group cost limit reached"
 	case FailureCodeToolBudgetExceeded:

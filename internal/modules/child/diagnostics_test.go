@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/modules/child"
+	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/secret"
@@ -60,6 +61,26 @@ func TestClassifyFailureAndSecretRedaction(t *testing.T) {
 		t.Fatalf("budget classify = (%q, %q), want (%q, empty)", bCode, bTool, child.FailureCodeBudgetExceeded)
 	}
 
+	cCode, _, cTool := child.ClassifyFailure(
+		child.StatusFailed,
+		&child.Result{FailedTool: "web_search"},
+		child.Errorf(child.ErrorCodeBudgetExceeded, "child cost budget is exceeded"),
+		vault,
+	)
+	if cCode != child.FailureCodeCostBudgetExceeded || cTool != "" {
+		t.Fatalf("cost budget classify = (%q, %q), want (%q, empty)", cCode, cTool, child.FailureCodeCostBudgetExceeded)
+	}
+
+	tbCode, _, tbTool := child.ClassifyFailure(
+		child.StatusFailed,
+		&child.Result{FailedTool: "read_file"},
+		fault.New(turn.ErrorCodeToolBudgetExhausted, "tool budget exceeded"),
+		vault,
+	)
+	if tbCode != child.FailureCodeToolBudgetExceeded || tbTool != "" {
+		t.Fatalf("tool budget classify = (%q, %q), want (%q, empty)", tbCode, tbTool, child.FailureCodeToolBudgetExceeded)
+	}
+
 	tCode, _, _ := child.ClassifyFailure(child.StatusFailed, nil, toolbroker.Errorf(toolbroker.ResultPolicyDenied, "policy denied"), vault)
 	if tCode != child.FailureCodeToolDenied {
 		t.Fatalf("tool denied code = %q, want %q", tCode, child.FailureCodeToolDenied)
@@ -83,7 +104,7 @@ func TestHandlerPersistsFailureDiagnosticsAndOutboxSummary(t *testing.T) {
 
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	ts := turnstore.NewTurnStore(db)
-	for _, id := range []string{"main/app/p1", "child:ch-fail", "child:ch-budget"} {
+	for _, id := range []string{"main/app/p1", "child:ch-fail", "child:ch-budget", "child:ch-cost-cap"} {
 		if err := ts.CreateSession(ctx, &turn.Session{
 			ID: id, OwnerID: principal.OwnerID, AgentID: "main", CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
@@ -221,5 +242,44 @@ func TestHandlerPersistsFailureDiagnosticsAndOutboxSummary(t *testing.T) {
 	}
 	if shown["error_code"] != child.FailureCodeProviderRateLimited || shown["failed_tool"] != "web_search" {
 		t.Fatalf("children.show = %+v, want error_code and failed_tool", shown)
+	}
+
+	costRun := &child.Run{
+		ID:               "ch-cost-cap",
+		IdempotencyKey:   "idem-cost-cap",
+		ParentSessionID:  "main/app/p1",
+		ParentTurnID:     "turn-1",
+		ParentInvocation: "inv-1",
+		ChildSessionID:   "child:ch-cost-cap",
+		DurableKey:       child.DurableChildKey("ch-cost-cap"),
+		ContextDigest:    "sha256:cost-cap",
+		AgentID:          "coder",
+		State:            child.StatusRunning,
+		Generation:       1,
+		BudgetJSON:       `{"max_tokens":100000,"max_cost":500,"max_tools":20}`,
+		GrantsJSON:       `[]`,
+		Deadline:         now.Add(time.Minute),
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}
+	if err := store.InsertRun(ctx, costRun); err != nil {
+		t.Fatalf("InsertRun(ch-cost-cap): %v", err)
+	}
+	_, settleErr := store.SettleWithOutcome(ctx, "ch-cost-cap", 1, child.StatusSucceeded, &child.StoredResult{
+		Status:      "completed",
+		Output:      "partial work before cost cap",
+		TokensUsed:  100,
+		CostMicros:  600,
+		CompletedAt: now.Add(time.Second),
+	}, false, now.Add(time.Second))
+	if !fault.HasCode(settleErr, child.ErrorCodeBudgetExceeded) {
+		t.Fatalf("SettleWithOutcome(ch-cost-cap) err = %v, want %s", settleErr, child.ErrorCodeBudgetExceeded)
+	}
+	gotCost, found, err := store.GetRun(ctx, "ch-cost-cap")
+	if err != nil || !found {
+		t.Fatalf("GetRun(ch-cost-cap) = (%+v, %v, %v)", gotCost, found, err)
+	}
+	if gotCost.State != child.StatusFailed || gotCost.ErrorCode != child.FailureCodeCostBudgetExceeded {
+		t.Fatalf("ch-cost-cap = (state=%q, error_code=%q), want (failed, %s)", gotCost.State, gotCost.ErrorCode, child.FailureCodeCostBudgetExceeded)
 	}
 }

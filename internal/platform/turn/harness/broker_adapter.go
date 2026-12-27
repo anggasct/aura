@@ -200,6 +200,7 @@ func (e *BrokerExecutor) Execute(ctx context.Context, request *BuiltinToolReques
 		VisionSupported:     request.VisionSupported,
 		ForceApprovalReason: request.ForceApprovalReason,
 		PreCallText:         request.PreCallText,
+		ReadModeExfilGuard:  request.ReadModeExfilGuard,
 	})
 	if err != nil {
 		return BuiltinToolResult{}, err

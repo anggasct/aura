@@ -19,3 +19,11 @@ func OpenHostDir(string) (*os.Root, error) {
 func stationRootIdentity(os.FileInfo) string {
 	return ""
 }
+
+func freeDiskBytes(string) (int64, error) {
+	return 0, fault.New(ErrorCodeUnsupported, "disk space check requires a Unix platform")
+}
+
+func isNoSpaceSysError(error) bool {
+	return false
+}
