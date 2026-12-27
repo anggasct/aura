@@ -304,7 +304,7 @@ func TestMemoryHookSummarizesClosedRange(t *testing.T) {
 	ctx := t.Context()
 	db := newMemoryTestDB(t)
 	sessions := turnstore.NewSessionService(db)
-	if err := sessions.Create(ctx, &turn.Session{ID: "sess-1", OwnerID: "owner-1", Metadata: json.RawMessage(`{}`), CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}); err != nil {
+	if err := sessions.Create(ctx, &turn.Session{ID: "sess-1", OwnerID: principal.OwnerID, Metadata: json.RawMessage(`{}`), CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}); err != nil {
 		t.Fatalf("create session: %v", err)
 	}
 	memStore := newTestMemoryStore(t, db)
@@ -327,13 +327,14 @@ func TestMemoryHookSummarizesClosedRange(t *testing.T) {
 			CreatedAt: time.Now().UTC(),
 		})
 	}
-	if err := hook.AfterTurn(ctx, hookTurnRequest(), events); err != nil {
+	ownerReq := &turn.TurnRequest{TurnID: "turn-1", SessionID: "sess-1", PrincipalID: principal.OwnerID, PrincipalClass: principal.ClassOwner, Origin: turn.OriginTerminal}
+	if err := hook.AfterTurn(ctx, ownerReq, events); err != nil {
 		t.Fatalf("hook(): %v", err)
 	}
 	if summarizer.calls != 1 {
 		t.Fatalf("summarizer calls = %d, want 1", summarizer.calls)
 	}
-	hits, err := memStore.Search(ctx, &memory.StoredQuery{OwnerID: "owner-1", SessionID: "sess-1", Terms: "digest", Limit: 10})
+	hits, err := memStore.Search(ctx, &memory.StoredQuery{OwnerID: principal.OwnerID, SessionID: "sess-1", Terms: "digest", Limit: 10})
 	if err != nil || len(hits) != 1 {
 		t.Fatalf("summary hits = %d, %v; want 1", len(hits), err)
 	}
@@ -343,7 +344,7 @@ func TestMemoryHookSummarizesClosedRange(t *testing.T) {
 	if hits[0].FromSequence != 1 || hits[0].ToSequence != 3 {
 		t.Errorf("summary range = %d-%d, want 1-3", hits[0].FromSequence, hits[0].ToSequence)
 	}
-	recalled, err := service.Recall(ctx, &memory.RecallRequest{OwnerID: "owner-1", AgentIDs: []string{"main"}, SessionID: "sess-1", Query: "archive"})
+	recalled, err := service.Recall(ctx, &memory.RecallRequest{OwnerID: principal.OwnerID, AgentIDs: []string{"main"}, SessionID: "sess-1", Query: "archive"})
 	if err != nil {
 		t.Fatalf("Recall(): %v", err)
 	}
