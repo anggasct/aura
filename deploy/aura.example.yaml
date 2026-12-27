@@ -212,7 +212,7 @@ channels:
       # fcm:
       #   enabled: false
       #   project_id: ""
-      #   credentials_file: ""
+      #   service_account_ref: ""
     relay:
       enabled: false
       # Defaults to the official connection service host embedded at build time (AURA_SERVICES_HOST).
