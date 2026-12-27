@@ -11,6 +11,8 @@ import type {
   InboxItem,
   NodeTarget,
   ProjectView,
+  SessionListItem,
+  TeamGroup,
 } from '../../api/types';
 import {
   AlertTriangleIcon,
@@ -37,6 +39,9 @@ import { bytesToBase64 } from '../../platform/crypto';
 import type { BinaryAudioFrame, RealtimeStatus, RealtimeTransport } from '../../platform/ws';
 import { BudgetLimitCard, type BudgetFailureInfo } from './BudgetLimitCard';
 import { Composer, type ComposerSkillOption, type ComposerSubmitPayload } from './Composer';
+import { OtherChatNotice } from '../team/OtherChatNotice';
+import { WorkCard } from '../team/WorkCard';
+import { TEAM_FOCUS_TOOL_LABELS } from '../team/teamUtils';
 
 const SAFE_RASTER_IMAGE_MIMES = new Set([
   'image/png',
@@ -52,35 +57,10 @@ const TOOL_PREVIEW_MAX_LINES = 16;
 const TOOL_PREVIEW_MAX_CHARS = 1200;
 
 const HUMAN_TOOL_NAMES: Record<string, string> = {
-  web_search: 'Web search',
-  web_fetch: 'Read webpage',
-  read_file: 'Read file',
-  write_file: 'Write file',
-  edit_file: 'Edit file',
-  multi_edit: 'Edit files',
-  delete_file: 'Delete file',
-  move_file: 'Move file',
-  list_dir: 'List folder',
-  grep_search: 'Search files',
-  find_files: 'Find files',
-  exec: 'Run command',
-  shell_exec: 'Run command',
-  code_execute: 'Run code',
-  code_mode_run: 'Run code',
-  memory_search: 'Search memory',
-  memory_save: 'Save memory',
-  kb_search: 'Search knowledge',
-  inspect_image: 'Inspect image',
-  browser_navigate: 'Open webpage',
-  browser_snapshot: 'Inspect webpage',
-  browser_click: 'Interact with page',
-  spawn_child: 'Delegate task',
-  aura_staff_delegate: 'Delegate task',
-  aura_staff_message: 'Steer delegated persona',
-  todo_update: 'Update checklist',
-  plan_submit: 'Create plan',
-  plan_step: 'Update plan',
-  aura_operation_search: 'Check Aura tools',
+  ...TEAM_FOCUS_TOOL_LABELS,
+  spawn_child: 'Start team work',
+  aura_staff_delegate: 'Start team work',
+  aura_staff_message: 'Message worker',
 };
 
 export function formatHumanToolName(rawName?: string): string {
@@ -119,7 +99,7 @@ export interface ChatAttachmentItem {
 
 export interface ChatTimelineItem {
   id: string;
-  role: 'user' | 'assistant' | 'tool' | 'system';
+  role: 'user' | 'assistant' | 'tool' | 'system' | 'team_work';
   metaLabel?: string;
   content: string;
   attachments?: ChatAttachmentItem[];
@@ -128,6 +108,7 @@ export interface ChatTimelineItem {
   toolName?: string;
   toolCallId?: string;
   toolKind?: 'call' | 'response';
+  teamGroupId?: string;
   isError?: boolean;
   budgetFailure?: BudgetFailureInfo;
   streaming?: boolean;
@@ -146,7 +127,8 @@ interface PairedToolStep {
 
 type TimelineRenderEntry =
   | { kind: 'message'; item: ChatTimelineItem }
-  | { kind: 'tool_group'; id: string; turnId?: string; steps: PairedToolStep[] };
+  | { kind: 'tool_group'; id: string; turnId?: string; steps: PairedToolStep[] }
+  | { kind: 'team_work'; id: string; groupId: string };
 
 function pairToolItems(toolItems: ChatTimelineItem[]): PairedToolStep[] {
   const steps: PairedToolStep[] = [];
@@ -193,6 +175,7 @@ function groupTimelineEntries(items: ChatTimelineItem[]): TimelineRenderEntry[] 
   const entries: TimelineRenderEntry[] = [];
   let toolBuffer: ChatTimelineItem[] = [];
   let bufferTurnId: string | undefined;
+  const seenTeamGroups = new Set<string>();
 
   const flushTools = () => {
     if (toolBuffer.length === 0) return;
@@ -216,6 +199,32 @@ function groupTimelineEntries(items: ChatTimelineItem[]): TimelineRenderEntry[] 
         bufferTurnId = item.turnId;
       }
       toolBuffer.push(item);
+    } else if (item.role === 'team_work' && item.teamGroupId) {
+      if (toolBuffer.length > 0) {
+        const matchIdx = item.toolCallId
+          ? toolBuffer.findIndex(
+              (t) =>
+                t.toolKind === 'call' &&
+                t.toolName === 'aura_staff_delegate' &&
+                t.toolCallId === item.toolCallId,
+            )
+          : (() => {
+              for (let i = toolBuffer.length - 1; i >= 0; i -= 1) {
+                if (toolBuffer[i].toolKind === 'call' && toolBuffer[i].toolName === 'aura_staff_delegate') {
+                  return i;
+                }
+              }
+              return -1;
+            })();
+        if (matchIdx >= 0) {
+          toolBuffer.splice(matchIdx, 1);
+        }
+      }
+      flushTools();
+      if (!seenTeamGroups.has(item.teamGroupId)) {
+        seenTeamGroups.add(item.teamGroupId);
+        entries.push({ kind: 'team_work', id: item.id, groupId: item.teamGroupId });
+      }
     } else {
       flushTools();
       entries.push({ kind: 'message', item });
@@ -872,6 +881,13 @@ interface ChatWorkspaceProps {
   onInboxItemResolved?: (item: InboxItem, note?: string) => void;
   askAbout?: AskAboutContext | null;
   onClearAskAbout?: () => void;
+  teamGroups?: readonly TeamGroup[];
+  sessions?: readonly SessionListItem[];
+  highlightedTeamGroupId?: string | null;
+  onOpenTeamTask?: (groupId: string, position: number) => void;
+  onJumpToTeamChat?: (sessionId: string, groupId: string) => void;
+  onInspectWorktreeDiff?: (branch: string, sessionId?: string) => void;
+  onTeamMutated?: () => Promise<void> | void;
 }
 
 const GENERAL_STARTERS = [
@@ -947,11 +963,20 @@ export function ChatWorkspace({
   onInboxItemResolved,
   askAbout,
   onClearAskAbout,
+  teamGroups = [],
+  sessions = [],
+  highlightedTeamGroupId,
+  onOpenTeamTask,
+  onJumpToTeamChat,
+  onInspectWorktreeDiff,
+  onTeamMutated,
 }: ChatWorkspaceProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
   const programmaticScrollRef = useRef(false);
+  const highlightedTeamGroupIdRef = useRef(highlightedTeamGroupId);
+  highlightedTeamGroupIdRef.current = highlightedTeamGroupId;
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [draftInjection, setDraftInjection] = useState<{ id: number; text: string } | null>(null);
 
@@ -994,6 +1019,16 @@ export function ChatWorkspace({
   }, []);
 
   useEffect(() => {
+    if (highlightedTeamGroupId) {
+      isNearBottomRef.current = false;
+    }
+  }, [highlightedTeamGroupId]);
+
+  useEffect(() => {
+    if (highlightedTeamGroupIdRef.current) {
+      isNearBottomRef.current = false;
+      return;
+    }
     isNearBottomRef.current = true;
     programmaticScrollRef.current = false;
     setShowScrollBottom(false);
@@ -1006,6 +1041,10 @@ export function ChatWorkspace({
   const lastItemContentLen = items.length > 0 ? items[items.length - 1].content.length : 0;
 
   useEffect(() => {
+    if (highlightedTeamGroupIdRef.current) {
+      isNearBottomRef.current = false;
+      return;
+    }
     if (!isNearBottomRef.current) return;
     scrollToBottom(turnActive ? 'auto' : 'smooth');
   }, [sessionId, items.length, lastItemContentLen, turnActive, scrollToBottom]);
@@ -1021,6 +1060,9 @@ export function ChatWorkspace({
         if (entry.item.role === 'assistant' && entry.item.content.trim().length > 0) return undefined;
         continue;
       }
+      if (entry.kind === 'team_work') {
+        continue;
+      }
       for (let j = entry.steps.length - 1; j >= 0; j -= 1) {
         if (entry.steps[j].outputContent === undefined) {
           return entry.steps[j].toolName;
@@ -1031,26 +1073,88 @@ export function ChatWorkspace({
     return undefined;
   }, [entries, turnActive]);
 
+  const teamGroupsById = useMemo(
+    () => new Map(teamGroups.map((g) => [g.id, g])),
+    [teamGroups],
+  );
+  const anchoredTeamGroupIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const entry of entries) {
+      if (entry.kind === 'team_work') ids.add(entry.groupId);
+    }
+    return ids;
+  }, [entries]);
+  const unanchoredSessionGroups = useMemo(
+    () =>
+      teamGroups.filter(
+        (g) => g.session_id === sessionId && !anchoredTeamGroupIds.has(g.id),
+      ),
+    [teamGroups, sessionId, anchoredTeamGroupIds],
+  );
+  const renderedSessionGroups = useMemo(() => {
+    const out: TeamGroup[] = [];
+    for (const id of anchoredTeamGroupIds) {
+      const g = teamGroupsById.get(id);
+      if (g) out.push(g);
+    }
+    out.push(...unanchoredSessionGroups);
+    return out;
+  }, [anchoredTeamGroupIds, teamGroupsById, unanchoredSessionGroups]);
+  const coveredTeamTokens = useMemo(() => {
+    const tokens = new Set<string>();
+    if (!client) return tokens;
+    for (const g of renderedSessionGroups) {
+      for (const task of g.tasks || []) {
+        if (task.question?.token_id) tokens.add(task.question.token_id);
+        if (task.approval?.token_id) tokens.add(task.approval.token_id);
+      }
+    }
+    return tokens;
+  }, [client, renderedSessionGroups]);
+  const coveredTeamLimitGroups = useMemo(() => {
+    const ids = new Set<string>();
+    if (!client) return ids;
+    for (const g of renderedSessionGroups) {
+      if ((g.state || '').toLowerCase() === 'paused_limit') ids.add(g.id);
+    }
+    return ids;
+  }, [client, renderedSessionGroups]);
+  const visibleSessionInboxItems = useMemo(
+    () =>
+      (sessionInboxItems || []).filter((it) => {
+        const tok = it.token_id || it.id;
+        if (tok && coveredTeamTokens.has(tok)) return false;
+        if (it.kind === 'team_limit') {
+          const gid = it.team_limit?.group_id || it.id;
+          if (gid && coveredTeamLimitGroups.has(gid)) return false;
+        }
+        return true;
+      }),
+    [sessionInboxItems, coveredTeamTokens, coveredTeamLimitGroups],
+  );
   const coveredInboxTokens = useMemo(
-    () => new Set((sessionInboxItems || []).map((it) => it.token_id || it.id).filter(Boolean)),
-    [sessionInboxItems],
+    () => new Set(visibleSessionInboxItems.map((it) => it.token_id || it.id).filter(Boolean)),
+    [visibleSessionInboxItems],
   );
   const sessionApprovals = useMemo(
     () =>
       approvals.filter(
         (a) =>
-          (!a.session_id || a.session_id === sessionId) && !coveredInboxTokens.has(a.token_id),
+          (!a.session_id || a.session_id === sessionId) &&
+          !coveredInboxTokens.has(a.token_id) &&
+          !coveredTeamTokens.has(a.token_id),
       ),
-    [approvals, sessionId, coveredInboxTokens],
+    [approvals, sessionId, coveredInboxTokens, coveredTeamTokens],
   );
   const sessionClarifications = useMemo(
     () =>
       clarifications.filter(
         (c) =>
           (!c.session_id || c.session_id === sessionId || c.parent_session_id === sessionId) &&
-          !coveredInboxTokens.has(c.token_id),
+          !coveredInboxTokens.has(c.token_id) &&
+          !coveredTeamTokens.has(c.token_id),
       ),
-    [clarifications, sessionId, coveredInboxTokens],
+    [clarifications, sessionId, coveredInboxTokens, coveredTeamTokens],
   );
 
   const starters = activeProject && activeProject.folders.length > 0 ? PROJECT_STARTERS : GENERAL_STARTERS;
@@ -1077,6 +1181,14 @@ export function ChatWorkspace({
           onPointerDown={cancelProgrammaticScroll}
         >
           <div className="chat-stream" role="log" aria-label="Conversation transcript">
+            {onJumpToTeamChat && teamGroups.length > 0 && (
+              <OtherChatNotice
+                groups={teamGroups}
+                activeSessionId={sessionId}
+                sessions={sessions}
+                onJumpToChat={onJumpToTeamChat}
+              />
+            )}
             {isCrossChannelReadOnly && (
               <div className="banner" role="status" data-testid="cross-channel-readonly-banner">
                 <span>This conversation started in another channel and is shown read-only here.</span>
@@ -1097,7 +1209,7 @@ export function ChatWorkspace({
                 </span>
               </div>
             )}
-            {entries.length === 0 ? (
+            {entries.length === 0 && unanchoredSessionGroups.length === 0 ? (
               <div className="chat-empty-hero">
                 <div className="chat-empty-mark" aria-hidden="true">
                   <AuraBrandMark size={38} />
@@ -1123,24 +1235,60 @@ export function ChatWorkspace({
                 </div>
               </div>
             ) : (
-              entries.map((entry) =>
-                entry.kind === 'tool_group' ? (
-                  <ToolActivityGroup key={entry.id} groupId={entry.id} steps={entry.steps} />
-                ) : (
-                  <ChatMessageRow
-                    key={entry.item.id}
-                    item={entry.item}
-                    personaName={personaName}
-                    authMode={authMode}
-                    isLatestAssistant={entry.item.id === latestAssistantId}
-                    onRetry={onRetryLastTurn ? () => void onRetryLastTurn() : undefined}
-                    onOpenCapabilitiesSettings={onOpenCapabilitiesSettings}
-                    onRaiseBudgetLimit={onRaiseBudgetLimit}
-                    onOpenBudgetSettings={onOpenBudgetSettings}
-                    onFetchAttachmentBytes={onFetchAttachmentBytes}
-                  />
-                ),
-              )
+              <>
+                {entries.map((entry) => {
+                  if (entry.kind === 'tool_group') {
+                    return <ToolActivityGroup key={entry.id} groupId={entry.id} steps={entry.steps} />;
+                  }
+                  if (entry.kind === 'team_work') {
+                    const group = teamGroupsById.get(entry.groupId);
+                    if (!group || !client) return null;
+                    return (
+                      <WorkCard
+                        key={entry.id}
+                        group={group}
+                        client={client}
+                        deviceId={deviceId}
+                        approvals={approvals}
+                        highlighted={highlightedTeamGroupId === group.id}
+                        onOpenTask={onOpenTeamTask}
+                        onInspectWorktreeDiff={onInspectWorktreeDiff}
+                        onResolveApproval={onResolveApproval}
+                        onGroupMutated={onTeamMutated}
+                      />
+                    );
+                  }
+                  return (
+                    <ChatMessageRow
+                      key={entry.item.id}
+                      item={entry.item}
+                      personaName={personaName}
+                      authMode={authMode}
+                      isLatestAssistant={entry.item.id === latestAssistantId}
+                      onRetry={onRetryLastTurn ? () => void onRetryLastTurn() : undefined}
+                      onOpenCapabilitiesSettings={onOpenCapabilitiesSettings}
+                      onRaiseBudgetLimit={onRaiseBudgetLimit}
+                      onOpenBudgetSettings={onOpenBudgetSettings}
+                      onFetchAttachmentBytes={onFetchAttachmentBytes}
+                    />
+                  );
+                })}
+                {client &&
+                  unanchoredSessionGroups.map((group) => (
+                    <WorkCard
+                      key={`team-unanchored-${group.id}`}
+                      group={group}
+                      client={client}
+                      deviceId={deviceId}
+                      approvals={approvals}
+                      highlighted={highlightedTeamGroupId === group.id}
+                      onOpenTask={onOpenTeamTask}
+                      onInspectWorktreeDiff={onInspectWorktreeDiff}
+                      onResolveApproval={onResolveApproval}
+                      onGroupMutated={onTeamMutated}
+                    />
+                  ))}
+              </>
             )}
 
             {turnActive && <WorkingActivityIndicator activeToolName={activeToolName} />}
@@ -1176,9 +1324,9 @@ export function ChatWorkspace({
           onClose={onCloseTalk}
         />
 
-        {client && sessionInboxItems && sessionInboxItems.length > 0 && (
+        {client && visibleSessionInboxItems.length > 0 && (
           <div className="inbox-list" data-testid="chat-inbox-cards">
-            {sessionInboxItems.map((item) => (
+            {visibleSessionInboxItems.map((item) => (
               <InboxItemCard
                 key={`${item.kind}:${item.id}`}
                 item={item}
