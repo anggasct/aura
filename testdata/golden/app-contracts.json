@@ -4166,6 +4166,14 @@
           "required": true
         },
         {
+          "name": "immediate",
+          "kind": "boolean",
+          "required": false,
+          "surfaces": [
+            "cli"
+          ]
+        },
+        {
           "name": "sig_alg",
           "kind": "string",
           "required": false
@@ -4190,7 +4198,10 @@
           "document_sha256",
           "sig_alg",
           "signer_key_id",
-          "created_at"
+          "created_at",
+          "status",
+          "pending_change_id",
+          "effective_at"
         ]
       }
     },
@@ -10277,6 +10288,53 @@
           "to_status",
           "severity",
           "tainted_cleared"
+        ]
+      }
+    },
+    {
+      "id": "limits.understand",
+      "group": "limits",
+      "exposure": "owner",
+      "risk": "read",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "currency",
+          "kind": "string",
+          "required": false,
+          "max_length": 8
+        },
+        {
+          "name": "text",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 1000
+        },
+        {
+          "name": "timezone",
+          "kind": "string",
+          "required": false,
+          "max_length": 64
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "checkable",
+          "kind",
+          "sentence",
+          "change_kind",
+          "timelock_hours",
+          "proposed_document",
+          "reason",
+          "suggested_instruction"
         ]
       }
     },
@@ -20142,6 +20200,50 @@
       "auth": "owner_chat"
     },
     {
+      "method": "GET",
+      "path": "/v1/app/agents",
+      "auth": "owner_config_admin",
+      "response_fields": [
+        "a2a_server_enabled",
+        "grants",
+        "peers",
+        "tasks"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/agents",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "card_url",
+        "name",
+        "pinned_pubkey_alg",
+        "pinned_pubkey_b64"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/agents/:id/revoke",
+      "auth": "owner_approvals_or_config_admin"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/agents/:id/rights",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "preview_digest",
+        "request_digest",
+        "scopes",
+        "ttl_hours",
+        "unlock_proof"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/app/agents/rights/:grant_id",
+      "auth": "owner_approvals_or_config_admin"
+    },
+    {
       "method": "POST",
       "path": "/v1/app/ai/check",
       "auth": "owner_config_admin",
@@ -21708,6 +21810,77 @@
     },
     {
       "method": "GET",
+      "path": "/v1/app/limits",
+      "auth": "owner_chat_approvals_or_config_admin",
+      "response_fields": [
+        "active",
+        "document",
+        "document_sha256",
+        "halted",
+        "integrity",
+        "owner_id",
+        "pending",
+        "pending_history",
+        "sentences",
+        "trust",
+        "version"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/limits",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "document",
+        "preview_digest",
+        "request_digest",
+        "unlock_proof"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/limits/pending/:id/cancel",
+      "auth": "owner_chat_approvals_or_config_admin"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/limits/trust/:operation_class/demote",
+      "auth": "owner_approvals_or_config_admin"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/limits/trust/:operation_class/promote",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "preview_digest",
+        "replay_passed",
+        "request_digest",
+        "target_level",
+        "unlock_proof"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/limits/understand",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "currency",
+        "text",
+        "timezone"
+      ],
+      "response_fields": [
+        "change_kind",
+        "checkable",
+        "kind",
+        "proposed_document",
+        "reason",
+        "sentence",
+        "suggested_instruction",
+        "timelock_hours"
+      ]
+    },
+    {
+      "method": "GET",
       "path": "/v1/app/meetings",
       "auth": "owner_chat",
       "response_fields": [
@@ -22813,6 +22986,11 @@
       "auth": "owner_approvals"
     },
     {
+      "method": "POST",
+      "path": "/v1/app/purchases/:id/anomaly/ack",
+      "auth": "owner_approvals_or_config_admin"
+    },
+    {
       "method": "GET",
       "path": "/v1/app/purchases/:order_id",
       "auth": "owner_approvals"
@@ -22824,8 +23002,64 @@
     },
     {
       "method": "GET",
+      "path": "/v1/app/purchases/limits",
+      "auth": "owner_approvals_or_config_admin",
+      "response_fields": [
+        "constitution_ceiling",
+        "policy",
+        "usage"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/app/purchases/limits",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "allowed_currencies",
+        "base_currency",
+        "blocked_mccs",
+        "blocked_merchants",
+        "daily_limit_minor",
+        "default_tolerance_bps",
+        "monthly_limit_minor",
+        "per_purchase_limit_minor",
+        "preview_digest",
+        "request_digest",
+        "timezone",
+        "unlock_proof"
+      ]
+    },
+    {
+      "method": "GET",
       "path": "/v1/app/realtime",
       "auth": "web_session"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/receipts",
+      "auth": "owner_approvals_or_config_admin",
+      "response_fields": [
+        "receipts"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/receipts/verify",
+      "auth": "owner_approvals_or_config_admin",
+      "request_fields": [
+        "receipt",
+        "receipt_id"
+      ],
+      "response_fields": [
+        "effect_intent_id",
+        "error",
+        "receipt",
+        "receipt_id",
+        "sentence",
+        "sig_alg",
+        "signer_key_id",
+        "verified"
+      ]
     },
     {
       "method": "POST",
@@ -22897,6 +23131,19 @@
       ]
     },
     {
+      "method": "GET",
+      "path": "/v1/app/reviewer",
+      "auth": "owner_chat_approvals_or_config_admin",
+      "response_fields": [
+        "decisions",
+        "eligible_targets",
+        "locked_categories",
+        "rules",
+        "status",
+        "suggestions"
+      ]
+    },
+    {
       "method": "POST",
       "path": "/v1/app/reviewer/pause",
       "auth": "owner_approvals"
@@ -22913,10 +23160,74 @@
     },
     {
       "method": "POST",
+      "path": "/v1/app/reviewer/rules",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "description",
+        "effect",
+        "enabled",
+        "expires_at",
+        "limits",
+        "name",
+        "preview_digest",
+        "request_digest",
+        "scope",
+        "unlock_proof"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/app/reviewer/rules/:id",
+      "auth": "owner_config_admin"
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/app/reviewer/rules/:id",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "description",
+        "effect",
+        "enabled",
+        "expires_at",
+        "limits",
+        "name",
+        "preview_digest",
+        "request_digest",
+        "scope",
+        "unlock_proof"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/v1/app/reviewer/rules/:rule_id/undo",
       "auth": "owner_approvals",
       "request_fields": [
         "reason"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/reviewer/suggestions/:id/accept",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "description",
+        "effect",
+        "expires_at",
+        "limits",
+        "name",
+        "preview_digest",
+        "request_digest",
+        "scope",
+        "unlock_proof"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/reviewer/suggestions/:id/dismiss",
+      "auth": "owner_approvals_or_config_admin",
+      "response_fields": [
+        "id",
+        "status"
       ]
     },
     {
@@ -23954,6 +24265,7 @@
       "system"
     ],
     "server_types": [
+      "agents.changed",
       "automations.changed",
       "config.restart_required",
       "config.updated",
@@ -23962,6 +24274,7 @@
       "error",
       "home.changed",
       "inbox.changed",
+      "limits.changed",
       "meeting.budget.warning",
       "meeting.gap",
       "meeting.notes.delta",
@@ -23973,10 +24286,12 @@
       "message.accepted",
       "pong",
       "project.changed",
+      "purchases.changed",
       "push.result",
       "reminder.answered",
       "reminder.rang",
       "resumed",
+      "reviewer.changed",
       "safety.changed",
       "security.mode.expired",
       "session.deleted",
@@ -24012,6 +24327,7 @@
     "reject"
   ],
   "error_codes": [
+    "a2a_peer_not_approved",
     "ai_offline",
     "app_unavailable",
     "aura_stopped",
@@ -24042,11 +24358,15 @@
     "confirmation_required",
     "conflict",
     "connection_failed",
+    "constitution_ceiling_exceeded",
     "constitution_halted",
+    "constitution_mixed_change_split_required",
+    "constitution_rollback_detected",
     "cost_limit_reached",
     "csrf_or_origin_rejected",
     "device_limit",
     "diagnostics_disabled",
+    "egress_local_only_no_model",
     "field_changed",
     "forbidden",
     "gitops_locked",
@@ -24136,9 +24456,12 @@
     "reminder_answered",
     "reminder_expired",
     "review_confirmation_required",
+    "reviewer_rule_ineligible",
+    "reviewer_rule_too_broad",
     "rewind_conflict",
     "schedule_changed",
     "schema_newer",
+    "scope_denied",
     "secret_in_use",
     "secret_not_found",
     "selfupdate_backup_failed",

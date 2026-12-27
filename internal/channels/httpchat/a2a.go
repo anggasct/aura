@@ -502,7 +502,7 @@ func (t *A2ATransport) ServeA2A(w http.ResponseWriter, r *http.Request, caller *
 	if (!ok || !persona.ExposesA2A()) && caller.Delegated && caller.PersonaID == "" {
 		exposed := t.personas.ExposedA2APersonas()
 		if len(exposed) > 0 {
-			persona, botVersionID, ok, fromServing, lErr = lookupServingPersona(r.Context(), t.personas, exposed[0].ID, caller.Class)
+			persona, botVersionID, ok, fromServing, lErr = lookupServingPersona(reqCtx, t.personas, exposed[0].ID, caller.Class)
 			if lErr != nil {
 				writeError(w, &errInternal)
 				return
