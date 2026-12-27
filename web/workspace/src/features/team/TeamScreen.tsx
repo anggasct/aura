@@ -81,14 +81,31 @@ export function TeamScreen({
   }, [sessionFilterId]);
 
   useEffect(() => {
+    let cancelled = false;
+    let timer: number | undefined;
+
+    const scheduleNextMidnight = () => {
+      if (cancelled || typeof window === 'undefined') return;
+      const delayMs = msUntilNextOwnerMidnight(Date.now(), effectiveTimezone);
+      timer = window.setTimeout(() => {
+        if (cancelled) return;
+        const nextKey = calendarDateKeyInTimeZone(Date.now(), effectiveTimezone);
+        if (nextKey !== todayDateKey) {
+          setTodayDateKey(nextKey);
+        } else {
+          scheduleNextMidnight();
+        }
+      }, delayMs);
+    };
+
     const syncDateKey = () => {
       const nextKey = calendarDateKeyInTimeZone(Date.now(), effectiveTimezone);
       setTodayDateKey((prev) => (prev === nextKey ? prev : nextKey));
     };
+
     syncDateKey();
-    if (typeof window === 'undefined') return undefined;
-    const delayMs = msUntilNextOwnerMidnight(Date.now(), effectiveTimezone);
-    const timer = window.setTimeout(syncDateKey, delayMs);
+    scheduleNextMidnight();
+
     const onVisibility = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
         syncDateKey();
@@ -96,7 +113,8 @@ export function TeamScreen({
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      window.clearTimeout(timer);
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [effectiveTimezone, todayDateKey]);
@@ -112,6 +130,7 @@ export function TeamScreen({
         approvals={approvals}
         disconnected={disconnected}
         lastUpdatedAt={lastUpdatedAt}
+        ownerTimezone={effectiveTimezone}
         onBack={onClearSelectedTask}
         onOpenChat={onOpenChat}
         onInspectWorktreeDiff={onInspectWorktreeDiff}

@@ -1353,6 +1353,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [teamRecentCapped, setTeamRecentCapped] = useState(false);
   const [ownerTimezone, setOwnerTimezone] = useState<string | null>(null);
   const ownerTimezoneLoadedRef = useRef(false);
+  const ownerTimezoneReqIdRef = useRef(0);
   const [highlightedTeamGroupId, setHighlightedTeamGroupId] = useState<string | null>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fetchedTeamGroupIdsRef = useRef<Set<string>>(new Set());
@@ -1831,15 +1832,40 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const teamSurfaceVisible = nav === 'team' || (nav === 'chat' && drawerOpen && drawerTab === 'trace');
   const teamSurfaceVisibleRef = useRef(teamSurfaceVisible);
   teamSurfaceVisibleRef.current = teamSurfaceVisible;
+  const activeDeviceId = me?.device_id || '';
 
   const refreshOwnerTimezone = useCallback(async () => {
-    try {
-      const doc = await client.getConfig();
-      const cfg = doc?.config as { owner?: { timezone?: unknown } } | undefined;
-      const tz = typeof cfg?.owner?.timezone === 'string' ? cfg.owner.timezone.trim() : '';
+    const reqId = ++ownerTimezoneReqIdRef.current;
+    const caps = Array.isArray(meRef.current?.capabilities) ? meRef.current.capabilities : [];
+    const hasConfigAdmin = caps.includes('config_admin');
+
+    const loadFromMemory = async (): Promise<void> => {
+      const tz = await client.getMemoryAboutTimezone();
+      if (reqId !== ownerTimezoneReqIdRef.current) return;
       setOwnerTimezone(tz || null);
       ownerTimezoneLoadedRef.current = true;
+    };
+
+    try {
+      if (hasConfigAdmin) {
+        try {
+          const doc = await client.getConfig();
+          if (reqId !== ownerTimezoneReqIdRef.current) return;
+          const cfg = doc?.config as { owner?: { timezone?: unknown } } | undefined;
+          const tz = typeof cfg?.owner?.timezone === 'string' ? cfg.owner.timezone.trim() : '';
+          setOwnerTimezone(tz || null);
+          ownerTimezoneLoadedRef.current = true;
+          return;
+        } catch (err) {
+          if (reqId !== ownerTimezoneReqIdRef.current) return;
+          if (!(err instanceof AuraApiError && err.status === 403)) {
+            throw err;
+          }
+        }
+      }
+      await loadFromMemory();
     } catch (err) {
+      if (reqId !== ownerTimezoneReqIdRef.current) return;
       if (err instanceof AuraApiError && (err.status === 401 || err.status === 403 || err.status === 404)) {
         ownerTimezoneLoadedRef.current = true;
       } else {
@@ -1847,6 +1873,12 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       }
     }
   }, [client]);
+
+  useEffect(() => {
+    ownerTimezoneReqIdRef.current += 1;
+    ownerTimezoneLoadedRef.current = false;
+    setOwnerTimezone(null);
+  }, [activeDeviceId]);
 
   useEffect(() => {
     if (!me || !teamSurfaceVisible || ownerTimezoneLoadedRef.current) return;
@@ -1858,7 +1890,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     const reqId = ++teamLoadReqIdRef.current;
     setTeamGroupsLoading(true);
     setTeamGroupsError(null);
-    if (teamSurfaceVisibleRef.current && !ownerTimezoneLoadedRef.current) {
+    if (meRef.current && teamSurfaceVisibleRef.current && !ownerTimezoneLoadedRef.current) {
       ownerTimezoneLoadedRef.current = true;
       void refreshOwnerTimezone();
     }
@@ -3012,7 +3044,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         } else if (frame.stream === 'system' && frame.type === 'config.updated') {
           setLatestConfigFrame(frame);
           ownerTimezoneLoadedRef.current = false;
-          if (teamSurfaceVisibleRef.current) {
+          if (meRef.current && teamSurfaceVisibleRef.current) {
             ownerTimezoneLoadedRef.current = true;
             void refreshOwnerTimezone();
           }

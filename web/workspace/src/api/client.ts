@@ -1289,6 +1289,14 @@ export class AuraWorkspaceClient {
     return this.bridge.request<ConfigDocumentResponse>(`/v1/app/config${q}`, { method: 'GET' });
   }
 
+  async getMemoryAboutTimezone(): Promise<string> {
+    const res = await this.bridge.request<{ about?: { timezone?: unknown } }>(
+      '/v1/app/memory?limit=1',
+      { method: 'GET' },
+    );
+    return typeof res?.about?.timezone === 'string' ? res.about.timezone.trim() : '';
+  }
+
   async getSchema(): Promise<{ schema: JsonSchemaNode; etag: string | null }> {
     const headers: Record<string, string> = {};
     if (this.cachedSchemaETag) {

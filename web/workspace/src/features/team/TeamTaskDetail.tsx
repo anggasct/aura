@@ -57,6 +57,7 @@ export interface TeamTaskDetailProps {
   approvals?: readonly ApprovalCard[];
   disconnected?: boolean;
   lastUpdatedAt?: string | null;
+  ownerTimezone?: string | null;
   onBack: () => void;
   onOpenChat: (sessionId: string) => void;
   onInspectWorktreeDiff?: (branch: string, sessionId?: string) => void;
@@ -73,6 +74,7 @@ export function TeamTaskDetail({
   approvals = [],
   disconnected = false,
   lastUpdatedAt,
+  ownerTimezone,
   onBack,
   onOpenChat,
   onInspectWorktreeDiff,
@@ -412,7 +414,7 @@ export function TeamTaskDetail({
           variant="offline"
           title="Can't reach Aura"
           description="Work on your Aura server continues."
-          lastUpdated={formatTeamClockTime(lastUpdatedAt || group.updated_at) || undefined}
+          lastUpdated={formatTeamClockTime(lastUpdatedAt || group.updated_at, ownerTimezone) || undefined}
           retryLabel="Try again"
           onRetry={loadData}
         />

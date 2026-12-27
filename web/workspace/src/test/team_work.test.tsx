@@ -2071,4 +2071,142 @@ describe('Team Work contracts, monotonic sync, anchoring, notice, Team screen, a
       vi.useRealTimers();
     }
   });
+
+  it('resolves owner timezone from /v1/app/memory?limit=1 without hitting /v1/app/config when config_admin is absent, and falls back cleanly when empty', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-27T01:00:00Z'));
+      window.history.replaceState({}, '', '/team');
+
+      const seenPaths: string[] = [];
+      const todayInJakarta = makeGroup({
+        id: 'sg-mem-today',
+        title: 'Jakarta today work',
+        state: 'done',
+        needs_you: false,
+        counts: { total: 1, done: 1, failed: 0 },
+        tasks: [makeTask({ position: 1, state: 'done', completed_at: '2026-12-26T18:00:00Z' })],
+        updated_at: '2026-12-26T18:00:00Z',
+        completed_at: '2026-12-26T18:00:00Z',
+      });
+      const yesterdayInJakarta = makeGroup({
+        id: 'sg-mem-yest',
+        title: 'Jakarta yesterday work',
+        state: 'done',
+        needs_you: false,
+        counts: { total: 1, done: 1, failed: 0 },
+        tasks: [makeTask({ position: 1, state: 'done', completed_at: '2026-12-26T16:30:00Z' })],
+        updated_at: '2026-12-26T16:30:00Z',
+        completed_at: '2026-12-26T16:30:00Z',
+      });
+
+      const bridge = new MockRuntimeBridge(
+        baseAppRoutes((path) => {
+          seenPaths.push(path);
+          if (path === '/v1/app/web/me') {
+            return {
+              device_id: 'dev_chat_only',
+              owner_id: 'owner_1',
+              device_name: 'Owner Tablet',
+              platform: 'web',
+              capabilities: ['chat', 'approvals'],
+              csrf_token: 'csrf_2',
+            };
+          }
+          if (path === '/v1/app/memory?limit=1') {
+            return {
+              new: [],
+              remembered: [],
+              contradictions: [],
+              about: { body: '', timezone: 'Asia/Jakarta', locked: false },
+              collections: [],
+              recall_window: 'all',
+              memory_enabled: false,
+            };
+          }
+          if (path.startsWith('/v1/app/team/groups?')) {
+            if (path.includes('view=active')) {
+              return { generated_at: '2026-12-27T01:00:00Z', groups: [] };
+            }
+            if (path.includes('view=recent')) {
+              return {
+                generated_at: '2026-12-27T01:00:00Z',
+                groups: [todayInJakarta, yesterdayInJakarta],
+              };
+            }
+          }
+          return undefined;
+        }),
+      );
+
+      const view = render(<App initialClient={new AuraWorkspaceClient(bridge)} />);
+
+      await waitFor(() => {
+        expect(seenPaths).toContain('/v1/app/memory?limit=1');
+        expect(screen.getByTestId('team-work-card-sg-mem-today')).toBeInTheDocument();
+        expect(screen.queryByTestId('team-work-card-sg-mem-yest')).not.toBeInTheDocument();
+      });
+      expect(seenPaths).not.toContain('/v1/app/config');
+      view.unmount();
+
+      const fallbackPaths: string[] = [];
+      const fallbackBridge = new MockRuntimeBridge(
+        baseAppRoutes((path) => {
+          fallbackPaths.push(path);
+          if (path === '/v1/app/web/me') {
+            return {
+              device_id: 'dev_chat_only_2',
+              owner_id: 'owner_1',
+              device_name: 'Owner Phone',
+              platform: 'web',
+              capabilities: ['chat'],
+              csrf_token: 'csrf_3',
+            };
+          }
+          if (path === '/v1/app/memory?limit=1') {
+            return {
+              new: [],
+              remembered: [],
+              contradictions: [],
+              about: { body: '', timezone: '', locked: false },
+              collections: [],
+              recall_window: 'all',
+              memory_enabled: false,
+            };
+          }
+          if (path.startsWith('/v1/app/team/groups?')) {
+            return { generated_at: '2026-12-27T01:00:00Z', groups: [] };
+          }
+          return undefined;
+        }),
+      );
+
+      const fallbackView = render(<App initialClient={new AuraWorkspaceClient(fallbackBridge)} />);
+      await waitFor(() => {
+        expect(fallbackPaths).toContain('/v1/app/memory?limit=1');
+        expect(screen.getByTestId('team-empty-state')).toBeInTheDocument();
+      });
+      expect(fallbackPaths).not.toContain('/v1/app/config');
+      fallbackView.unmount();
+
+      const detailClient = new AuraWorkspaceClient(new MockRuntimeBridge(() => ({})));
+      const detailOffline = render(
+        <TeamTaskDetail
+          groupId={todayInJakarta.id}
+          position={1}
+          groups={[todayInJakarta]}
+          client={detailClient}
+          disconnected
+          lastUpdatedAt="2026-12-26T18:05:00Z"
+          ownerTimezone="Asia/Jakarta"
+          onBack={vi.fn()}
+          onOpenChat={vi.fn()}
+        />,
+      );
+      expect(detailOffline.container).toHaveTextContent('01:05');
+      detailOffline.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
