@@ -13,6 +13,7 @@ import dev.aura.mobile.protocol.InboxItemResponse
 import dev.aura.mobile.protocol.InboxListResponse
 import dev.aura.mobile.protocol.InboxSeenRequest
 import dev.aura.mobile.protocol.IssuePairCodeResponse
+import dev.aura.mobile.protocol.MemoryAboutTimezoneResponse
 import dev.aura.mobile.protocol.OperationDataParser
 import dev.aura.mobile.protocol.PairRedeemRequest
 import dev.aura.mobile.protocol.PairRedeemResponse
@@ -27,6 +28,9 @@ import dev.aura.mobile.protocol.RelayStatusResponse
 import dev.aura.mobile.protocol.SendMessageAboutPayload
 import dev.aura.mobile.protocol.SendMessageRequest
 import dev.aura.mobile.protocol.SessionSummary
+import dev.aura.mobile.protocol.TeamGroup
+import dev.aura.mobile.protocol.TeamGroupsResponse
+import dev.aura.mobile.protocol.TeamTaskDetailResponse
 import dev.aura.mobile.protocol.UnlockProof
 import dev.aura.mobile.protocol.WebQrLoginApproveRequest
 import dev.aura.mobile.protocol.WebQrLoginInspectResponse
@@ -981,5 +985,156 @@ class CrossSurfaceContractGateTest {
         )
         assertTrue(decodedEffectMark.resolved)
         assertEquals("owner checked", decodedEffectMark.reason)
+    }
+
+    @Test
+    fun teamWorkContractsMatchGoldenManifestAndDecodeRealServerFixtures() {
+        val repoRoot = locateRepoRoot()
+        val manifest = loadManifest(repoRoot)
+
+        val requiredOps = setOf(
+            "staff.cancel",
+            "staff.finish",
+            "staff.extend",
+            "staff.retry",
+            "staff.message",
+            "staff.show",
+            "children.cancel",
+            "children.diff",
+            "children.merge",
+            "children.discard",
+        )
+        for (opId in requiredOps) {
+            assertTrue(opId in manifest.operations, "Expected operation '$opId' in app-contracts.json")
+        }
+
+        val rawRoot = Json.parseToJsonElement(File(repoRoot, "testdata/golden/app-contracts.json").readText()).jsonObject
+        val endpoints = (rawRoot["rest_endpoints"] as JsonArray).map { it.jsonObject }
+        fun endpointFields(method: String, path: String): Set<String> {
+            val ep = endpoints.firstOrNull {
+                it["method"]?.jsonPrimitive?.content == method && it["path"]?.jsonPrimitive?.content == path
+            } ?: error("Missing endpoint $method $path in app-contracts.json")
+            return (ep["response_fields"] as? JsonArray)?.map { it.jsonPrimitive.content }?.toSet() ?: emptySet()
+        }
+
+        assertTrue(setOf("generated_at", "groups").all { it in endpointFields("GET", "/v1/app/team/groups") })
+        assertTrue(
+            setOf("id", "session_id", "title", "state", "round", "queued", "needs_you", "tasks", "check", "updated_at")
+                .all { it in endpointFields("GET", "/v1/app/team/groups/:group_id") },
+        )
+        assertTrue(
+            setOf("group_id", "task", "asked", "output", "events")
+                .all { it in endpointFields("GET", "/v1/app/team/tasks/:child_id") },
+        )
+        assertTrue("about" in endpointFields("GET", "/v1/app/memory"))
+
+        val wsObj = rawRoot["ws_frames"]?.jsonObject ?: error("ws_frames missing")
+        val serverTypes = (wsObj["server_types"] as JsonArray).map { it.jsonPrimitive.content }.toSet()
+        assertTrue("team.group.updated" in serverTypes)
+        assertTrue("activity" in manifest.wsStreams)
+
+        val groupsJson = """
+            {
+              "generated_at": "2026-12-27T10:00:00Z",
+              "groups": [
+                {
+                  "id": "sg_1",
+                  "session_id": "main/app/sess1",
+                  "session_title": "Contract review",
+                  "title": "Review vendor contract",
+                  "state": "working",
+                  "round": 1,
+                  "queued": false,
+                  "needs_you": true,
+                  "tainted": false,
+                  "counts": {"total": 2, "done": 1, "failed": 0},
+                  "spent_micros": 120000,
+                  "max_cost_micros": 2000000,
+                  "cost_known": true,
+                  "tasks": [
+                    {
+                      "position": 1,
+                      "title": "Draft email",
+                      "state": "running",
+                      "attempt": 1,
+                      "after": [],
+                      "persona": {"id": "writer", "name": "Writer", "is_builtin": false},
+                      "child_id": "ch_1",
+                      "focus_tool": "web_search",
+                      "started_at": "2026-12-27T09:58:00Z",
+                      "completed_at": null,
+                      "cost_micros": 60000,
+                      "private": false,
+                      "stale_input": false,
+                      "preview": "",
+                      "error": null,
+                      "changes": {"state": "none", "branch": "", "files": 0},
+                      "question": {"token_id": "q_1", "text": "Formal or casual?", "expires_at": "2026-12-27T10:30:00Z"},
+                      "approval": null
+                    },
+                    {
+                      "position": 2,
+                      "title": "Check clauses",
+                      "state": "done",
+                      "attempt": 1,
+                      "after": [],
+                      "persona": {"id": "main", "name": "Aura", "is_builtin": true},
+                      "child_id": "ch_2",
+                      "focus_tool": "",
+                      "started_at": "2026-12-27T09:58:00Z",
+                      "completed_at": "2026-12-27T09:59:30Z",
+                      "cost_micros": 60000,
+                      "private": true,
+                      "stale_input": false,
+                      "preview": "All clauses verified",
+                      "error": null,
+                      "changes": {"state": "ready", "branch": "aura/wt/ch_2", "files": 3},
+                      "question": null,
+                      "approval": null
+                    }
+                  ],
+                  "check": {"state": "approved", "summary": "Looks solid", "findings": []},
+                  "created_at": "2026-12-27T09:58:00Z",
+                  "updated_at": "2026-12-27T10:00:00Z",
+                  "completed_at": null
+                }
+              ]
+            }
+        """.trimIndent()
+        val decodedGroups = AuraWireJson.decodeFromString(TeamGroupsResponse.serializer(), groupsJson)
+        assertEquals(1, decodedGroups.groups.size)
+        val g = decodedGroups.groups[0]
+        assertEquals("sg_1", g.id)
+        assertTrue(g.needsYou)
+        assertEquals("q_1", g.tasks[0].question?.tokenId)
+        assertTrue(g.tasks[1].isPrivate)
+        assertEquals("ready", g.tasks[1].changes.state)
+        assertEquals(3, g.tasks[1].changes.files)
+
+        val singleGroup = AuraWireJson.decodeFromString(
+            TeamGroup.serializer(),
+            AuraWireJson.encodeToString(TeamGroup.serializer(), g),
+        )
+        assertEquals(g.id, singleGroup.id)
+
+        val detailJson = """
+            {
+              "group_id": "sg_1",
+              "task": ${AuraWireJson.encodeToString(dev.aura.mobile.protocol.TeamTask.serializer(), g.tasks[1])},
+              "asked": "Verify the liability cap",
+              "output": "Cap is 12 months fees.",
+              "events": [{"sequence": 1, "kind": "tool.completed", "tool_name": "read_file", "summary": "Read contract.pdf"}]
+            }
+        """.trimIndent()
+        val decodedDetail = AuraWireJson.decodeFromString(TeamTaskDetailResponse.serializer(), detailJson)
+        assertEquals("sg_1", decodedDetail.groupId)
+        assertEquals("Verify the liability cap", decodedDetail.asked)
+        assertEquals(1, decodedDetail.events.size)
+
+        val tzResp = AuraWireJson.decodeFromString(
+            MemoryAboutTimezoneResponse.serializer(),
+            """{"about":{"timezone":"Asia/Jakarta"}}""",
+        )
+        assertEquals("Asia/Jakarta", tzResp.about?.timezone)
     }
 }

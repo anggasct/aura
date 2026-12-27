@@ -200,7 +200,7 @@ fun buildSettingsNavigationDestinations(): List<SettingsDestinationId> = listOf(
 )
 
 fun defaultBackRouteFor(route: AppRoute): AppRoute = when (route) {
-    AppRoute.LIVE_AGENTS,
+    AppRoute.TEAM,
     AppRoute.OPERATIONS,
     AppRoute.ACTIVE_NODES,
     AppRoute.AMBIENT_FLEET,

@@ -86,6 +86,7 @@ import dev.aura.mobile.ui.state.SessionDrawerSortMode
 import dev.aura.mobile.ui.state.SessionDrawerViewMode
 import dev.aura.mobile.ui.state.availableDrawerChannels
 import dev.aura.mobile.ui.state.buildDrawerSessionSections
+import dev.aura.mobile.ui.state.computeSessionTeamCounts
 import dev.aura.mobile.ui.state.defaultDrawerGroupingMode
 import dev.aura.mobile.ui.state.displayName
 import dev.aura.mobile.ui.state.isAstralSessionLive
@@ -113,10 +114,10 @@ fun buildWorkspaceHubState(state: AuraUiState): WorkspaceHubState {
         it.installed.plugins.size + it.installed.mcpServers.size + it.installed.skills.size
     } ?: 0
     return WorkspaceHubState(
-        showLiveAgents = true,
-        liveAgentsCount = state.activity.liveAgentsBadgeCount,
-        liveAgentsAlert = state.activity.failedRunCount > 0 || state.activity.waitingCount > 0,
-        liveAgentsStatusLabel = state.activity.drawerStatusLabel,
+        showTeam = true,
+        teamCount = state.team.badgeCount,
+        teamAlert = state.team.needsYouCount > 0,
+        teamStatusLabel = state.team.drawerStatusLabel,
         showPluginsHub = true,
         installedPluginsCount = installedPluginsTotal,
         showLiveCanvas = true,
@@ -145,6 +146,7 @@ fun DrawerContent(
     onOpenAddProject: () -> Unit = {},
     onSelectGroupingMode: (SessionDrawerGroupingMode) -> Unit = {},
     onOpenInbox: () -> Unit,
+    onOpenTeam: () -> Unit = {},
     onOpenWorkspaceHub: () -> Unit,
     onSelectSession: (SessionSummary) -> Unit,
     onOpenSessionActions: (SessionSummary) -> Unit = {},
@@ -287,10 +289,9 @@ fun DrawerContent(
     }
 
     val workspaceState = remember(
-        state.activity.liveAgentsBadgeCount,
-        state.activity.failedRunCount,
-        state.activity.waitingCount,
-        state.activity.drawerStatusLabel,
+        state.team.badgeCount,
+        state.team.needsYouCount,
+        state.team.drawerStatusLabel,
         state.operationsBadgeCount,
         state.canvasPanels.size,
         state.commandCatalog,
@@ -421,10 +422,18 @@ fun DrawerContent(
         )
 
         DrawerPrimaryNavRow(
+            icon = AuraIcons.Users,
+            label = "Team",
+            badgeCount = state.team.badgeCount,
+            badgeIsWarn = state.team.needsYouCount > 0,
+            onClick = onOpenTeam,
+        )
+
+        DrawerPrimaryNavRow(
             icon = AuraIcons.Layers,
             label = DRAWER_HUB_LABEL,
             badgeCount = workspaceAttention,
-            badgeIsWarn = state.operationsBadgeCount > 0 || state.activity.waitingCount > 0 || state.activity.failedRunCount > 0,
+            badgeIsWarn = state.operationsBadgeCount > 0 || state.team.needsYouCount > 0,
             showChevron = true,
             onClick = onOpenWorkspaceHub,
         )
@@ -563,7 +572,9 @@ fun DrawerContent(
                         items(items = section.sessions, key = { "${section.key}:${it.id}" }) { session ->
                             val isCurrent = session.id == state.activeSessionId
                             val isRunning = session.id in state.runningTurnSessionIds
-                            val hasPending = session.id in pendingActionSessionIds
+                            val teamCounts = computeSessionTeamCounts(state.team.groups, session.id, session.team)
+                            val hasPending = session.id in pendingActionSessionIds || teamCounts.needsYou > 0
+                            val isTeamWorking = teamCounts.working > 0
                             val projectTag = if (groupingMode == SessionDrawerGroupingMode.ALL && !session.projectId.isNullOrBlank()) {
                                 session.projectName?.takeIf { it.isNotBlank() }
                                     ?: session.projectSlug?.takeIf { it.isNotBlank() }
@@ -591,7 +602,7 @@ fun DrawerContent(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                if (isRunning || hasPending) {
+                                if (isRunning || hasPending || isTeamWorking) {
                                     Box(
                                         modifier = Modifier
                                             .size(6.dp)
@@ -618,10 +629,18 @@ fun DrawerContent(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         if (hasPending) {
+                                            val totalNeeds = maxOf(session.needsYou, teamCounts.needsYou)
                                             Text(
-                                                text = if (session.needsYou > 1) "Needs you (${session.needsYou})" else "Needs you",
+                                                text = if (totalNeeds > 1) "Needs you ($totalNeeds)" else "Needs you",
                                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                                 color = c.warn,
+                                                maxLines = 1,
+                                            )
+                                        } else if (isTeamWorking) {
+                                            Text(
+                                                text = if (teamCounts.working > 1) "Working (${teamCounts.working})" else "Working",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                                color = c.ok,
                                                 maxLines = 1,
                                             )
                                         }

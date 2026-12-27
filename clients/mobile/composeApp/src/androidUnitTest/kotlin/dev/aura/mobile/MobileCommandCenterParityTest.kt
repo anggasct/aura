@@ -336,21 +336,34 @@ class MobileCommandCenterParityTest {
         assertEquals(1, activity.failedRunCount)
         assertEquals(4, activity.liveAgentsBadgeCount)
 
-        val hubState = buildWorkspaceHubState(AuraUiState(activity = activity))
-        assertEquals(4, hubState.liveAgentsCount)
-        assertTrue(hubState.liveAgentsAlert)
-        assertEquals("1 failed", hubState.liveAgentsStatusLabel)
-        assertEquals(4, workspaceAttentionCount(hubState))
+        val hubState = buildWorkspaceHubState(
+            AuraUiState(
+                team = dev.aura.mobile.ui.state.TeamUiState(
+                    groups = listOf(
+                        dev.aura.mobile.protocol.TeamGroup(
+                            id = "sg_hub_1",
+                            title = "Review",
+                            state = "working",
+                            needsYou = true,
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(1, hubState.teamCount)
+        assertTrue(hubState.teamAlert)
+        assertEquals("1 need you", hubState.teamStatusLabel)
+        assertEquals(1, workspaceAttentionCount(hubState))
 
         val items = buildWorkspaceHubItems(hubState)
-        val liveAgentsItem = items.first { it.id == WorkspaceModuleId.LIVE_AGENTS }
-        assertTrue(liveAgentsItem.isAlert)
-        assertEquals("1 failed", liveAgentsItem.subtitle)
-        assertEquals(4, liveAgentsItem.badgeCount)
+        val teamItem = items.first { it.id == WorkspaceModuleId.TEAM }
+        assertTrue(teamItem.isAlert)
+        assertEquals("1 need you", teamItem.subtitle)
+        assertEquals(1, teamItem.badgeCount)
 
         val idleHub = buildWorkspaceHubState(AuraUiState())
-        val idleItem = buildWorkspaceHubItems(idleHub).first { it.id == WorkspaceModuleId.LIVE_AGENTS }
-        assertEquals("Command runs & specialists", idleItem.subtitle)
+        val idleItem = buildWorkspaceHubItems(idleHub).first { it.id == WorkspaceModuleId.TEAM }
+        assertEquals("Big jobs & personas", idleItem.subtitle)
         assertFalse(idleItem.isAlert)
     }
 
@@ -495,9 +508,7 @@ class MobileCommandCenterParityTest {
 
         controller.handleDeepLink("worktree_ready", "wt-run")
         runCurrent()
-        assertEquals(AppRoute.LIVE_AGENTS, controller.state.value.route)
-        assertEquals("wt-run", controller.state.value.activity.detail?.run?.id)
-        assertEquals(RunDetailTab.OUTPUT, controller.state.value.activity.detail?.selectedTab)
+        assertEquals(AppRoute.TEAM, controller.state.value.route)
 
         controller.requestMergeWorktree("wt-run", "squash")
         runCurrent()
@@ -506,8 +517,7 @@ class MobileCommandCenterParityTest {
 
         controller.handleDeepLink("staff_clarification", "clar-tok-1")
         runCurrent()
-        assertEquals("clar-tok-1", controller.state.value.activity.detail?.run?.id)
-        assertEquals(RunDetailTab.TIMELINE, controller.state.value.activity.detail?.selectedTab)
+        assertEquals(AppRoute.TEAM, controller.state.value.route)
 
         var clarificationCleared = false
         controller.answerStaffClarification("clar-tok-1", "Yes, ship it") { clarificationCleared = true }
@@ -584,9 +594,7 @@ class MobileCommandCenterParityTest {
 
         controller.handleDeepLink("child_failed", "fail-run")
         runCurrent()
-        assertEquals(AppRoute.LIVE_AGENTS, controller.state.value.route)
-        assertEquals("fail-run", controller.state.value.activity.detail?.run?.id)
-        assertEquals(RunDetailTab.TIMELINE, controller.state.value.activity.detail?.selectedTab)
+        assertEquals(AppRoute.TEAM, controller.state.value.route)
 
         assertNull(findRunForDeepLink(controller.state.value.activity.runs, emptyList(), "non-existent-id"))
     }
@@ -762,7 +770,7 @@ class MobileCommandCenterParityTest {
         assertTrue(liveAgentsSrc.contains("defaultMinSize(minHeight = AuraTouchTarget)"))
 
         assertFalse("WorkspaceHubScreen must remove outdated subtitle copy", workspaceHubSrc.contains("Runs & live vision"))
-        assertTrue(workspaceHubSrc.contains("Command runs & specialists"))
+        assertTrue(workspaceHubSrc.contains("Big jobs & personas"))
 
         assertTrue("IndeterminateProgressBar must honor reduced motion", canvasRendererSrc.contains("rememberReducedMotionEnabled()"))
 
@@ -771,7 +779,7 @@ class MobileCommandCenterParityTest {
         assertTrue(chatScreenSrc.contains("defaultMinSize(minHeight = 48.dp)"))
 
         assertTrue(isHorizontalSubRoute(AppRoute.WORKSPACE_HUB))
-        assertTrue(isHorizontalSubRoute(AppRoute.LIVE_AGENTS))
+        assertTrue(isHorizontalSubRoute(AppRoute.TEAM))
 
         assertNotNull(RunDetailSheetCallbacks::class.java)
         assertNotNull(LiveAgentsCallbacks::class.java)

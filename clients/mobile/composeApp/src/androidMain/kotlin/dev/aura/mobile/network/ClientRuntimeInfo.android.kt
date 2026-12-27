@@ -1,6 +1,7 @@
 package dev.aura.mobile.network
 
 import dev.aura.mobile.BuildConfig
+import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -13,6 +14,29 @@ internal actual fun platformClientVersion(): String = BuildConfig.VERSION_NAME
 
 internal actual fun platformDefaultTimeZoneId(): String =
     TimeZone.getDefault().id?.trim()?.ifBlank { null } ?: "UTC"
+
+internal actual fun platformResolveTimeZoneId(timeZoneId: String?): String? {
+    val clean = timeZoneId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return try {
+        ZoneId.of(clean).id
+    } catch (_: Exception) {
+        null
+    }
+}
+
+internal actual fun platformTimezoneOffsetMillis(timeZoneId: String?, epochMillis: Long): Long {
+    val clean = timeZoneId?.trim()?.takeIf { it.isNotEmpty() }
+    val zone = if (clean != null) {
+        try {
+            ZoneId.of(clean)
+        } catch (_: Exception) {
+            ZoneId.systemDefault()
+        }
+    } else {
+        ZoneId.systemDefault()
+    }
+    return zone.rules.getOffset(Instant.ofEpochMilli(epochMillis)).totalSeconds * 1_000L
+}
 
 internal actual fun platformFormatLocalTime(timeZoneId: String): String = try {
     val zone = ZoneId.of(timeZoneId.trim().ifBlank { "UTC" })

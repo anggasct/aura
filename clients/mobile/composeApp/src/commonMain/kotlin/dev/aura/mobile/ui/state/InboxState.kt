@@ -290,7 +290,7 @@ fun resolveInboxDeepLinkTargets(eventType: String, refId: String): List<Pair<Str
             else -> listOf("update" to cleanRef)
         }
         "reminder", "update_failed", "job_failed", "turn_completed" -> {
-            if (cleanRef.startsWith("live_agents:")) {
+            if (cleanRef.startsWith("live_agents:") || cleanRef.startsWith("team_group:")) {
                 emptyList()
             } else {
                 listOf("update" to cleanRef)

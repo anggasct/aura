@@ -4,7 +4,6 @@ import { AuraApiError, AuraWorkspaceClient } from '../api/client';
 import type { JsonSchemaNode } from '../api/types';
 import { SchemaFormRenderer } from '../components/SchemaFormRenderer';
 import { SetupWizard } from '../features/auth/SetupWizard';
-import { LIVE_AGENT_KINDS } from '../features/agents/CommandCenterScreen';
 import { INBOX_TABS } from '../features/inbox/InboxScreen';
 import { OPERATIONS_TABS } from '../features/ops/OperationsHubScreen';
 import {
@@ -16,9 +15,10 @@ import { MockRuntimeBridge } from './mockBridge';
 
 interface SurfaceIAContract {
   version: number;
+  top_destinations: Array<{ id: string; label: string }>;
   inbox_tabs: Array<{ id: string; label: string }>;
   operations_tabs: Array<{ id: string; label: string }>;
-  live_agent_kinds: Array<{ id: string; label: string }>;
+  live_agent_kinds?: Array<{ id: string; label: string }>;
   settings_groups: Array<{ id: string; label: string; scope: string }>;
   settings_domains: Array<{ id: string; group: string; label: string; config_sections: string[] }>;
   palettes: Array<{ id: string; label: string }>;
@@ -42,7 +42,7 @@ async function loadGoldenSurfaceIA(): Promise<SurfaceIAContract> {
 describe('Cross-Surface IA Parity Gate & End-User UX P0 (B1-B4, H3)', () => {
   it('matches testdata/golden/app-contracts.json surface_ia Settings groups, domains, labels, and config_sections 1:1', async () => {
     const ia = await loadGoldenSurfaceIA();
-    expect(ia.version).toBe(1);
+    expect(ia.version).toBe(2);
 
     const expectedGroupLabels = ia.settings_groups.map((g) => g.label);
     expect([...SETTINGS_DOMAIN_GROUPS]).toEqual(expectedGroupLabels);
@@ -324,10 +324,12 @@ describe('Cross-Surface IA Parity Gate & End-User UX P0 (B1-B4, H3)', () => {
     expect(bridge.calls.find((c) => c.path === '/v1/app/config/apply')).toBeUndefined();
   });
 
-  it('matches canonical Inbox tabs, 7 Operations tabs, and Live Agent kinds from app-contracts.json', async () => {
+  it('matches canonical top destinations (Team), Inbox tabs, and 7 Operations tabs from app-contracts.json', async () => {
     const surfaceIa = await loadGoldenSurfaceIA();
+    expect(surfaceIa.top_destinations).toContainEqual({ id: 'team', label: 'Team' });
+    expect(surfaceIa.top_destinations.some((d) => d.id === 'live_agents')).toBe(false);
+    expect(surfaceIa.live_agent_kinds).toBeUndefined();
     expect(INBOX_TABS.map((t) => ({ id: t.id, label: t.label }))).toEqual(surfaceIa.inbox_tabs);
     expect(OPERATIONS_TABS.map((t) => ({ id: t.id, label: t.label }))).toEqual(surfaceIa.operations_tabs);
-    expect(LIVE_AGENT_KINDS.map((k) => ({ id: k.id, label: k.label }))).toEqual(surfaceIa.live_agent_kinds);
   });
 });

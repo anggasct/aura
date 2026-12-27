@@ -37,7 +37,6 @@ type SurfaceIA struct {
 	Palettes          []SurfaceNamedItem        `json:"palettes"`
 	ThemeModes        []string                  `json:"theme_modes"`
 	ReasoningEfforts  []SurfaceNamedItem        `json:"reasoning_efforts"`
-	LiveAgentKinds    []SurfaceNamedItem        `json:"live_agent_kinds"`
 	SessionRowActions []string                  `json:"session_row_actions"`
 	TuneLabel         string                    `json:"tune_label"`
 }
@@ -52,11 +51,11 @@ type HostCapabilityMeta struct {
 
 func SurfaceIAContract() SurfaceIA {
 	return SurfaceIA{
-		Version: 1,
+		Version: 2,
 		TopDestinations: []SurfaceNamedItem{
 			{ID: "chat", Label: "Chat"},
 			{ID: "inbox", Label: "Inbox"},
-			{ID: "live_agents", Label: "Live Agents"},
+			{ID: "team", Label: "Team"},
 			{ID: "canvas", Label: "Canvas"},
 			{ID: "operations", Label: "Operations"},
 			{ID: "settings", Label: "Settings"},
@@ -117,11 +116,6 @@ func SurfaceIAContract() SurfaceIA {
 			{ID: "medium", Label: "Medium"},
 			{ID: "high", Label: "High"},
 			{ID: "max", Label: "Max"},
-		},
-		LiveAgentKinds: []SurfaceNamedItem{
-			{ID: "all", Label: "All"},
-			{ID: "staff", Label: "Delegated"},
-			{ID: "command", Label: "Command Runs"},
 		},
 		SessionRowActions: []string{"move_to_project", "rename", "fork", "delete"},
 		TuneLabel:         "Tune",

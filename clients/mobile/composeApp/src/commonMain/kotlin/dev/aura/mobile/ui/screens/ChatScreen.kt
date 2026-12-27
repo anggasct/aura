@@ -133,6 +133,9 @@ import dev.aura.mobile.ui.components.CommandTimelineCard
 import dev.aura.mobile.ui.components.InboxItemCard
 import dev.aura.mobile.ui.components.InboxItemCardCallbacks
 import dev.aura.mobile.ui.components.InboxItemCardState
+import dev.aura.mobile.ui.components.OtherChatNotice
+import dev.aura.mobile.ui.components.TeamWorkCard
+import dev.aura.mobile.ui.components.TeamWorkCardCallbacks
 import dev.aura.mobile.ui.components.IndeterminateProgressBar
 import dev.aura.mobile.ui.components.MarkdownContent
 import dev.aura.mobile.ui.components.PlatformImagePreview
@@ -240,6 +243,8 @@ data class ChatScreenCallbacks(
     val onDismissBudgetLimitCard: (String) -> Unit = {},
     val onOpenBudgetSettings: () -> Unit = {},
     val onDismissAskAbout: () -> Unit = {},
+    val onJumpToTeamChatGroup: (sessionId: String, groupId: String) -> Unit = { _, _ -> },
+    val teamCardCallbacks: TeamWorkCardCallbacks = TeamWorkCardCallbacks(),
     val inboxCardCallbacks: InboxItemCardCallbacks = InboxItemCardCallbacks(),
 )
 
@@ -846,7 +851,14 @@ private fun ChatStatusBanners(
         TaintedHairlineNotice()
     }
 
-    if (liveBanner != null) {
+    OtherChatNotice(
+        groups = state.team.groups,
+        activeSessionId = state.activeSessionId,
+        sessions = state.sessions,
+        onJumpToChat = callbacks.onJumpToTeamChatGroup,
+    )
+
+    if (liveBanner != null && liveBanner.canvasPanels.isNotEmpty()) {
         LiveActivityPillDock(
             banner = liveBanner,
             reducedMotion = reducedMotion,
@@ -879,6 +891,43 @@ private fun ChatTimelineList(
     val scope = rememberCoroutineScope()
     val personaTitle = state.activePersonaDisplayName
     val personaDescription = state.activePersonaSummary?.description.orEmpty()
+    val teamGroupsById = remember(state.team.groups) {
+        state.team.groups.associateBy { it.id }
+    }
+    val anchoredTeamGroupIds = remember(timeline) {
+        timeline.filterIsInstance<ChatTimelineItem.TeamWork>().map { it.groupId }.toSet()
+    }
+    val unanchoredSessionTeamGroups = remember(state.team.groups, state.activeSessionId, anchoredTeamGroupIds) {
+        if (state.activeSessionId.isBlank()) {
+            emptyList()
+        } else {
+            state.team.groups.filter { it.sessionId == state.activeSessionId && it.id !in anchoredTeamGroupIds }
+        }
+    }
+    val teamInlineQuestionTokens = remember(state.team.groups, state.activeSessionId) {
+        state.team.groups
+            .filter { it.sessionId == state.activeSessionId }
+            .flatMap { it.tasks }
+            .mapNotNull { it.question?.tokenId?.takeIf { id -> id.isNotBlank() } }
+            .toSet()
+    }
+    val visibleClarifications = remember(sessionClarifications, teamInlineQuestionTokens) {
+        sessionClarifications.filterNot { it.tokenId in teamInlineQuestionTokens }
+    }
+
+    LaunchedEffect(state.team.highlightedGroupId, timeline, unanchoredSessionTeamGroups) {
+        val targetGroupId = state.team.highlightedGroupId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val prefixCount = if (showOlderHeader) 1 else 0
+        val timelineIdx = timeline.indexOfFirst { it is ChatTimelineItem.TeamWork && it.groupId == targetGroupId }
+        if (timelineIdx >= 0) {
+            runCatching { listState.animateScrollToItem(prefixCount + timelineIdx) }
+            return@LaunchedEffect
+        }
+        val unanchoredIdx = unanchoredSessionTeamGroups.indexOfFirst { it.id == targetGroupId }
+        if (unanchoredIdx >= 0) {
+            runCatching { listState.animateScrollToItem(prefixCount + timeline.size + unanchoredIdx) }
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -895,7 +944,7 @@ private fun ChatTimelineList(
                 item(key = "session-loading") {
                     SessionLoadingSkeleton()
                 }
-            } else if (timeline.isEmpty() && state.outbox.isEmpty() && state.streamingBuffer.isEmpty() && !state.turnRunning) {
+            } else if (timeline.isEmpty() && unanchoredSessionTeamGroups.isEmpty() && state.outbox.isEmpty() && state.streamingBuffer.isEmpty() && !state.turnRunning) {
                 item(key = "empty") {
                     Box(
                         modifier = Modifier
@@ -1032,6 +1081,22 @@ private fun ChatTimelineList(
                         )
                     }
 
+                    is ChatTimelineItem.TeamWork -> {
+                        val group = teamGroupsById[item.groupId]
+                        if (group != null) {
+                            TeamWorkCard(
+                                group = group,
+                                callbacks = callbacks.teamCardCallbacks,
+                                approvals = state.approvals,
+                                busyActionKey = state.team.busyActionKey,
+                                actionError = state.team.actionErrorsByGroup[group.id],
+                                inlinePrivateOutput = state.team.inlinePrivateOutputs[group.id],
+                                showSessionName = false,
+                                highlighted = state.team.highlightedGroupId == group.id,
+                            )
+                        }
+                    }
+
                     is ChatTimelineItem.SystemNotice -> {
                         SystemNoticeItem(
                             text = item.text,
@@ -1039,6 +1104,19 @@ private fun ChatTimelineList(
                         )
                     }
                 }
+            }
+
+            items(items = unanchoredSessionTeamGroups, key = { "team-unanchored:${it.id}" }) { group ->
+                TeamWorkCard(
+                    group = group,
+                    callbacks = callbacks.teamCardCallbacks,
+                    approvals = state.approvals,
+                    busyActionKey = state.team.busyActionKey,
+                    actionError = state.team.actionErrorsByGroup[group.id],
+                    inlinePrivateOutput = state.team.inlinePrivateOutputs[group.id],
+                    showSessionName = false,
+                    highlighted = state.team.highlightedGroupId == group.id,
+                )
             }
 
             items(items = state.outbox, key = { it.idempotencyKey }) { item ->
@@ -1086,7 +1164,7 @@ private fun ChatTimelineList(
                 }
             }
 
-            items(items = sessionClarifications, key = { "clr:${it.tokenId}" }) { cl ->
+            items(items = visibleClarifications, key = { "clr:${it.tokenId}" }) { cl ->
                 InlineClarificationBlock(
                     card = cl,
                     onSubmitSelected = callbacks.onAnswerClarificationSelected,
@@ -3748,9 +3826,35 @@ private fun ChatSessionInboxRequestsBlock(
 ) {
     val c = LocalAuraColors.current
     val haptics = LocalHapticFeedback.current
-    val sessionInboxItems = state.activeSessionInboxItems
+    val teamGroupsInChat = remember(state.team.groups, state.activeSessionId) {
+        state.team.groups.filter { it.sessionId == state.activeSessionId }
+    }
+    val handledTokens = remember(teamGroupsInChat) {
+        buildSet {
+            teamGroupsInChat.forEach { g ->
+                g.tasks.forEach { t ->
+                    t.question?.tokenId?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    t.approval?.tokenId?.takeIf { it.isNotBlank() }?.let { add(it) }
+                }
+            }
+        }
+    }
+    val handledLimitGroupIds = remember(teamGroupsInChat) {
+        teamGroupsInChat.filter { it.state.equals("paused_limit", ignoreCase = true) }.map { it.id }.toSet()
+    }
+    val sessionInboxItems = remember(state.activeSessionInboxItems, handledTokens, handledLimitGroupIds) {
+        state.activeSessionInboxItems.filterNot { item ->
+            val tok = item.tokenId.ifBlank { item.id }
+            (item.kind == "question" && tok in handledTokens) ||
+                (item.kind == "permission" && tok in handledTokens) ||
+                (item.kind == "team_limit" && (item.teamLimit?.groupId ?: item.id) in handledLimitGroupIds)
+        }
+    }
+    val filteredSessionApprovals = remember(sessionApprovals, handledTokens) {
+        sessionApprovals.filterNot { it.tokenId in handledTokens }
+    }
     val showSharedCard = sessionInboxItems.isNotEmpty()
-    val visible = showSharedCard || sessionApprovals.isNotEmpty()
+    val visible = showSharedCard || filteredSessionApprovals.isNotEmpty()
 
     AnimatedVisibility(
         visible = visible,
@@ -3800,7 +3904,7 @@ private fun ChatSessionInboxRequestsBlock(
                 }
             }
         } else {
-            val primaryCard = sessionApprovals.firstOrNull()
+            val primaryCard = filteredSessionApprovals.firstOrNull()
             if (primaryCard != null) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     InlineApprovalBlock(
@@ -3816,9 +3920,9 @@ private fun ChatSessionInboxRequestsBlock(
                         },
                         onClick = { callbacks.onInspectApproval(primaryCard.tokenId) },
                     )
-                    if (sessionApprovals.size > 1) {
+                    if (filteredSessionApprovals.size > 1) {
                         Text(
-                            text = "+${sessionApprovals.size - 1} more waiting in this chat",
+                            text = "+${filteredSessionApprovals.size - 1} more waiting in this chat",
                             style = MaterialTheme.typography.labelSmall,
                             color = c.ink3,
                             modifier = Modifier.padding(horizontal = 4.dp),

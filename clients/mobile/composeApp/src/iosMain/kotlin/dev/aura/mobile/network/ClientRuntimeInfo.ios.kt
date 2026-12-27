@@ -5,8 +5,10 @@ import platform.Foundation.NSDate
 import platform.Foundation.NSDateFormatter
 import platform.Foundation.NSLocale
 import platform.Foundation.NSTimeZone
+import platform.Foundation.dateWithTimeIntervalSince1970
 import platform.Foundation.knownTimeZoneNames
 import platform.Foundation.localTimeZone
+import platform.Foundation.secondsFromGMTForDate
 import platform.Foundation.timeZoneWithName
 
 internal actual fun platformClientName(): String = "ios"
@@ -18,6 +20,18 @@ internal actual fun platformClientVersion(): String =
 
 internal actual fun platformDefaultTimeZoneId(): String =
     NSTimeZone.localTimeZone.name.trim().ifBlank { "UTC" }
+
+internal actual fun platformResolveTimeZoneId(timeZoneId: String?): String? {
+    val clean = timeZoneId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return NSTimeZone.timeZoneWithName(clean)?.name
+}
+
+internal actual fun platformTimezoneOffsetMillis(timeZoneId: String?, epochMillis: Long): Long {
+    val clean = timeZoneId?.trim()?.takeIf { it.isNotEmpty() }
+    val tz = clean?.let { NSTimeZone.timeZoneWithName(it) } ?: NSTimeZone.localTimeZone
+    val date = NSDate.dateWithTimeIntervalSince1970(epochMillis.toDouble() / 1000.0)
+    return tz.secondsFromGMTForDate(date) * 1_000L
+}
 
 internal actual fun platformFormatLocalTime(timeZoneId: String): String {
     val formatter = NSDateFormatter()
