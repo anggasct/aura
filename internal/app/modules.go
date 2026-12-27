@@ -40600,19 +40600,15 @@ func (e *botTestEnv) RunTurn(ctx context.Context, in *bots.IsolatedTurnInput) (b
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 
-	db, err := sqlite.Open(ctx, filepath.Join(dir, "bot_test.db"), sqlite.Options{})
-	if err != nil {
-		return bots.IsolatedTurnOutput{}, err
-	}
-	defer func() { _ = db.Close() }()
-
 	migrations, err := sqlite.History(turnstore.Schema(), effect.Schema(), knowledge.Schema())
 	if err != nil {
 		return bots.IsolatedTurnOutput{}, err
 	}
-	if err := sqlite.Migrate(ctx, db, migrations); err != nil {
+	db, _, err := storage.OpenAndMigrateWithBackup(ctx, &storage.Config{Path: dir}, migrations, nil)
+	if err != nil {
 		return bots.IsolatedTurnOutput{}, err
 	}
+	defer func() { _ = db.Close() }()
 
 	principalID := cmp.Or(strings.TrimSpace(in.PrincipalID), "bot-test:visitor")
 	sessions := turnstore.NewSessionService(db)
