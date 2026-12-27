@@ -3049,9 +3049,14 @@ class AuraAppController(
                         }
                         inboxTargets.isNotEmpty() -> {
                             openInboxDeepLinkInternal(paired, inboxTargets, deepLink)
+                            val single = _state.value.inbox.singleItem
+                            val settledNotice = _state.value.inbox.settledDeepLinkNotice
+                            val shouldFallbackToTeam = settledNotice == null && (
+                                single == null || single.notFound || !single.error.isNullOrBlank()
+                            )
                             if (deepLink.eventType == "proactive_alert" &&
                                 deepLink.refId.trim().startsWith("team_group:") &&
-                                _state.value.inbox.singleItem?.notFound == true
+                                shouldFallbackToTeam
                             ) {
                                 openTeamDeepLinkInternal(paired, deepLink)
                             }
@@ -19459,6 +19464,7 @@ class AuraAppController(
                 team = st.team.copy(
                     selectedTask = null,
                     stopAllError = null,
+                    deepLinkError = null,
                 ),
             )
         }
@@ -19509,6 +19515,7 @@ class AuraAppController(
                 routeBackParents = nextBack,
                 team = st.team.copy(
                     selectedTask = TeamSelectedTask(groupId = cleanId, position = position.coerceAtLeast(1)),
+                    deepLinkError = null,
                     detailLoading = cached == null,
                     detailResponse = null,
                     detailLoadError = null,
@@ -19583,11 +19590,12 @@ class AuraAppController(
             _state.update { st ->
                 st.copy(
                     team = st.team.copy(
-                        ownerTimezone = fromConfig ?: st.team.ownerTimezone,
+                        ownerTimezone = fromConfig,
                         ownerTimezoneLoaded = true,
                     ),
                 )
             }
+            persistTeamCache()
         } catch (c: CancellationException) {
             throw c
         } catch (e: AppApiException) {
@@ -19686,7 +19694,7 @@ class AuraAppController(
             _state.update { st ->
                 val retainedIds = buildSet {
                     st.team.selectedTask?.groupId?.takeIf { it.isNotBlank() }?.let { add(it) }
-                    if (!activeSessionId.isNullOrBlank()) {
+                    if (!activeSessionId.isNullOrBlank() && sessionResp == null) {
                         st.team.groups.filter { it.sessionId == activeSessionId }.forEach { add(it.id) }
                     }
                 }
@@ -19700,6 +19708,7 @@ class AuraAppController(
                         groups = reconciled,
                         loading = false,
                         loadError = null,
+                        deepLinkError = if (!silent) null else st.team.deepLinkError,
                         showingCachedOffline = false,
                         lastUpdatedAt = generatedAt.takeIf { it.isNotBlank() } ?: st.team.lastUpdatedAt,
                         recentCapped = recentCapped,
@@ -19836,7 +19845,7 @@ class AuraAppController(
             st.copy(
                 route = AppRoute.TEAM,
                 routeBackParents = updatedBackParents(st.routeBackParents, AppRoute.TEAM, null),
-                team = st.team.copy(selectedTask = null, stopAllError = null),
+                team = st.team.copy(selectedTask = null, stopAllError = null, deepLinkError = null),
             )
         }
         if (!_state.value.team.ownerTimezoneLoaded) {
@@ -19848,8 +19857,22 @@ class AuraAppController(
         }
         val (rawId, explicitPos) = parsed
         var matched = findTeamGroupByDeepLinkId(_state.value.team.groups, rawId)
+        var fetchApiError: AppApiException? = null
+        var fetchNetworkError: Exception? = null
         if (matched == null) {
-            matched = runCatching { api.getTeamGroup(paired.baseUrl, paired.credential, rawId) }.getOrNull()
+            try {
+                matched = api.getTeamGroup(paired.baseUrl, paired.credential, rawId)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return
+                }
+                fetchApiError = e
+            } catch (e: Exception) {
+                fetchNetworkError = e
+            }
             if (matched != null) {
                 val found = matched
                 _state.update { st ->
@@ -19874,6 +19897,22 @@ class AuraAppController(
                 ?: 1
             highlightTeamGroup(matched.id)
             selectTeamTask(matched.id, targetPos)
+        } else {
+            val errorText = when {
+                fetchApiError != null && (fetchApiError.statusCode == 401 || fetchApiError.statusCode == 403) ->
+                    "You don't have permission to open that work."
+                fetchApiError != null && fetchApiError.statusCode == 404 ->
+                    "This work is no longer available."
+                fetchApiError != null ->
+                    formatTeamActionError(fetchApiError).userMessage
+                fetchNetworkError != null ->
+                    "Couldn't load that work while offline."
+                else ->
+                    "This work is no longer available."
+            }
+            _state.update { st ->
+                st.copy(team = st.team.copy(deepLinkError = errorText))
+            }
         }
     }
 
@@ -20127,6 +20166,14 @@ class AuraAppController(
                 },
                 sessionId = sessionId,
             )
+            _state.update { st ->
+                val nextSeq = (st.team.followUpSentSeqByChild[childId] ?: 0) + 1
+                st.copy(
+                    team = st.team.copy(
+                        followUpSentSeqByChild = st.team.followUpSentSeqByChild + (childId to nextSeq),
+                    ),
+                )
+            }
         }
     }
 
@@ -20141,15 +20188,43 @@ class AuraAppController(
                 tokenId = tokenId,
                 request = AnswerClarificationRequest(status = "free_text", freeText = clean),
             )
+            _state.update { st ->
+                val nextSeq = (st.team.questionAnswerSeqByToken[tokenId] ?: 0) + 1
+                st.copy(
+                    team = st.team.copy(
+                        questionAnswerSeqByToken = st.team.questionAnswerSeqByToken + (tokenId to nextSeq),
+                    ),
+                )
+            }
         }
     }
 
     fun resolveTeamApproval(group: TeamGroup, tokenId: String, action: String) {
         if (tokenId.isBlank()) return
         val paired = _state.value.paired ?: return
+        val canDecide = _state.value.hasApprovalsCapability && !_state.value.inbox.noApprovalsPermission
+        if (!canDecide) {
+            val err = FormattedTeamActionError(
+                userMessage = InboxCopy.DECIDE_ON_COMPUTER,
+                rawDetail = "capability_denied: approvals",
+            )
+            _state.update { st ->
+                st.copy(
+                    team = st.team.copy(
+                        actionErrorsByGroup = st.team.actionErrorsByGroup + (group.id to err),
+                        detailActionError = if (st.team.selectedTask?.groupId == group.id) err else st.team.detailActionError,
+                    ),
+                )
+            }
+            return
+        }
+        val existingCard = _state.value.approvals.firstOrNull { it.tokenId == tokenId }
+        if (action != "reject" && (existingCard == null || existingCard.fullViewRequired)) {
+            inspectApproval(tokenId)
+            return
+        }
         runTeamAction(busyKey = "approval:$tokenId:$action", groupId = group.id) {
-            val card = _state.value.approvals.firstOrNull { it.tokenId == tokenId }
-                ?: api.getApproval(paired.baseUrl, paired.credential, tokenId)
+            val card = existingCard ?: api.getApproval(paired.baseUrl, paired.credential, tokenId)
             if (action == "reject") {
                 approvalCoordinator.reject(card = card)
             } else {
@@ -20160,9 +20235,26 @@ class AuraAppController(
 
     fun mergeTeamChanges(group: TeamGroup, childId: String, strategy: String = "squash") {
         if (childId.isBlank()) return
+        val canDecide = _state.value.hasApprovalsCapability && !_state.value.inbox.noApprovalsPermission
+        if (!canDecide) {
+            val err = FormattedTeamActionError(
+                userMessage = InboxCopy.DECIDE_ON_COMPUTER,
+                rawDetail = "capability_denied: approvals",
+            )
+            _state.update { st ->
+                st.copy(
+                    team = st.team.copy(
+                        actionErrorsByGroup = st.team.actionErrorsByGroup + (group.id to err),
+                        detailActionError = if (st.team.selectedTask?.groupId == group.id) err else st.team.detailActionError,
+                    ),
+                )
+            }
+            return
+        }
         val ops = operationCoordinator ?: return
         val sessionId = group.sessionId.takeIf { it.isNotBlank() }
         val cleanStrategy = strategy.trim().ifBlank { "squash" }
+        val safeSubtitle = sanitizeTeamText(group.title, 120).ifBlank { "Apply changes to your project" }
         runTeamAction(
             busyKey = "merge:$childId",
             groupId = group.id,
@@ -20178,15 +20270,32 @@ class AuraAppController(
                 },
                 sessionId = sessionId,
                 promptTitle = "Use these changes?",
-                promptSubtitle = group.title.ifBlank { "Apply changes to your project" },
+                promptSubtitle = safeSubtitle,
             )
         }
     }
 
     fun discardTeamChanges(group: TeamGroup, childId: String) {
         if (childId.isBlank()) return
+        val canDecide = _state.value.hasApprovalsCapability && !_state.value.inbox.noApprovalsPermission
+        if (!canDecide) {
+            val err = FormattedTeamActionError(
+                userMessage = InboxCopy.DECIDE_ON_COMPUTER,
+                rawDetail = "capability_denied: approvals",
+            )
+            _state.update { st ->
+                st.copy(
+                    team = st.team.copy(
+                        actionErrorsByGroup = st.team.actionErrorsByGroup + (group.id to err),
+                        detailActionError = if (st.team.selectedTask?.groupId == group.id) err else st.team.detailActionError,
+                    ),
+                )
+            }
+            return
+        }
         val ops = operationCoordinator ?: return
         val sessionId = group.sessionId.takeIf { it.isNotBlank() }
+        val safeSubtitle = sanitizeTeamText(group.title, 120).ifBlank { "Discard separate copy changes" }
         runTeamAction(
             busyKey = "discard:$childId",
             groupId = group.id,
@@ -20201,7 +20310,7 @@ class AuraAppController(
                 },
                 sessionId = sessionId,
                 promptTitle = "Throw away changes?",
-                promptSubtitle = group.title.ifBlank { "Discard separate copy changes" },
+                promptSubtitle = safeSubtitle,
             )
         }
     }
@@ -20210,12 +20319,13 @@ class AuraAppController(
         val childId = task.childId.trim()
         if (childId.isEmpty()) return
         val ops = operationCoordinator ?: return
+        val safeTitle = sanitizeTeamText(task.title, 160).ifBlank { sanitizeTeamText(group.title, 200) }.ifBlank { "Changes preview" }
         _state.update { st ->
             st.copy(
                 team = st.team.copy(
                     diffSheet = TeamDiffSheetState(
                         childId = childId,
-                        title = task.title.ifBlank { group.title.ifBlank { "Changes preview" } },
+                        title = safeTitle,
                         loading = true,
                     ),
                 ),
@@ -20277,16 +20387,19 @@ class AuraAppController(
         val paired = _state.value.paired ?: return
         runTeamAction(busyKey = "read:${task.childId}", groupId = group.id) {
             val detail = api.getTeamTaskDetail(paired.baseUrl, paired.credential, task.childId, limit = 50)
-            val text = detail.output.takeIf { it.isNotBlank() }
-                ?: task.preview.takeIf { it.isNotBlank() }
-                ?: "No output saved."
+            val text = sanitizeTeamMultiline(
+                detail.output.takeIf { it.isNotBlank() }
+                    ?: task.preview.takeIf { it.isNotBlank() }
+                    ?: "No output saved.",
+                16_000,
+            )
             _state.update { st ->
                 st.copy(
                     team = st.team.copy(
                         inlinePrivateOutputs = st.team.inlinePrivateOutputs + (
                             group.id to TeamInlinePrivateOutput(
                                 groupId = group.id,
-                                title = task.title,
+                                title = sanitizeTeamText(task.title, 160),
                                 output = text,
                             )
                         ),

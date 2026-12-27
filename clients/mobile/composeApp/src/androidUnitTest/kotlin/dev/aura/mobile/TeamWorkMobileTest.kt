@@ -41,18 +41,22 @@ import dev.aura.mobile.storage.OutboxState
 import dev.aura.mobile.ui.components.WorkCardCheckStatus
 import dev.aura.mobile.ui.components.WorkCardState
 import dev.aura.mobile.ui.components.WorkTaskState
+import dev.aura.mobile.ui.screens.buildTeamDiagnosticsJson
 import dev.aura.mobile.ui.state.AppRoute
 import dev.aura.mobile.ui.state.AuraAppController
 import dev.aura.mobile.ui.state.BANNED_TEAM_EVERYDAY_REGEX
 import dev.aura.mobile.ui.state.ChatTimelineItem
 import dev.aura.mobile.ui.state.CommandTimelineEntry
+import dev.aura.mobile.ui.state.InboxCopy
 import dev.aura.mobile.ui.state.TEAM_RECENT_SERVER_LIMIT
 import dev.aura.mobile.ui.state.buildChatTimeline
 import dev.aura.mobile.ui.state.calendarDateKeyInTimeZone
 import dev.aura.mobile.ui.state.compareTeamRfc3339
 import dev.aura.mobile.ui.state.computeSessionTeamCounts
 import dev.aura.mobile.ui.state.describeTeamGroup
+import dev.aura.mobile.ui.state.evaluateTeamApprovalPolicy
 import dev.aura.mobile.ui.state.extractCommandDelegatedGroupId
+import dev.aura.mobile.ui.state.extractTeamGroupIdFromRef
 import dev.aura.mobile.ui.state.findGroupAttention
 import dev.aura.mobile.ui.state.formatTeamCheckStatus
 import dev.aura.mobile.ui.state.formatTeamClockTime
@@ -61,9 +65,14 @@ import dev.aura.mobile.ui.state.isTeamGroupFinishedToday
 import dev.aura.mobile.ui.state.mapTeamTaskState
 import dev.aura.mobile.ui.state.mergeTeamGroup
 import dev.aura.mobile.ui.state.msUntilNextOwnerMidnight
+import dev.aura.mobile.ui.state.parseTeamGroupDeepLink
 import dev.aura.mobile.ui.state.parseTeamRfc3339
 import dev.aura.mobile.ui.state.partitionTeamGroups
 import dev.aura.mobile.ui.state.reconcileTeamGroups
+import dev.aura.mobile.ui.state.resolveInboxDeepLinkTargets
+import dev.aura.mobile.ui.state.resolveTeamSessionTitle
+import dev.aura.mobile.ui.state.sanitizeTeamMultiline
+import dev.aura.mobile.ui.state.sanitizeTeamText
 import dev.aura.mobile.ui.state.visibleTaskPersonaName
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockEngineConfig
@@ -124,12 +133,16 @@ class TeamWorkMobileTest {
     }
 
     private class FakeHardwareKeys : HardwareKeyStore {
+        val capturedPrompts = mutableListOf<Pair<String, String>>()
         override suspend fun ensureUnlockKeyPair(): DevicePublicKey = DevicePublicKey("ecdsa_p256", "BA==")
         override suspend fun signApprovalUnlock(
             canonicalMessage: ByteArray,
             promptTitle: String,
             promptSubtitle: String,
-        ): UnlockSignature = UnlockSignature("asn1_der", "c2ln==")
+        ): UnlockSignature {
+            capturedPrompts += promptTitle to promptSubtitle
+            return UnlockSignature("asn1_der", "c2ln==")
+        }
         override suspend fun deleteUnlockKey() = Unit
     }
 
@@ -215,11 +228,11 @@ class TeamWorkMobileTest {
         engine: MockEngine,
         localStore: FakeLocalStore = FakeLocalStore(),
         paired: PairedDeviceState = testPairedState(),
+        hw: FakeHardwareKeys = FakeHardwareKeys(),
     ): AuraAppController {
         val api = AuraApiClient(engine = engine)
         val realtime = AuraRealtimeClient(api.httpClient)
         val creds = InMemoryCredStore(paired)
-        val hw = FakeHardwareKeys()
         val ops = OperationCoordinator(api, hw, creds, localStore) { 1_798_365_600_000L }
         return AuraAppController(
             scope = backgroundScope,
@@ -674,7 +687,11 @@ class TeamWorkMobileTest {
                     val bodyText = (req.body as? TextContent)?.text.orEmpty()
                     when {
                         path == "/v1/app/sessions" -> respond("""{"sessions":[{"id":"main/app/s1","title":"API work","team":{"working":1,"needs_you":0}}]}""", HttpStatusCode.OK, jsonHeaders)
-                        path == "/v1/app/approvals" -> respond("""{"approvals":[]}""", HttpStatusCode.OK, jsonHeaders)
+                        path == "/v1/app/approvals" -> respond(
+                            """{"approvals":[{"token_id":"tok_a1","tool_name":"exec","arguments_digest":"${"a".repeat(64)}","preview_digest":"${"b".repeat(64)}","full_view_required":false,"state":"pending"}]}""",
+                            HttpStatusCode.OK,
+                            jsonHeaders,
+                        )
                         path == "/v1/app/clarifications" -> respond("""{"clarifications":[]}""", HttpStatusCode.OK, jsonHeaders)
                         path == "/v1/app/memory" -> respond("""{"about":{"timezone":"America/New_York"}}""", HttpStatusCode.OK, jsonHeaders)
                         path == "/v1/app/team/groups" -> {
@@ -699,7 +716,7 @@ class TeamWorkMobileTest {
                         )
                         path == "/v1/app/clarifications/tok_q1/answer" -> {
                             clarificationAnswers += bodyText
-                            respond("""{"token_id":"tok_q1","status":"answered"}""", HttpStatusCode.OK, jsonHeaders)
+                            respond("""{"clarification":{"token_id":"tok_q1","kind":"staff","state":"answered"},"terminal":true}""", HttpStatusCode.OK, jsonHeaders)
                         }
                         path == "/v1/app/approvals/tok_a1" -> respond(
                             """{"token_id":"tok_a1","tool_name":"exec","arguments_digest":"${"a".repeat(64)}","preview_digest":"${"b".repeat(64)}","state":"pending"}""",
@@ -876,5 +893,375 @@ class TeamWorkMobileTest {
             }
         }
         assertEquals(emptyList(), violations, "Everyday UI contains banned jargon:\n${violations.joinToString("\n")}")
+    }
+
+    @Test
+    fun untrustedTeamFieldsAndBiometricSubtitlesStripBidiAndControlChars() = runTest(UnconfinedTestDispatcher()) {
+        val bidi = "\u202E"
+        val ctrl = "\u0007\u001B"
+        val dirtyTitle = "Safe${bidi}Title${ctrl}\nLine2"
+        assertEquals("SafeTitle Line2", sanitizeTeamText(dirtyTitle))
+        assertFalse(sanitizeTeamText(dirtyTitle).contains('\u202E'))
+        assertFalse(sanitizeTeamText(dirtyTitle).contains('\u0007'))
+
+        val multiline = sanitizeTeamMultiline("line1${bidi}spoof\nline2${ctrl}")
+        assertFalse(multiline.contains('\u202E'))
+        assertFalse(multiline.contains('\u0007'))
+        assertTrue(multiline.contains('\n'))
+
+        val poisonedGroup = sampleGroup(
+            id = "sg_poison",
+            state = "failed",
+            title = "Job ${bidi}Spoof${ctrl}",
+            sessionTitle = "Chat ${bidi}Name${ctrl}",
+            tasks = listOf(
+                sampleTask(
+                    position = 1,
+                    title = "Step ${bidi}One${ctrl}",
+                    state = "failed",
+                    persona = TeamPersonaRef(id = "writer", name = "Writ${bidi}er${ctrl}", isBuiltin = false),
+                    error = TeamTaskError(code = "file_not_found", message = "Missing ${bidi}secret${ctrl}"),
+                    question = TeamTaskQuestion("tok_q", "Confirm ${bidi}path${ctrl}?", ""),
+                ),
+            ),
+        )
+        assertEquals("Writer", visibleTaskPersonaName(poisonedGroup.tasks.first()))
+        assertEquals("Chat Name", resolveTeamSessionTitle("s1", poisonedGroup.sessionTitle, emptyList()))
+        val desc = describeTeamGroup(poisonedGroup)
+        assertFalse(desc.summary.contains('\u202E'))
+        assertFalse(desc.summary.contains('\u0007'))
+        val att = findGroupAttention(poisonedGroup)
+        assertEquals("Confirm path?", att?.prompt)
+
+        // Biometric promptSubtitle for mergeTeamChanges & discardTeamChanges must sanitize group.title
+        val hw = FakeHardwareKeys()
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val engine = MockEngine(
+            MockEngineConfig().apply {
+                this.dispatcher = dispatcher
+                addHandler { req ->
+                    when (req.url.encodedPath) {
+                        "/v1/app/operations/children.merge/preview" -> respond(
+                            """{"operation_id":"children.merge","request_digest":"${"c".repeat(64)}","preview_digest":"${"d".repeat(64)}","risk":"change","unlock_required":true,"unlock_challenge":{"nonce":"0123456789abcdef0123456789abcdef","operation_id":"children.merge","device_id":"dev_1","request_digest":"${"c".repeat(64)}","preview_digest":"${"d".repeat(64)}","expires_at":"2026-12-27T11:00:00Z"},"summary":"Merge"}""",
+                            HttpStatusCode.OK,
+                            jsonHeaders,
+                        )
+                        "/v1/app/operations/children.discard/preview" -> respond(
+                            """{"operation_id":"children.discard","request_digest":"${"e".repeat(64)}","preview_digest":"${"f".repeat(64)}","risk":"destructive","unlock_required":true,"unlock_challenge":{"nonce":"fedcba9876543210fedcba9876543210","operation_id":"children.discard","device_id":"dev_1","request_digest":"${"e".repeat(64)}","preview_digest":"${"f".repeat(64)}","expires_at":"2026-12-27T11:00:00Z"},"summary":"Discard"}""",
+                            HttpStatusCode.OK,
+                            jsonHeaders,
+                        )
+                        "/v1/app/operations/children.merge", "/v1/app/operations/children.discard" -> respond(
+                            """{"kind":"operation","operation_id":"ok","performed":true,"data":{}}""",
+                            HttpStatusCode.OK,
+                            jsonHeaders,
+                        )
+                        "/v1/app/team/groups" -> respond("""{"generated_at":"2026-12-27T10:00:00Z","groups":[]}""", HttpStatusCode.OK, jsonHeaders)
+                        else -> respond("""{"sessions":[],"approvals":[],"clarifications":[],"items":[]}""", HttpStatusCode.OK, jsonHeaders)
+                    }
+                }
+            },
+        )
+        val controller = buildController(engine, hw = hw)
+        controller.start()
+        runCurrent()
+        controller.mergeTeamChanges(poisonedGroup, "ch_1", "squash")
+        runCurrent()
+        controller.discardTeamChanges(poisonedGroup, "ch_1")
+        runCurrent()
+
+        assertEquals(2, hw.capturedPrompts.size)
+        for ((_, subtitle) in hw.capturedPrompts) {
+            assertEquals("Job Spoof", subtitle)
+            assertFalse(subtitle.contains('\u202E'))
+            assertFalse(subtitle.contains('\u0007'))
+        }
+
+        // Diagnostics JSON properly escapes quotes, backslashes, and newlines
+        val diagJson = buildTeamDiagnosticsJson(
+            sampleGroup(id = "sg\"bad\\id\n2", state = "done"),
+            sampleTask(childId = "ch\"1"),
+        )
+        val parsedDiag = AuraWireJson.parseToJsonElement(diagJson).jsonObject
+        assertEquals("sg\"bad\\id\n2", parsedDiag["group_id"]?.jsonPrimitive?.content)
+        assertEquals("ch\"1", parsedDiag["child_id"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun approvalCapabilityGateTaintWarningAndShowEverythingGuardAreEnforced() = runTest(UnconfinedTestDispatcher()) {
+        // Pure policy checks
+        val noCap = evaluateTeamApprovalPolicy(
+            fullCard = ApprovalCardView(tokenId = "tok_1", fullViewRequired = false),
+            groupTainted = false,
+            canDecideApprovals = false,
+        )
+        assertFalse(noCap.canDecide)
+        assertFalse(noCap.directAllowEnabled)
+
+        val missingCard = evaluateTeamApprovalPolicy(fullCard = null, groupTainted = false, canDecideApprovals = true)
+        assertTrue(missingCard.requiresFullInspection)
+        assertFalse(missingCard.directAllowEnabled)
+
+        val truncatedTainted = evaluateTeamApprovalPolicy(
+            fullCard = ApprovalCardView(
+                tokenId = "tok_2",
+                fullViewRequired = true,
+                taintSource = "web\u202Epage",
+            ),
+            groupTainted = false,
+            canDecideApprovals = true,
+        )
+        assertTrue(truncatedTainted.requiresFullInspection)
+        assertFalse(truncatedTainted.directAllowEnabled)
+        assertTrue(truncatedTainted.tainted)
+        assertTrue(truncatedTainted.taintWarning?.contains("webpage") == true)
+        assertFalse(truncatedTainted.taintWarning?.contains('\u202E') == true)
+
+        val readyCard = evaluateTeamApprovalPolicy(
+            fullCard = ApprovalCardView(tokenId = "tok_3", fullViewRequired = false),
+            groupTainted = true,
+            canDecideApprovals = true,
+        )
+        assertTrue(readyCard.directAllowEnabled)
+        assertTrue(readyCard.tainted)
+        assertNotNull(readyCard.taintWarning)
+
+        // Controller enforcement: non-approvals device cannot approve, merge, or discard
+        val calledPaths = mutableListOf<String>()
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val engine = MockEngine(
+            MockEngineConfig().apply {
+                this.dispatcher = dispatcher
+                addHandler { req ->
+                    val path = req.url.encodedPath
+                    calledPaths += path
+                    when (path) {
+                        "/v1/app/approvals" -> respond(
+                            """{"approvals":[{"token_id":"tok_trunc","tool_name":"exec","arguments_digest":"${"a".repeat(64)}","preview_digest":"${"b".repeat(64)}","full_view_required":true,"state":"pending"}]}""",
+                            HttpStatusCode.OK,
+                            jsonHeaders,
+                        )
+                        "/v1/app/approvals/tok_trunc" -> respond(
+                            """{"token_id":"tok_trunc","tool_name":"exec","arguments_digest":"${"a".repeat(64)}","preview_digest":"${"b".repeat(64)}","full_view_required":true,"full_arguments":"{\"cmd\":\"echo hi\"}","state":"pending"}""",
+                            HttpStatusCode.OK,
+                            jsonHeaders,
+                        )
+                        "/v1/app/approvals/tok_missing" -> respond(
+                            """{"token_id":"tok_missing","tool_name":"exec","arguments_digest":"${"a".repeat(64)}","preview_digest":"${"b".repeat(64)}","full_view_required":false,"state":"pending"}""",
+                            HttpStatusCode.OK,
+                            jsonHeaders,
+                        )
+                        "/v1/app/team/groups" -> respond("""{"generated_at":"2026-12-27T10:00:00Z","groups":[]}""", HttpStatusCode.OK, jsonHeaders)
+                        else -> respond("""{"sessions":[],"clarifications":[],"items":[]}""", HttpStatusCode.OK, jsonHeaders)
+                    }
+                }
+            },
+        )
+        val group = sampleGroup(id = "sg_cap")
+        val noApprovalsController = buildController(
+            engine,
+            paired = testPairedState(capabilities = listOf("chat")),
+        )
+        noApprovalsController.start()
+        runCurrent()
+        calledPaths.clear()
+
+        noApprovalsController.resolveTeamApproval(group, "tok_trunc", "approve")
+        noApprovalsController.mergeTeamChanges(group, "ch_1", "squash")
+        noApprovalsController.discardTeamChanges(group, "ch_1")
+        runCurrent()
+
+        assertEquals(InboxCopy.DECIDE_ON_COMPUTER, noApprovalsController.state.value.team.actionErrorsByGroup["sg_cap"]?.userMessage)
+        assertTrue(calledPaths.none { it.contains("/resolve") || it.contains("children.merge") || it.contains("children.discard") })
+
+        // Controller enforcement: truncated or missing approval opens inspection sheet instead of auto-approving
+        val fullController = buildController(
+            engine,
+            paired = testPairedState(capabilities = listOf("chat", "approvals")),
+        )
+        fullController.start()
+        runCurrent()
+        calledPaths.clear()
+
+        fullController.resolveTeamApproval(group, "tok_trunc", "approve")
+        runCurrent()
+        assertEquals("tok_trunc", fullController.state.value.inspectingApproval?.tokenId)
+        assertTrue(calledPaths.none { it.endsWith("/resolve") })
+
+        fullController.resolveTeamApproval(group, "tok_missing", "approve")
+        runCurrent()
+        assertEquals("tok_missing", fullController.state.value.inspectingApproval?.tokenId)
+        assertTrue(calledPaths.none { it.endsWith("/resolve") })
+    }
+
+    @Test
+    fun teamDeepLinkParsingFallbacksErrorStatesAndChildIdsWorkCleanly() = runTest(UnconfinedTestDispatcher()) {
+        // Synthetic child:<id> parsing preserves child: prefix and strips only trailing :<digits> round
+        assertEquals("child:ch_123", extractTeamGroupIdFromRef("team_group:child:ch_123:1"))
+        assertEquals("child:ch_123", extractTeamGroupIdFromRef("team_group:child:ch_123"))
+        assertEquals("sg_ready", extractTeamGroupIdFromRef("team_group:sg_ready:2"))
+        assertEquals("child:ch_123" to null, parseTeamGroupDeepLink("team_group:child:ch_123:1"))
+        assertEquals(listOf("team_limit" to "child:ch_123"), resolveInboxDeepLinkTargets("proactive_alert", "team_group:child:ch_123:1"))
+
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        var inboxMode = "403"
+        var teamGroupStatus = HttpStatusCode.OK
+        val sgFound = sampleGroup(id = "child:ch_123", title = "Ungrouped child")
+
+        val engine = MockEngine(
+            MockEngineConfig().apply {
+                this.dispatcher = dispatcher
+                addHandler { req ->
+                    val path = req.url.encodedPath
+                    when {
+                        path.startsWith("/v1/app/inbox/items/team_limit/") -> when (inboxMode) {
+                            "403" -> respond("""{"error":"capability_denied","message":"denied"}""", HttpStatusCode.Forbidden, jsonHeaders)
+                            "offline" -> throw RuntimeException("network offline")
+                            else -> respond("""{"error":"not_found"}""", HttpStatusCode.NotFound, jsonHeaders)
+                        }
+                        path == "/v1/app/team/groups/child%3Ach_123" || path == "/v1/app/team/groups/child:ch_123" -> {
+                            when (teamGroupStatus) {
+                                HttpStatusCode.OK -> respond(AuraWireJson.encodeToString(TeamGroup.serializer(), sgFound), HttpStatusCode.OK, jsonHeaders)
+                                HttpStatusCode.Forbidden -> respond("""{"error":"forbidden","message":"forbidden"}""", HttpStatusCode.Forbidden, jsonHeaders)
+                                else -> respond("""{"error":"not_found","message":"missing"}""", HttpStatusCode.NotFound, jsonHeaders)
+                            }
+                        }
+                        path == "/v1/app/team/groups/sg_missing" -> respond("""{"error":"not_found"}""", HttpStatusCode.NotFound, jsonHeaders)
+                        path == "/v1/app/team/groups/sg_forbidden" -> respond("""{"error":"forbidden"}""", HttpStatusCode.Forbidden, jsonHeaders)
+                        path == "/v1/app/team/groups" -> respond("""{"generated_at":"2026-12-27T10:00:00Z","groups":[]}""", HttpStatusCode.OK, jsonHeaders)
+                        path.startsWith("/v1/app/team/tasks/") -> respond(
+                            """{"group_id":"child:ch_123","task":${AuraWireJson.encodeToString(TeamTask.serializer(), sgFound.tasks.first())},"asked":"","output":"","events":[]}""",
+                            HttpStatusCode.OK,
+                            jsonHeaders,
+                        )
+                        else -> respond("""{"sessions":[],"approvals":[],"clarifications":[],"items":[]}""", HttpStatusCode.OK, jsonHeaders)
+                    }
+                }
+            },
+        )
+        val controller = buildController(engine)
+        controller.start()
+        runCurrent()
+
+        // proactive_alert on 403 capability_denied falls back cleanly to Team and opens child:ch_123
+        inboxMode = "403"
+        controller.handleDeepLink("proactive_alert", "team_group:child:ch_123:1")
+        runCurrent()
+        assertEquals(AppRoute.TEAM, controller.state.value.route)
+        assertEquals("child:ch_123", controller.state.value.team.selectedTask?.groupId)
+        assertNull(controller.state.value.team.deepLinkError)
+
+        // proactive_alert on offline error also falls back to Team cleanly
+        inboxMode = "offline"
+        controller.handleDeepLink("proactive_alert", "team_group:child:ch_123:1")
+        runCurrent()
+        assertEquals(AppRoute.TEAM, controller.state.value.route)
+        assertEquals("child:ch_123", controller.state.value.team.selectedTask?.groupId)
+
+        // Missing or forbidden group sets clear deepLinkError instead of silently failing
+        controller.handleDeepLink("team_group", "team_group:sg_missing:1")
+        runCurrent()
+        assertEquals(AppRoute.TEAM, controller.state.value.route)
+        assertEquals("This work is no longer available.", controller.state.value.team.deepLinkError)
+
+        controller.handleDeepLink("team_group", "team_group:sg_forbidden:1")
+        runCurrent()
+        assertEquals("You don't have permission to open that work.", controller.state.value.team.deepLinkError)
+    }
+
+    @Test
+    fun inputsPreserveDraftOnFailureAndTimezoneOrDeletedGroupsClearAuthoritatively() = runTest(UnconfinedTestDispatcher()) {
+        val localStore = FakeLocalStore()
+        localStore.teamSnapshot = TeamCachedSnapshot(
+            generatedAt = "2026-12-27T09:00:00Z",
+            groups = listOf(sampleGroup(id = "sg_deleted", sessionId = "main/app/s1")),
+            ownerTimezone = "Asia/Jakarta",
+            updatedAtMs = 1_000L,
+        )
+        var failAnswer = true
+        var failFollowUp = true
+        var serverTimezone = "Asia/Jakarta"
+        var returnEmptyForSession = false
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val engine = MockEngine(
+            MockEngineConfig().apply {
+                this.dispatcher = dispatcher
+                addHandler { req ->
+                    val path = req.url.encodedPath
+                    when {
+                        path == "/v1/app/sessions" -> respond("""{"sessions":[{"id":"main/app/s1","title":"Main"}]}""", HttpStatusCode.OK, jsonHeaders)
+                        path == "/v1/app/memory" -> respond("""{"about":{"timezone":"$serverTimezone"}}""", HttpStatusCode.OK, jsonHeaders)
+                        path == "/v1/app/team/groups" -> {
+                            val sessionParam = req.url.parameters["session_id"]
+                            if (sessionParam == "main/app/s1" && returnEmptyForSession) {
+                                respond("""{"generated_at":"2026-12-27T11:00:00Z","groups":[]}""", HttpStatusCode.OK, jsonHeaders)
+                            } else if (returnEmptyForSession) {
+                                respond("""{"generated_at":"2026-12-27T11:00:00Z","groups":[]}""", HttpStatusCode.OK, jsonHeaders)
+                            } else {
+                                respond(
+                                    """{"generated_at":"2026-12-27T10:00:00Z","groups":[${AuraWireJson.encodeToString(TeamGroup.serializer(), sampleGroup(id = "sg_deleted", sessionId = "main/app/s1"))}]}""",
+                                    HttpStatusCode.OK,
+                                    jsonHeaders,
+                                )
+                            }
+                        }
+                        path == "/v1/app/clarifications/tok_q1/answer" -> {
+                            if (failAnswer) {
+                                respond("""{"error":"rate_limited"}""", HttpStatusCode.TooManyRequests, jsonHeaders)
+                            } else {
+                                respond("""{"clarification":{"token_id":"tok_q1","kind":"staff","state":"answered"},"terminal":true}""", HttpStatusCode.OK, jsonHeaders)
+                            }
+                        }
+                        path == "/v1/app/operations/staff.message" -> {
+                            if (failFollowUp) {
+                                respond("""{"error":"unavailable"}""", HttpStatusCode.ServiceUnavailable, jsonHeaders)
+                            } else {
+                                respond("""{"kind":"operation","operation_id":"staff.message","performed":true,"data":{}}""", HttpStatusCode.OK, jsonHeaders)
+                            }
+                        }
+                        else -> respond("""{"approvals":[],"clarifications":[],"items":[]}""", HttpStatusCode.OK, jsonHeaders)
+                    }
+                }
+            },
+        )
+        val controller = buildController(engine, localStore)
+        controller.start()
+        runCurrent()
+        assertEquals("Asia/Jakarta", controller.state.value.team.ownerTimezone)
+
+        // Failed answer and follow-up do not increment sent sequences so user input stays preserved
+        val group = sampleGroup(id = "sg_deleted", sessionId = "main/app/s1")
+        controller.answerTeamQuestion(group, "tok_q1", "Keep this draft")
+        runCurrent()
+        assertNull(controller.state.value.team.questionAnswerSeqByToken["tok_q1"])
+        assertNotNull(controller.state.value.team.actionErrorsByGroup["sg_deleted"])
+
+        controller.messageTeamTask(group, "ch_1", "Keep this follow-up", interrupt = false)
+        runCurrent()
+        assertNull(controller.state.value.team.followUpSentSeqByChild["ch_1"])
+
+        // When they succeed, sequences increment so UI clears inputs
+        failAnswer = false
+        failFollowUp = false
+        controller.answerTeamQuestion(group, "tok_q1", "Keep this draft")
+        runCurrent()
+        assertEquals(1, controller.state.value.team.questionAnswerSeqByToken["tok_q1"])
+
+        controller.messageTeamTask(group, "ch_1", "Keep this follow-up", interrupt = false)
+        runCurrent()
+        assertEquals(1, controller.state.value.team.followUpSentSeqByChild["ch_1"])
+
+        // Clearing owner.timezone on server resets ownerTimezone to null and persists
+        serverTimezone = ""
+        controller.handleHubFrame(HubFrame(stream = "system", type = "memory.changed"))
+        runCurrent()
+        assertNull(controller.state.value.team.ownerTimezone)
+        assertNull(localStore.teamSnapshot?.ownerTimezone)
+
+        // Authoritative empty session response removes deleted group instead of retaining it forever
+        returnEmptyForSession = true
+        controller.refreshTeamGroups()
+        runCurrent()
+        assertTrue(controller.state.value.team.groups.none { it.id == "sg_deleted" })
     }
 }

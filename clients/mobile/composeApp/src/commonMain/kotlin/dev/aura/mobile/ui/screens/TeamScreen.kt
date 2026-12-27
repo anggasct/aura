@@ -89,6 +89,10 @@ fun TeamScreen(
     state: AuraUiState,
     callbacks: TeamScreenCallbacks,
 ) {
+    DisposableEffect(Unit) {
+        onDispose { callbacks.onResetShowAllFinished() }
+    }
+
     val team = state.team
     if (team.selectedTask != null) {
         TeamTaskDetailScreen(
@@ -99,13 +103,10 @@ fun TeamScreen(
     }
 
     val colors = LocalAuraColors.current
+    val canDecideApprovals = state.hasApprovalsCapability && !state.inbox.noApprovalsPermission
     val effectiveTimezone = remember(team.ownerTimezone) { resolveOwnerTimeZone(team.ownerTimezone) }
     var todayDateKey by remember(effectiveTimezone) {
         mutableStateOf(calendarDateKeyInTimeZone(currentEpochMillis(), effectiveTimezone))
-    }
-
-    DisposableEffect(Unit) {
-        onDispose { callbacks.onResetShowAllFinished() }
     }
 
     LaunchedEffect(effectiveTimezone, todayDateKey, team.foregroundTick) {
@@ -201,6 +202,12 @@ fun TeamScreen(
             contentPadding = PaddingValues(horizontal = AuraSpacing.Lg, vertical = AuraSpacing.Lg),
             verticalArrangement = Arrangement.spacedBy(AuraSpacing.Md),
         ) {
+            if (team.deepLinkError != null) {
+                item(key = "deep-link-error") {
+                    TeamActionErrorBanner(message = team.deepLinkError)
+                }
+            }
+
             if (team.stopAllError != null) {
                 item(key = "stop-all-error") {
                     TeamActionErrorBanner(message = team.stopAllError.userMessage)
@@ -269,6 +276,8 @@ fun TeamScreen(
                                 group = group,
                                 callbacks = callbacks.cardCallbacks,
                                 approvals = state.approvals,
+                                canDecideApprovals = canDecideApprovals,
+                                questionAnswerSeqByToken = team.questionAnswerSeqByToken,
                                 busyActionKey = team.busyActionKey,
                                 actionError = team.actionErrorsByGroup[group.id],
                                 inlinePrivateOutput = team.inlinePrivateOutputs[group.id],
@@ -287,6 +296,8 @@ fun TeamScreen(
                                 group = group,
                                 callbacks = callbacks.cardCallbacks,
                                 approvals = state.approvals,
+                                canDecideApprovals = canDecideApprovals,
+                                questionAnswerSeqByToken = team.questionAnswerSeqByToken,
                                 busyActionKey = team.busyActionKey,
                                 actionError = team.actionErrorsByGroup[group.id],
                                 inlinePrivateOutput = team.inlinePrivateOutputs[group.id],
@@ -305,6 +316,8 @@ fun TeamScreen(
                                 group = group,
                                 callbacks = callbacks.cardCallbacks,
                                 approvals = state.approvals,
+                                canDecideApprovals = canDecideApprovals,
+                                questionAnswerSeqByToken = team.questionAnswerSeqByToken,
                                 busyActionKey = team.busyActionKey,
                                 actionError = team.actionErrorsByGroup[group.id],
                                 inlinePrivateOutput = team.inlinePrivateOutputs[group.id],

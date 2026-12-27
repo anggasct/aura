@@ -3,6 +3,7 @@ package dev.aura.mobile.ui.state
 import androidx.compose.runtime.Immutable
 import dev.aura.mobile.network.ClientRuntimeInfo
 import dev.aura.mobile.protocol.AppApiException
+import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.ChildDiffOutput
 import dev.aura.mobile.protocol.CommandResponsePayload
 import dev.aura.mobile.protocol.SessionSummary
@@ -13,6 +14,7 @@ import dev.aura.mobile.protocol.TeamTask
 import dev.aura.mobile.protocol.TeamTaskDetailResponse
 import dev.aura.mobile.protocol.TeamTaskError
 import dev.aura.mobile.protocol.TurnEventExtractor
+import dev.aura.mobile.protocol.sanitizeUntrustedDisplay
 import dev.aura.mobile.ui.components.WorkCardCheckStatus
 import dev.aura.mobile.ui.components.WorkCardState
 import dev.aura.mobile.ui.components.WorkTaskState
@@ -308,9 +310,30 @@ fun extractChildIdFromSyntheticGroup(groupId: String): String? {
     return groupId.removePrefix("child:").trim().takeIf { it.isNotEmpty() }
 }
 
+private val INVISIBLE_TEAM_FORMAT_CHARS = setOf(
+    '\u00AD', '\u200B', '\u200C', '\u200D', '\u2028', '\u2029', '\uFEFF',
+)
+
+fun sanitizeTeamText(raw: String?, maxChars: Int = 512): String {
+    if (raw.isNullOrEmpty() || maxChars <= 0) return ""
+    val flattened = buildString(raw.length) {
+        for (ch in raw) {
+            val code = ch.code
+            if (ch in INVISIBLE_TEAM_FORMAT_CHARS || code in 0x2060..0x2065) continue
+            append(if (ch == '\r' || ch == '\n') ' ' else ch)
+        }
+    }
+    return sanitizeUntrustedDisplay(flattened, maxChars)
+}
+
+fun sanitizeTeamMultiline(raw: String?, maxChars: Int = 16_000): String {
+    if (raw.isNullOrEmpty() || maxChars <= 0) return ""
+    return escapeVisibleInboxDisplayText(raw, maxChars)
+}
+
 fun visibleTaskPersonaName(task: TeamTask): String? {
     if (task.persona.isBuiltin) return null
-    val name = task.persona.name.trim()
+    val name = sanitizeTeamText(task.persona.name, 80)
     if (name.isEmpty() || BANNED_TEAM_EVERYDAY_REGEX.containsMatchIn(name)) return null
     return name
 }
@@ -373,7 +396,7 @@ fun formatTeamErrorMessage(err: TeamTaskError?): FormattedTeamErrorMessage {
     val code = err.code.trim().lowercase()
     val knownFallback = KNOWN_TEAM_ERROR_MESSAGES[code]
         ?: return FormattedTeamErrorMessage(text = "Something went wrong", isUnknownCode = true)
-    val msg = err.message.trim()
+    val msg = sanitizeTeamText(err.message, 400)
     if (msg.isNotEmpty() && !BANNED_TEAM_EVERYDAY_REGEX.containsMatchIn(msg)) {
         return FormattedTeamErrorMessage(text = msg, isUnknownCode = false)
     }
@@ -522,11 +545,12 @@ fun describeTeamGroup(group: TeamGroup): TeamGroupPresentation {
         val unfinished = tasks
             .filter { it.state != "done" }
             .map { t ->
+                val safeTitle = sanitizeTeamText(t.title, 160).ifBlank { "Task ${t.position}" }
                 when {
-                    t.error != null -> "${t.title}: ${formatTeamErrorMessage(t.error).text}"
-                    t.state == "skipped" -> "${t.title}: skipped after an earlier step stopped."
-                    t.state == "cancelled" -> "${t.title}: stopped before finishing."
-                    else -> "${t.title}: did not finish."
+                    t.error != null -> "$safeTitle: ${formatTeamErrorMessage(t.error).text}"
+                    t.state == "skipped" -> "$safeTitle: skipped after an earlier step stopped."
+                    t.state == "cancelled" -> "$safeTitle: stopped before finishing."
+                    else -> "$safeTitle: did not finish."
                 }
             }
         val label = "$done of $total parts are ready"
@@ -543,8 +567,9 @@ fun describeTeamGroup(group: TeamGroup): TeamGroupPresentation {
         val reasons = tasks
             .filter { it.error != null || it.state == "failed" }
             .map { t ->
+                val safeTitle = sanitizeTeamText(t.title, 160).ifBlank { "Task ${t.position}" }
                 val msg = if (t.error != null) formatTeamErrorMessage(t.error).text else "Something went wrong"
-                if (tasks.size > 1) "${t.title}: $msg" else msg
+                if (tasks.size > 1) "$safeTitle: $msg" else msg
             }
         return TeamGroupPresentation(
             cardState = WorkCardState.Failed,
@@ -556,7 +581,9 @@ fun describeTeamGroup(group: TeamGroup): TeamGroupPresentation {
     }
 
     if (state == "cancelled") {
-        val kept = tasks.filter { it.state == "done" }.map { it.title }
+        val kept = tasks
+            .filter { it.state == "done" }
+            .mapNotNull { sanitizeTeamText(it.title, 160).takeIf { s -> s.isNotEmpty() } }
         val summary = if (kept.isNotEmpty()) {
             "Kept: ${kept.joinToString(", ")}."
         } else {
@@ -611,7 +638,7 @@ fun findGroupAttention(group: TeamGroup): GroupAttentionSummary? {
         if (q != null) {
             return GroupAttentionSummary(
                 kind = "question",
-                prompt = q.text,
+                prompt = sanitizeTeamText(q.text, 400),
                 personaName = visibleTaskPersonaName(task),
                 taskPosition = task.position,
                 tokenId = q.tokenId,
@@ -621,7 +648,7 @@ fun findGroupAttention(group: TeamGroup): GroupAttentionSummary? {
         if (a != null) {
             return GroupAttentionSummary(
                 kind = "approval",
-                prompt = a.summary,
+                prompt = sanitizeTeamText(a.summary, 400),
                 personaName = visibleTaskPersonaName(task),
                 taskPosition = task.position,
                 tokenId = a.tokenId,
@@ -671,12 +698,55 @@ fun resolveTeamSessionTitle(
     groupSessionTitle: String?,
     sessions: List<SessionSummary>,
 ): String {
-    val fromGroup = groupSessionTitle?.trim().orEmpty()
+    val fromGroup = sanitizeTeamText(groupSessionTitle, 160)
     if (fromGroup.isNotEmpty()) return fromGroup
     val found = sessions.firstOrNull { it.id == sessionId }
-    val fromSession = found?.title?.trim().orEmpty()
+    val fromSession = sanitizeTeamText(found?.title, 160)
     if (fromSession.isNotEmpty()) return fromSession
     return "another chat"
+}
+
+@Immutable
+data class TeamApprovalPolicy(
+    val canDecide: Boolean,
+    val tainted: Boolean,
+    val taintWarning: String?,
+    val requiresFullInspection: Boolean,
+    val directAllowEnabled: Boolean,
+)
+
+fun evaluateTeamApprovalPolicy(
+    fullCard: ApprovalCardView?,
+    groupTainted: Boolean,
+    canDecideApprovals: Boolean,
+): TeamApprovalPolicy {
+    val rawSource = sanitizeTeamText(fullCard?.taintSource, 120)
+    val tainted = groupTainted || rawSource.isNotEmpty()
+    val taintWarning = when {
+        rawSource.isNotEmpty() -> "Outside content ($rawSource) was in this chat — check carefully before allowing."
+        tainted -> "Outside content was in this chat — check carefully before allowing."
+        else -> null
+    }
+    val requiresFullInspection = fullCard == null || fullCard.fullViewRequired
+    val directAllowEnabled = canDecideApprovals && !requiresFullInspection
+    return TeamApprovalPolicy(
+        canDecide = canDecideApprovals,
+        tainted = tainted,
+        taintWarning = taintWarning,
+        requiresFullInspection = requiresFullInspection,
+        directAllowEnabled = directAllowEnabled,
+    )
+}
+
+private val TRAILING_ROUND_SUFFIX_REGEX = Regex(""":[0-9]+$""")
+
+fun extractTeamGroupIdFromRef(rawRef: String): String? {
+    val clean = rawRef.trim()
+    if (!clean.startsWith("team_group:")) return null
+    val rest = clean.removePrefix("team_group:").trim()
+    if (rest.isEmpty()) return null
+    val stripped = TRAILING_ROUND_SUFFIX_REGEX.replace(rest, "").trim()
+    return stripped.takeIf { it.isNotEmpty() }
 }
 
 fun extractCommandDelegatedGroupId(payload: CommandResponsePayload): String? {
@@ -697,9 +767,8 @@ fun parseTeamGroupDeepLink(refId: String): Pair<String, Int?>? {
     val clean = refId.trim()
     if (clean.isEmpty()) return null
     if (clean.startsWith("team_group:")) {
-        val rest = clean.removePrefix("team_group:")
-        val groupId = rest.substringBefore(':').trim()
-        return if (groupId.isNotEmpty()) groupId to null else null
+        val groupId = extractTeamGroupIdFromRef(clean)
+        return if (groupId != null) groupId to null else null
     }
     val slashIdx = clean.indexOf('/')
     if (slashIdx > 0 && slashIdx < clean.lastIndex) {
@@ -820,8 +889,11 @@ data class TeamUiState(
     val busyActionKey: String? = null,
     val stoppingAll: Boolean = false,
     val stopAllError: FormattedTeamActionError? = null,
+    val deepLinkError: String? = null,
     val actionErrorsByGroup: Map<String, FormattedTeamActionError> = emptyMap(),
     val inlinePrivateOutputs: Map<String, TeamInlinePrivateOutput> = emptyMap(),
+    val questionAnswerSeqByToken: Map<String, Int> = emptyMap(),
+    val followUpSentSeqByChild: Map<String, Int> = emptyMap(),
     val highlightedGroupId: String? = null,
     val diffSheet: TeamDiffSheetState? = null,
     val showAllFinished: Boolean = false,

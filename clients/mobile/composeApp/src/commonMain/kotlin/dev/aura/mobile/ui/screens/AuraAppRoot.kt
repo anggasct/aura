@@ -172,6 +172,7 @@ private fun buildTeamWorkCardCallbacks(
     onRetryGroup = { group -> controller.retryTeamGroup(group) },
     onAnswerQuestion = { group, tokenId, answer -> controller.answerTeamQuestion(group, tokenId, answer) },
     onResolveApproval = { group, tokenId, action -> controller.resolveTeamApproval(group, tokenId, action) },
+    onInspectApproval = { tokenId -> controller.inspectApproval(tokenId) },
     onMergeChanges = { group, childId, strategy -> controller.mergeTeamChanges(group, childId, strategy) },
     onInspectChanges = { group, task -> controller.inspectTeamChanges(group, task) },
     onDiscardChanges = { group, childId -> controller.discardTeamChanges(group, childId) },

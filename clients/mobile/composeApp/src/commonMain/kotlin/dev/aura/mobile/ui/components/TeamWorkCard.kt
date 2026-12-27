@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -23,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,8 +35,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.aura.mobile.protocol.ApprovalCardView
@@ -42,9 +48,11 @@ import dev.aura.mobile.protocol.TeamGroup
 import dev.aura.mobile.protocol.TeamTask
 import dev.aura.mobile.ui.icons.AuraIcons
 import dev.aura.mobile.ui.state.FormattedTeamActionError
+import dev.aura.mobile.ui.state.InboxCopy
 import dev.aura.mobile.ui.state.TeamDiffSheetState
 import dev.aura.mobile.ui.state.TeamInlinePrivateOutput
 import dev.aura.mobile.ui.state.describeTeamGroup
+import dev.aura.mobile.ui.state.evaluateTeamApprovalPolicy
 import dev.aura.mobile.ui.state.findGroupAttention
 import dev.aura.mobile.ui.state.formatTeamCheckStatus
 import dev.aura.mobile.ui.state.formatTeamDuration
@@ -55,6 +63,8 @@ import dev.aura.mobile.ui.state.isSettledTeamGroup
 import dev.aura.mobile.ui.state.isSyntheticChildGroup
 import dev.aura.mobile.ui.state.mapTeamTaskState
 import dev.aura.mobile.ui.state.resolveTeamSessionTitle
+import dev.aura.mobile.ui.state.sanitizeTeamMultiline
+import dev.aura.mobile.ui.state.sanitizeTeamText
 import dev.aura.mobile.ui.state.visibleTaskPersonaName
 import dev.aura.mobile.ui.theme.AuraIconSize
 import dev.aura.mobile.ui.theme.AuraRadius
@@ -73,6 +83,7 @@ data class TeamWorkCardCallbacks(
     val onRetryGroup: (TeamGroup) -> Unit = {},
     val onAnswerQuestion: (group: TeamGroup, tokenId: String, answer: String) -> Unit = { _, _, _ -> },
     val onResolveApproval: (group: TeamGroup, tokenId: String, action: String) -> Unit = { _, _, _ -> },
+    val onInspectApproval: (tokenId: String) -> Unit = {},
     val onMergeChanges: (group: TeamGroup, childId: String, strategy: String) -> Unit = { _, _, _ -> },
     val onInspectChanges: (group: TeamGroup, task: TeamTask) -> Unit = { _, _ -> },
     val onDiscardChanges: (group: TeamGroup, childId: String) -> Unit = { _, _ -> },
@@ -101,6 +112,8 @@ private fun buildTeamWorkCardModel(
 
     val mappedTasks = tasks.map { task ->
         val personaName = visibleTaskPersonaName(task)
+        val safeTaskTitle = sanitizeTeamText(task.title, 160).ifBlank { "Task ${task.position}" }
+        val safePreview = sanitizeTeamText(task.preview, 400)
         val errInfo = task.error?.let { formatTeamErrorMessage(it) }
         val detail = when {
             errInfo != null && errInfo.text.isNotBlank() -> errInfo.text
@@ -117,12 +130,12 @@ private fun buildTeamWorkCardModel(
                 if (n > 0) "$n ${if (n == 1) "file" else "files"} changed, in a separate copy" else "Changes ready"
             }
             task.isPrivate && task.state == "done" -> "Saved locally"
-            task.preview.isNotBlank() && !task.isPrivate -> task.preview
+            safePreview.isNotBlank() && !task.isPrivate -> safePreview
             else -> null
         }
         WorkCardTask(
             id = "${group.id}-${task.position}",
-            title = task.title,
+            title = safeTaskTitle,
             state = mapTeamTaskState(task),
             personaName = personaName,
             detail = detail,
@@ -235,27 +248,30 @@ private fun buildTeamWorkCardModel(
         elapsed.isNotBlank() -> elapsed
         else -> null
     }
+    val safeGroupTitle = sanitizeTeamText(group.title, 240)
+    val safeSessionTitle = sanitizeTeamText(group.sessionTitle, 160)
+    val safeCheckSummary = sanitizeTeamText(group.check.summary, 600)
     val progressParts = buildList {
-        if (showSessionName && group.sessionTitle.isNotBlank()) add(group.sessionTitle)
+        if (showSessionName && safeSessionTitle.isNotBlank()) add(safeSessionTitle)
         if (group.counts.total > 1 && groupState == "working") add("$doneCount of ${group.counts.total} done")
     }
     val progressLabel = progressParts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 
     val model = WorkCardModel(
-        title = group.title.ifBlank { presentation.headline },
+        title = safeGroupTitle.ifBlank { presentation.headline },
         state = presentation.cardState,
         stateLabel = presentation.stateLabel,
         summary = presentation.summary.takeIf { it.isNotBlank() },
         progressLabel = progressLabel,
         costLabel = costLabel,
         checkStatus = checkStatus,
-        checkSummary = group.check.summary.takeIf { it.isNotBlank() },
+        checkSummary = safeCheckSummary.takeIf { it.isNotBlank() },
         isPrivate = allPrivate,
         tasks = mappedTasks,
         headerAction = callbacks.onOpenTask?.let { open ->
             WorkCardHeaderAction(
                 label = "Details",
-                contentDescription = "Open details for ${group.title.ifBlank { "work" }}",
+                contentDescription = "Open details for ${safeGroupTitle.ifBlank { "work" }}",
                 onClick = { open(group.id, firstPosition) },
             )
         },
@@ -270,6 +286,8 @@ fun TeamWorkCard(
     group: TeamGroup,
     callbacks: TeamWorkCardCallbacks,
     approvals: List<ApprovalCardView> = emptyList(),
+    canDecideApprovals: Boolean = true,
+    questionAnswerSeqByToken: Map<String, Int> = emptyMap(),
     busyActionKey: String? = null,
     actionError: FormattedTeamActionError? = null,
     inlinePrivateOutput: TeamInlinePrivateOutput? = null,
@@ -298,6 +316,8 @@ fun TeamWorkCard(
             group = group,
             callbacks = callbacks,
             approvals = approvals,
+            canDecideApprovals = canDecideApprovals,
+            questionAnswerSeqByToken = questionAnswerSeqByToken,
             busyActionKey = busyActionKey,
             actionError = actionError,
             inlinePrivateOutput = inlinePrivateOutput,
@@ -311,6 +331,8 @@ private fun TeamWorkCardAttachments(
     group: TeamGroup,
     callbacks: TeamWorkCardCallbacks,
     approvals: List<ApprovalCardView>,
+    canDecideApprovals: Boolean,
+    questionAnswerSeqByToken: Map<String, Int>,
     busyActionKey: String?,
     actionError: FormattedTeamActionError?,
     inlinePrivateOutput: TeamInlinePrivateOutput?,
@@ -324,11 +346,14 @@ private fun TeamWorkCardAttachments(
         !actionError?.rawDetail.isNullOrBlank()
 
     group.tasks.forEach { task ->
+        val safeTaskTitle = sanitizeTeamText(task.title, 160).ifBlank { "Task ${task.position}" }
         val q = task.question
         if (q != null) {
             TeamQuestionBlock(
-                questionText = q.text,
-                sourceName = visibleTaskPersonaName(task) ?: task.title,
+                tokenId = q.tokenId,
+                questionText = sanitizeTeamText(q.text, 1000),
+                sourceName = visibleTaskPersonaName(task) ?: safeTaskTitle,
+                sentSeq = questionAnswerSeqByToken[q.tokenId] ?: 0,
                 busy = busyActionKey == "answer:${q.tokenId}",
                 disabled = isAnyBusy && busyActionKey != "answer:${q.tokenId}",
                 onSubmit = { answer -> callbacks.onAnswerQuestion(group, q.tokenId, answer) },
@@ -337,21 +362,31 @@ private fun TeamWorkCardAttachments(
         val a = task.approval
         if (a != null) {
             val fullCard = approvals.firstOrNull { it.tokenId == a.tokenId }
+            val policy = evaluateTeamApprovalPolicy(
+                fullCard = fullCard,
+                groupTainted = group.tainted,
+                canDecideApprovals = canDecideApprovals,
+            )
             TeamApprovalBlock(
-                title = fullCard?.ask?.title?.takeIf { it.isNotBlank() } ?: a.summary,
-                body = fullCard?.ask?.detail?.takeIf { it.isNotBlank() },
-                sourceName = visibleTaskPersonaName(task) ?: task.title,
+                title = sanitizeTeamText(fullCard?.ask?.title, 400).ifBlank { sanitizeTeamText(a.summary, 400) },
+                body = sanitizeTeamText(fullCard?.ask?.detail, 1000).takeIf { it.isNotBlank() },
+                sourceName = visibleTaskPersonaName(task) ?: safeTaskTitle,
+                canDecide = policy.canDecide,
+                taintWarning = policy.taintWarning,
+                requiresFullInspection = policy.requiresFullInspection,
                 allowBusy = busyActionKey == "approval:${a.tokenId}:approve",
                 denyBusy = busyActionKey == "approval:${a.tokenId}:reject",
                 disabled = isAnyBusy && busyActionKey?.startsWith("approval:${a.tokenId}:") != true,
                 onAllow = { callbacks.onResolveApproval(group, a.tokenId, "approve") },
                 onDeny = { callbacks.onResolveApproval(group, a.tokenId, "reject") },
+                onShowEverything = { callbacks.onInspectApproval(a.tokenId) },
             )
         }
         if (task.changes.state == "ready" && task.childId.isNotBlank()) {
             TeamChangesActionsBlock(
                 files = task.changes.files,
                 hasBranch = task.changes.branch.isNotBlank(),
+                canDecide = canDecideApprovals,
                 mergeBusy = busyActionKey == "merge:${task.childId}",
                 discardBusy = busyActionKey == "discard:${task.childId}",
                 disabled = isAnyBusy && busyActionKey?.endsWith(":${task.childId}") != true,
@@ -384,16 +419,31 @@ private fun TeamWorkCardAttachments(
 
 @Composable
 fun TeamQuestionBlock(
+    tokenId: String,
     questionText: String,
     sourceName: String,
+    sentSeq: Int = 0,
     busy: Boolean,
     disabled: Boolean = false,
     onSubmit: (String) -> Unit,
 ) {
     val colors = LocalAuraColors.current
-    var draft by remember(questionText) { mutableStateOf("") }
+    val safeQuestion = sanitizeTeamText(questionText, 1000)
+    val safeSource = sanitizeTeamText(sourceName, 160)
+    var draft by remember(tokenId) { mutableStateOf("") }
+    LaunchedEffect(tokenId, sentSeq) {
+        if (sentSeq > 0) {
+            draft = ""
+        }
+    }
     val locked = busy || disabled
     val shape = RoundedCornerShape(AuraRadius.Md)
+    val submitDraft: () -> Unit = {
+        val clean = draft.trim()
+        if (clean.isNotEmpty() && !locked) {
+            onSubmit(clean)
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -402,8 +452,8 @@ fun TeamQuestionBlock(
         AttentionCard(
             model = AttentionCardModel(
                 kind = AttentionCardKind.Question,
-                title = questionText,
-                source = sourceName,
+                title = safeQuestion,
+                source = safeSource,
             ),
         )
         Row(
@@ -435,7 +485,11 @@ fun TeamQuestionBlock(
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.ink),
                     cursorBrush = SolidColor(colors.ink),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { submitDraft() }),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = "Write your answer" },
                 )
             }
             AuraButton(
@@ -446,13 +500,7 @@ fun TeamQuestionBlock(
                     busy = busy,
                     disabled = disabled || draft.trim().isEmpty(),
                 ),
-                onClick = {
-                    val clean = draft.trim()
-                    if (clean.isNotEmpty() && !locked) {
-                        onSubmit(clean)
-                        draft = ""
-                    }
-                },
+                onClick = submitDraft,
             )
         }
     }
@@ -463,25 +511,40 @@ fun TeamApprovalBlock(
     title: String,
     body: String?,
     sourceName: String,
+    canDecide: Boolean = true,
+    taintWarning: String? = null,
+    requiresFullInspection: Boolean = false,
     allowBusy: Boolean,
     denyBusy: Boolean,
     disabled: Boolean = false,
     onAllow: () -> Unit,
     onDeny: () -> Unit,
+    onShowEverything: (() -> Unit)? = null,
 ) {
-    AttentionCard(
-        model = AttentionCardModel(
-            kind = AttentionCardKind.Permission,
-            title = title,
-            body = body,
-            source = sourceName,
-            primaryAction = AttentionAction(
-                label = "Allow",
-                busy = allowBusy,
-                disabled = disabled || denyBusy,
-                onClick = onAllow,
-            ),
-            secondaryActions = listOf(
+    val safeTitle = sanitizeTeamText(title, 400)
+    val safeBody = body?.let { sanitizeTeamText(it, 1000) }?.takeIf { it.isNotBlank() }
+    val safeSource = sanitizeTeamText(sourceName, 160)
+    val details = listOfNotNull(taintWarning?.takeIf { it.isNotBlank() })
+    val helperText = when {
+        !canDecide -> InboxCopy.DECIDE_ON_COMPUTER
+        requiresFullInspection -> "Review the full request before allowing."
+        else -> null
+    }
+    val secondaryActions = if (!canDecide) {
+        emptyList()
+    } else {
+        buildList {
+            if (requiresFullInspection && onShowEverything != null) {
+                add(
+                    AttentionSecondaryAction(
+                        label = "Show everything",
+                        style = AttentionSecondaryStyle.Line,
+                        disabled = disabled || allowBusy || denyBusy,
+                        onClick = onShowEverything,
+                    ),
+                )
+            }
+            add(
                 AttentionSecondaryAction(
                     label = "Don't allow",
                     style = AttentionSecondaryStyle.Line,
@@ -489,7 +552,29 @@ fun TeamApprovalBlock(
                     disabled = disabled || allowBusy,
                     onClick = onDeny,
                 ),
-            ),
+            )
+        }
+    }
+    AttentionCard(
+        model = AttentionCardModel(
+            kind = AttentionCardKind.Permission,
+            title = safeTitle,
+            body = safeBody,
+            source = safeSource,
+            details = details,
+            helperText = helperText,
+            primaryAction = if (canDecide) {
+                AttentionAction(
+                    label = "Allow",
+                    busy = allowBusy,
+                    disabled = disabled || denyBusy || requiresFullInspection,
+                    disabledReason = if (requiresFullInspection) "Show everything first" else null,
+                    onClick = onAllow,
+                )
+            } else {
+                null
+            },
+            secondaryActions = secondaryActions,
         ),
     )
 }
@@ -499,6 +584,7 @@ fun TeamApprovalBlock(
 fun TeamChangesActionsBlock(
     files: Int,
     hasBranch: Boolean,
+    canDecide: Boolean = true,
     mergeBusy: Boolean,
     discardBusy: Boolean,
     disabled: Boolean = false,
@@ -545,22 +631,31 @@ fun TeamChangesActionsBlock(
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.ink2,
             )
+            if (!canDecide) {
+                Text(
+                    text = InboxCopy.DECIDE_ON_COMPUTER,
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = colors.ink2,
+                )
+            }
         }
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
             verticalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
         ) {
-            AuraButton(
-                spec = AuraButtonSpec(
-                    label = "Use these changes",
-                    style = AuraButtonStyle.Solid,
-                    size = AuraButtonSize.Card,
-                    busy = mergeBusy,
-                    disabled = disabled || discardBusy,
-                ),
-                onClick = onMerge,
-            )
+            if (canDecide) {
+                AuraButton(
+                    spec = AuraButtonSpec(
+                        label = "Use these changes",
+                        style = AuraButtonStyle.Solid,
+                        size = AuraButtonSize.Card,
+                        busy = mergeBusy,
+                        disabled = disabled || discardBusy,
+                    ),
+                    onClick = onMerge,
+                )
+            }
             if (onSeeFirst != null && hasBranch) {
                 AuraButton(
                     spec = AuraButtonSpec(
@@ -572,16 +667,18 @@ fun TeamChangesActionsBlock(
                     onClick = onSeeFirst,
                 )
             }
-            AuraButton(
-                spec = AuraButtonSpec(
-                    label = "Throw away",
-                    style = AuraButtonStyle.Danger,
-                    size = AuraButtonSize.Card,
-                    busy = discardBusy,
-                    disabled = disabled || mergeBusy,
-                ),
-                onClick = onDiscard,
-            )
+            if (canDecide) {
+                AuraButton(
+                    spec = AuraButtonSpec(
+                        label = "Throw away",
+                        style = AuraButtonStyle.Danger,
+                        size = AuraButtonSize.Card,
+                        busy = discardBusy,
+                        disabled = disabled || mergeBusy,
+                    ),
+                    onClick = onDiscard,
+                )
+            }
         }
     }
 }
@@ -637,7 +734,7 @@ private fun TeamPrivateReaderCard(
             )
         }
         Text(
-            text = output.output,
+            text = sanitizeTeamMultiline(output.output, 16_000),
             style = MaterialTheme.typography.bodyMedium,
             color = colors.ink,
         )
@@ -698,6 +795,7 @@ private fun TeamTechnicalDetailsExpander(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = AuraTokens.Control.TouchMin)
+                .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
                 .clickable(role = Role.Button) { expanded = !expanded }
                 .padding(horizontal = AuraSpacing.Md, vertical = AuraSpacing.Sm),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -722,20 +820,23 @@ private fun TeamTechnicalDetailsExpander(
                 verticalArrangement = Arrangement.spacedBy(AuraSpacing.Xs),
             ) {
                 Text(
-                    text = "Group: ${group.id} (round ${group.round})",
+                    text = "Group: ${sanitizeTeamText(group.id, 128)} (round ${group.round})",
                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = monoFont),
                     color = colors.ink2,
                 )
                 failedWithError.forEach { task ->
+                    val safeTitle = sanitizeTeamText(task.title, 160).ifBlank { "Task ${task.position}" }
+                    val safeCode = sanitizeTeamText(task.error?.code, 80).ifBlank { "unknown" }
+                    val safeDetail = sanitizeTeamText(task.error?.message, 400).ifBlank { "no detail" }
                     Text(
-                        text = "${task.title}: ${task.error?.code?.ifBlank { "unknown" } ?: "unknown"} — ${task.error?.message?.ifBlank { "no detail" } ?: "no detail"}",
+                        text = "$safeTitle: $safeCode — $safeDetail",
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = monoFont),
                         color = colors.ink2,
                     )
                 }
                 if (!actionError?.rawDetail.isNullOrBlank()) {
                     Text(
-                        text = "Last error: ${actionError?.rawDetail}",
+                        text = "Last error: ${sanitizeTeamText(actionError?.rawDetail, 400)}",
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = monoFont),
                         color = colors.ink2,
                     )
@@ -763,10 +864,11 @@ fun OtherChatNotice(
         resolveTeamSessionTitle(first.sessionId, first.sessionTitle, sessions)
     }
     val extraCount = waitingGroups.size - 1
+    val safeFirstTitle = sanitizeTeamText(first.title, 200)
     val heading = when {
         attention != null && !attention.personaName.isNullOrBlank() -> "${attention.personaName}: ${attention.prompt}"
         attention != null -> attention.prompt
-        else -> "${first.title.ifBlank { "Work" }} needs you"
+        else -> "${safeFirstTitle.ifBlank { "Work" }} needs you"
     }
     val subline = if (extraCount > 0) "In $chatTitle · $extraCount more waiting" else "In $chatTitle"
     val actionLabel = if (attention?.kind == "limit" || attention?.kind == "approval") "Review" else "Answer"
@@ -851,7 +953,7 @@ fun TeamDiffSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = current.title.ifBlank { "Changes preview" },
+                    text = sanitizeTeamText(current.title, 200).ifBlank { "Changes preview" },
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.ink,
                     modifier = Modifier.weight(1f),
@@ -873,21 +975,23 @@ fun TeamDiffSheet(
                     AuraLoadError(
                         variant = AuraLoadErrorVariant.Failed,
                         title = "Couldn't load the changes",
-                        description = current.error,
+                        description = sanitizeTeamText(current.error, 400),
                     )
                 }
                 current.diff != null -> {
                     val diff = current.diff
-                    if (diff.diffStat.isNotBlank()) {
+                    val safeDiffStat = sanitizeTeamMultiline(diff.diffStat, 4_000)
+                    val safePatch = sanitizeTeamMultiline(diff.patch, 65_536)
+                    if (safeDiffStat.isNotBlank()) {
                         Text(
-                            text = diff.diffStat,
+                            text = safeDiffStat,
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = monoFont),
                             color = colors.ink2,
                         )
                     }
-                    if (diff.patch.isNotBlank()) {
+                    if (safePatch.isNotBlank()) {
                         AuraDiffCard(
-                            code = diff.patch,
+                            code = safePatch,
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = monoFont),
                             c = colors,
                             onCopyCode = onCopyDiff,
