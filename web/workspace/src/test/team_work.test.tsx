@@ -5,6 +5,7 @@ import manifestRaw from '../../../../testdata/golden/app-contracts.json?raw';
 import { App } from '../App';
 import { AuraApiError, AuraWorkspaceClient } from '../api/client';
 import type { ApprovalCard, SessionListItem, TeamGroup, TeamTask } from '../api/types';
+import { ChatWorkspace } from '../features/chat/ChatWorkspace';
 import { OtherChatNotice } from '../features/team/OtherChatNotice';
 import { TeamScreen } from '../features/team/TeamScreen';
 import { TeamTaskDetail } from '../features/team/TeamTaskDetail';
@@ -1544,5 +1545,87 @@ describe('Team Work contracts, monotonic sync, anchoring, notice, Team screen, a
     await waitFor(() => expect(screen.getByText('Signature missing on page 9')).toBeInTheDocument());
     expect(detailFetches).toBe(2);
     view2.unmount();
+  });
+
+  it('does not snap scroll to bottom when highlightedTeamGroupId clears or streaming continues after a jump', () => {
+    const origScrollTo = HTMLElement.prototype.scrollTo;
+    const scrollToSpy = vi.fn();
+    HTMLElement.prototype.scrollTo = scrollToSpy;
+    try {
+      const bridge = new MockRuntimeBridge(() => ({}));
+      const client = new AuraWorkspaceClient(bridge);
+      const group = makeGroup({ id: 'sg-jump', session_id: 'sess-jump' });
+      const baseProps = {
+        sessionId: 'sess-jump',
+        sessionTitle: 'Jump target',
+        personaName: 'Aura',
+        turnActive: false,
+        deliveryMode: 'queue' as const,
+        catalog: { commands: [], groups: [] },
+        projects: [],
+        activeProject: null,
+        nodeTargets: [],
+        onChangeProject: vi.fn(),
+        onOpenNewProject: vi.fn(),
+        onCheckNode: vi.fn(),
+        approvals: [],
+        clarifications: [],
+        talkOpen: false,
+        talkTranscripts: [],
+        inboundAudioFrame: null,
+        transport: null,
+        onChangeDeliveryMode: vi.fn().mockResolvedValue(undefined),
+        onUploadAttachment: vi.fn(),
+        onSubmit: vi.fn().mockResolvedValue(undefined),
+        onCancelTurn: vi.fn().mockResolvedValue(undefined),
+        onResolveApproval: vi.fn().mockResolvedValue(undefined),
+        onAnswerClarification: vi.fn().mockResolvedValue(undefined),
+        onOpenRewind: vi.fn(),
+        onToggleTalk: vi.fn(),
+        onCloseTalk: vi.fn(),
+        client,
+        teamGroups: [group],
+      };
+      const initialItems = [
+        { id: 'tw-1', role: 'team_work' as const, content: '', teamGroupId: 'sg-jump' },
+        { id: 'msg-1', role: 'assistant' as const, content: 'Working on it' },
+      ];
+
+      const view = render(
+        <ChatWorkspace {...baseProps} items={initialItems} highlightedTeamGroupId="sg-jump" />,
+      );
+      expect(scrollToSpy).not.toHaveBeenCalled();
+
+      view.rerender(
+        <ChatWorkspace {...baseProps} items={initialItems} highlightedTeamGroupId={null} />,
+      );
+      expect(scrollToSpy).not.toHaveBeenCalled();
+
+      view.rerender(
+        <ChatWorkspace
+          {...baseProps}
+          turnActive
+          items={[
+            initialItems[0],
+            { id: 'msg-1', role: 'assistant' as const, content: 'Working on it... more tokens' },
+          ]}
+          highlightedTeamGroupId={null}
+        />,
+      );
+      expect(scrollToSpy).not.toHaveBeenCalled();
+
+      view.rerender(
+        <ChatWorkspace
+          {...baseProps}
+          sessionId="sess-other"
+          items={[{ id: 'msg-2', role: 'assistant' as const, content: 'Other chat' }]}
+          highlightedTeamGroupId={null}
+        />,
+      );
+      expect(scrollToSpy).toHaveBeenCalled();
+      view.unmount();
+    } finally {
+      HTMLElement.prototype.scrollTo = origScrollTo;
+    }
   });
 });

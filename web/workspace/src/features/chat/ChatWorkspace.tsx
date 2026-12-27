@@ -975,6 +975,8 @@ export function ChatWorkspace({
   const endRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef(true);
   const programmaticScrollRef = useRef(false);
+  const highlightedTeamGroupIdRef = useRef(highlightedTeamGroupId);
+  highlightedTeamGroupIdRef.current = highlightedTeamGroupId;
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [draftInjection, setDraftInjection] = useState<{ id: number; text: string } | null>(null);
 
@@ -1017,7 +1019,16 @@ export function ChatWorkspace({
   }, []);
 
   useEffect(() => {
-    if (highlightedTeamGroupId) return;
+    if (highlightedTeamGroupId) {
+      isNearBottomRef.current = false;
+    }
+  }, [highlightedTeamGroupId]);
+
+  useEffect(() => {
+    if (highlightedTeamGroupIdRef.current) {
+      isNearBottomRef.current = false;
+      return;
+    }
     isNearBottomRef.current = true;
     programmaticScrollRef.current = false;
     setShowScrollBottom(false);
@@ -1025,15 +1036,18 @@ export function ChatWorkspace({
     if (el && typeof el.scrollTo === 'function') {
       el.scrollTo({ top: el.scrollHeight, behavior: 'auto' });
     }
-  }, [sessionId, highlightedTeamGroupId]);
+  }, [sessionId]);
 
   const lastItemContentLen = items.length > 0 ? items[items.length - 1].content.length : 0;
 
   useEffect(() => {
-    if (highlightedTeamGroupId) return;
+    if (highlightedTeamGroupIdRef.current) {
+      isNearBottomRef.current = false;
+      return;
+    }
     if (!isNearBottomRef.current) return;
     scrollToBottom(turnActive ? 'auto' : 'smooth');
-  }, [sessionId, items.length, lastItemContentLen, turnActive, scrollToBottom, highlightedTeamGroupId]);
+  }, [sessionId, items.length, lastItemContentLen, turnActive, scrollToBottom]);
 
   const entries = useMemo(() => groupTimelineEntries(items), [items]);
 
