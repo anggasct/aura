@@ -1008,6 +1008,9 @@ func (r *Runner) decideTurn(ctx context.Context, sub *submission) ([]byte, error
 		if isBudgetExhaustedError(err) {
 			return json.Marshal(budgetExhaustedOutcome(&job))
 		}
+		if code, ok := fault.CodeString(err); ok && code == "skipped_overlap" {
+			return json.Marshal(turnOutcome{Kind: outcomeSkippedOverlap})
+		}
 		if code, permanent := permanentTurnErrorCode(err); permanent {
 			return json.Marshal(permanentFailureOutcome(&job, code))
 		}
@@ -1098,6 +1101,8 @@ func (r *Runner) conclude(ctx context.Context, inv durable.Invocation, end *turn
 		return r.settle(ctx, occurrence, &settlement{state: OccurrenceExpired, triggerResult: end.triggerResult})
 	case outcomeCancelled:
 		return r.settle(ctx, occurrence, &settlement{state: OccurrenceCancelled, triggerResult: end.triggerResult})
+	case outcomeSkippedOverlap:
+		return r.settle(ctx, occurrence, &settlement{state: OccurrenceSkippedOverlap, triggerResult: end.triggerResult})
 	}
 	if outcome.TurnID != "" {
 		if err := r.jobs.AttachTurn(ctx, occurrence.ID, outcome.TurnID, r.now()); err != nil {

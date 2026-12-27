@@ -194,6 +194,7 @@ type HandlerOptions struct {
 	DraftKeys             DraftKeyStore
 	InboxNotifier         InboxNotifier
 	Automations           AutomationsService
+	Goals                 GoalsService
 	Backups               BackupService
 	Clock                 func() time.Time
 	OwnerLocation         func() *time.Location
@@ -291,6 +292,7 @@ type Handler struct {
 	inboxEffects          InboxEffects
 	inboxUnsub            func()
 	automations           AutomationsService
+	goals                 GoalsService
 	memoryPage            MemoryPageService
 	closeOnce             sync.Once
 	activityEmitter       *ActivityEmitter
@@ -427,6 +429,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		inbox:                    opts.Inbox,
 		inboxEffects:             opts.InboxEffects,
 		automations:              opts.Automations,
+		goals:                    opts.Goals,
 		memoryPage:               opts.MemoryPage,
 		activityEmitter:          opts.ActivityEmitter,
 		onInboxChanged:           opts.OnInboxChanged,
@@ -966,6 +969,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.routeAutomations(w, r, dev, strings.TrimPrefix(path, "/v1/app/automations/"))
+		return
+	case path == "/v1/app/goals" && r.Method == http.MethodGet:
+		if !requireOwnerDevice(w, dev) || !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.handleListGoals(w, r, dev)
+		return
+	case strings.HasPrefix(path, "/v1/app/goals/"):
+		if !requireOwnerDevice(w, dev) || !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.routeGoals(w, r, dev, strings.TrimPrefix(path, "/v1/app/goals/"))
 		return
 	case path == "/v1/app/memory" && r.Method == http.MethodGet:
 		if !requireOwnerDevice(w, dev) || !requireCap(w, dev, appdevice.CapabilityChat) {

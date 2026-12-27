@@ -548,3 +548,26 @@ func (l *Ledger) Entries(ctx context.Context, limit int) ([]Entry, error) {
 	}
 	return entries, nil
 }
+
+func (l *Ledger) SessionPrefixCostMicros(ctx context.Context, sessionPrefix string) (int64, error) {
+	if l == nil {
+		return 0, codedError(ErrorCodeInvalidArgument, "usage: ledger must not be nil", nil)
+	}
+	prefix := strings.TrimSpace(sessionPrefix)
+	if prefix == "" {
+		return 0, nil
+	}
+	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(prefix)
+	var total int64
+	if err := sqlite.Conn(ctx, l.db).QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(e.cost_micros), 0)
+		FROM usage_entry e
+		JOIN usage_reservation r ON r.id = e.reservation_id
+		WHERE r.state = ?
+		  AND (r.session_id = ? OR r.session_id LIKE ? ESCAPE '\')`,
+		stateSettled, prefix, escaped+"-%",
+	).Scan(&total); err != nil {
+		return 0, fmt.Errorf("usage: sum session cost: %w", err)
+	}
+	return total, nil
+}

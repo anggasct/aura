@@ -1234,3 +1234,230 @@ func (s *SQLiteStore) ListEvents(ctx context.Context, goalID string, limit int) 
 	}
 	return out, nil
 }
+
+func (s *SQLiteStore) UpdatePlanSteps(ctx context.Context, goalID string, revision int, steps []PlanStep, now time.Time) error {
+	if steps == nil {
+		steps = []PlanStep{}
+	}
+	encoded, err := json.Marshal(steps)
+	if err != nil {
+		return err
+	}
+	_, err = sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE goal_plan SET steps_json = ?, updated_at = ?
+		WHERE goal_id = ? AND revision = ?`,
+		string(encoded), formatTime(now), goalID, revision,
+	)
+	if err != nil {
+		return storageErr("update plan steps", err)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) UpdatePlanWatchersWhen(ctx context.Context, goalID string, revision int, canonicalWhen string, now time.Time) error {
+	plan, err := s.GetPlan(ctx, goalID, revision)
+	if err != nil {
+		return err
+	}
+	for i := range plan.Watchers {
+		plan.Watchers[i].When = json.RawMessage(canonicalWhen)
+		plan.Watchers[i].ScheduleExpr = ""
+	}
+	encoded, err := json.Marshal(plan.Watchers)
+	if err != nil {
+		return err
+	}
+	_, err = sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE goal_plan SET watchers_json = ?, updated_at = ?
+		WHERE goal_id = ? AND revision = ?`,
+		string(encoded), formatTime(now), goalID, revision,
+	)
+	if err != nil {
+		return storageErr("update plan watchers when", err)
+	}
+	return nil
+}
+
+func scanQuestion(scanner rowScanner) (*GoalQuestion, error) {
+	var (
+		q          GoalQuestion
+		payloadRaw string
+		answer     sql.NullString
+		answeredAt sql.NullString
+		createdAt  string
+	)
+	if err := scanner.Scan(
+		&q.ID, &q.GoalID, &q.StepID, &payloadRaw, &q.State, &answer, &answeredAt, &createdAt,
+	); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(payloadRaw), &q.Payload); err != nil {
+		return nil, fmt.Errorf("goals: decode question payload: %w", err)
+	}
+	if answer.Valid {
+		q.Answer = answer.String
+	}
+	var err error
+	if answeredAt.Valid && strings.TrimSpace(answeredAt.String) != "" {
+		if q.AnsweredAt, err = parseOptionalTime(answeredAt.String); err != nil {
+			return nil, fmt.Errorf("goals: parse question answered_at: %w", err)
+		}
+	}
+	if q.CreatedAt, err = parseRequiredTime(createdAt); err != nil {
+		return nil, fmt.Errorf("goals: parse question created_at: %w", err)
+	}
+	return &q, nil
+}
+
+func (s *SQLiteStore) CreateQuestion(ctx context.Context, q *GoalQuestion) error {
+	if q == nil {
+		return errorf(ErrorCodeInvalidArgument, "question must not be nil")
+	}
+	if q.ID == "" {
+		id, err := newID("gq")
+		if err != nil {
+			return err
+		}
+		q.ID = id
+	}
+	if q.State == "" {
+		q.State = QuestionOpen
+	}
+	payloadRaw, err := json.Marshal(q.Payload)
+	if err != nil {
+		return err
+	}
+	_, err = sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		INSERT INTO goal_question (id, goal_id, step_id, question_json, state, answer, answered_at, created_at)
+		VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)`,
+		q.ID, q.GoalID, q.StepID, string(payloadRaw), q.State, formatTime(q.CreatedAt),
+	)
+	if err != nil {
+		return storageErr("create goal question", err)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) GetOpenQuestion(ctx context.Context, goalID string) (*GoalQuestion, bool, error) {
+	row := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+		SELECT id, goal_id, step_id, question_json, state, answer, answered_at, created_at
+		FROM goal_question
+		WHERE goal_id = ? AND state = ?
+		ORDER BY created_at DESC LIMIT 1`,
+		goalID, QuestionOpen,
+	)
+	q, err := scanQuestion(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, storageErr("get open goal question", err)
+	}
+	return q, true, nil
+}
+
+func (s *SQLiteStore) ListQuestions(ctx context.Context, goalID string) ([]GoalQuestion, error) {
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT id, goal_id, step_id, question_json, state, answer, answered_at, created_at
+		FROM goal_question
+		WHERE goal_id = ?
+		ORDER BY created_at DESC, id DESC`,
+		goalID,
+	)
+	if err != nil {
+		return nil, storageErr("list goal questions", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []GoalQuestion
+	for rows.Next() {
+		q, err := scanQuestion(rows)
+		if err != nil {
+			return nil, storageErr("scan goal question", err)
+		}
+		out = append(out, *q)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, storageErr("iterate goal questions", err)
+	}
+	return out, nil
+}
+
+func (s *SQLiteStore) ListAllOpenQuestions(ctx context.Context, ownerID string) ([]GoalQuestion, error) {
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT q.id, q.goal_id, q.step_id, q.question_json, q.state, q.answer, q.answered_at, q.created_at
+		FROM goal_question q
+		JOIN goal g ON g.id = q.goal_id
+		WHERE g.owner_id = ?
+			AND g.status IN (?, ?, ?)
+			AND q.state = ?
+		ORDER BY q.created_at DESC, q.id DESC`,
+		ownerID, StatusActive, StatusWatching, StatusWaitingAnswer, QuestionOpen,
+	)
+	if err != nil {
+		return nil, storageErr("list open goal questions", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []GoalQuestion
+	for rows.Next() {
+		q, err := scanQuestion(rows)
+		if err != nil {
+			return nil, storageErr("scan open goal question", err)
+		}
+		out = append(out, *q)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, storageErr("iterate open goal questions", err)
+	}
+	return out, nil
+}
+
+func (s *SQLiteStore) AnswerQuestionCAS(ctx context.Context, goalID, questionID, answer string, answeredAt time.Time) (*GoalQuestion, error) {
+	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE goal_question
+		SET state = ?, answer = ?, answered_at = ?
+		WHERE id = ? AND goal_id = ? AND state = ?`,
+		QuestionAnswered, answer, formatTime(answeredAt), questionID, goalID, QuestionOpen,
+	)
+	if err != nil {
+		return nil, storageErr("answer goal question", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return nil, storageErr("answer goal question rows", err)
+	}
+	if affected == 0 {
+		var existingState string
+		err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+			SELECT state FROM goal_question WHERE id = ? AND goal_id = ?`,
+			questionID, goalID,
+		).Scan(&existingState)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, errorf(ErrorCodeQuestionNotFound, "goal question %q not found", questionID)
+		}
+		if err != nil {
+			return nil, storageErr("check goal question state", err)
+		}
+		return nil, errorf(ErrorCodeQuestionAnswered, "goal question %q is already %s", questionID, existingState)
+	}
+	row := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+		SELECT id, goal_id, step_id, question_json, state, answer, answered_at, created_at
+		FROM goal_question WHERE id = ? AND goal_id = ?`,
+		questionID, goalID,
+	)
+	q, err := scanQuestion(row)
+	if err != nil {
+		return nil, storageErr("read answered goal question", err)
+	}
+	return q, nil
+}
+
+func (s *SQLiteStore) CloseOpenQuestions(ctx context.Context, goalID string) error {
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE goal_question SET state = ? WHERE goal_id = ? AND state = ?`,
+		QuestionClosed, goalID, QuestionOpen,
+	)
+	if err != nil {
+		return storageErr("close open goal questions", err)
+	}
+	return nil
+}

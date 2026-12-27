@@ -39,7 +39,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"archive":      {"export", "forget", "import", "rebuild-indices", "rewrap", "verify"},
 		"mesh":         {"failover", "peers-approve", "peers-list", "peers-revoke", "status", "sync-now"},
 		"attachments":  {"list", "read", "send"},
-		"automation":   {"draft"},
+		"automation":   {"draft", "starts"},
 		"avatar":       {"clear", "get", "list-presets", "record-consent", "revoke-consent", "set"},
 		"backup":       {"create", "list", "restore", "verify"},
 		"benchmarks":   {"activate", "capture", "compare", "list", "retire", "run", "show"},
@@ -61,7 +61,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"evals":        {"activate", "compare", "list", "propose", "results", "retire", "run", "show", "update"},
 		"exec":         {"allow-add", "allow-list", "allow-revoke", "jobs-list", "jobs-status"},
 		"federation":   {"peers-add", "peers-approve", "peers-list", "peers-revoke", "tasks-cancel", "tasks-list"},
-		"goals":        {"approve", "cancel", "check", "create", "edit", "list", "pause", "plan", "resume", "show"},
+		"goals":        {"answer", "approve", "cancel", "check", "create", "edit", "list", "pause", "plan", "resume", "show"},
 		"grants":       {"list", "revoke"},
 		"handoff":      {"list", "release", "reply"},
 		"home":         {"actuate", "connect", "devices-allow", "devices-revoke", "devices-sync", "disconnect", "list", "rules-delete", "rules-list", "rules-upsert", "security-actuate", "status"},
@@ -102,7 +102,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"usage":        {"entries", "prices", "reconcile", "status", "summary"},
 		"voice":        {"configure", "join", "leave", "speak", "status", "transcribe"},
 		"web":          {"login"},
-		"workflow":     {"approve", "cancel", "definitions", "inspect", "proposal", "proposals", "runs", "save-routine", "signal", "start", "validate"},
+		"workflow":     {"approve", "cancel", "definitions", "inspect", "proposal", "proposals", "runs", "save-proposal", "save-routine", "signal", "start", "validate"},
 		"workspace":    {"untaint"},
 	}
 

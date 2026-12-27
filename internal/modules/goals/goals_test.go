@@ -87,6 +87,10 @@ func (f *fakeTriggerPort) DeleteGoalTriggers(_ context.Context, goalID string) e
 	return nil
 }
 
+func (f *fakeTriggerPort) UpdateGoalTriggersWhen(context.Context, string, string) error {
+	return nil
+}
+
 func (f *fakeTriggerPort) ListPendingGoalHandoffs(context.Context, int) ([]goals.TriggerHandoffEvent, error) {
 	return nil, nil
 }
@@ -284,8 +288,9 @@ func TestEnvelopeHardBansExpansionAndSupersedePending(t *testing.T) {
 	ctx := t.Context()
 	svc, wf, tr, bg, _ := newTestGoalsService(t)
 	g, err := svc.CreateGoal(ctx, ownerCaller(), &goals.CreateGoalInput{
-		Title:  "Monitor vendor pricing",
-		Intent: "Fetch vendor docs and send a summary to ops.",
+		Title:    "Monitor vendor pricing",
+		Intent:   "Fetch vendor docs and send a summary to ops.",
+		Deadline: "2027-06-06T12:00:00Z",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -638,6 +643,7 @@ func TestOperationsRegistryEndToEndAndPreviewStaleness(t *testing.T) {
 		Input: json.RawMessage(`{
 			"id":"` + created.ID + `",
 			"summary":"Fetch release docs",
+			"deadline":"2027-06-06T12:00:00Z",
 			"workflows":[{"slot_name":"docs","spec":{"goal":"fetch"}}],
 			"allowed_domains":["docs.example.com"],
 			"max_runs":4,
@@ -900,8 +906,9 @@ func TestConcurrencyResurrectionPauseResumeAndConstraints(t *testing.T) {
 	}
 
 	g, err := svc.CreateGoal(ctx, ownerCaller(), &goals.CreateGoalInput{
-		Title:  "Budget guarded goal",
-		Intent: "Verify pause/resume budget and resurrection guards.",
+		Title:    "Budget guarded goal",
+		Intent:   "Verify pause/resume budget and resurrection guards.",
+		Deadline: "2027-06-06T12:00:00Z",
 	})
 	if err != nil {
 		t.Fatal(err)

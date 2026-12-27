@@ -1,0 +1,502 @@
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/tools"
+	"github.com/anggasct/aura/internal/platform/turn"
+	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
+)
+
+func TestSaveProposalVersioningAndApprovalShowsValidation(t *testing.T) {
+	ctx := t.Context()
+	db := newTestDB(t)
+	store := mustNewStore(t, db)
+	reg, err := buildTestRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := durablesqlite.New(durablesqlite.HostOptions(db, slog.New(slog.DiscardHandler), 20*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.DeclareHandlers(HandlerName)
+	interp := mustNewInterpreter(t, store, rt, &Options{
+		Tools:      &fakeToolRunner{},
+		AgentSteps: &fakeAgentRunner{},
+	})
+	deps := &ValidationDeps{
+		Agents:         reg,
+		KnownTools:     []string{"read_file", "write_file", "web_fetch", "web_search"},
+		EffectfulTools: []string{"write_file"},
+		SinkTools:      []string{"web_fetch"},
+		CheckToolCall:  func(string, json.RawMessage) error { return nil },
+	}
+	interp.setDeps(deps)
+
+	badShows := &Spec{
+		ID:      "bad_shows",
+		Goal:    "Check shows validation",
+		Version: 1,
+		Source:  SourceGenerated,
+		Steps: []StepSpec{
+			{ID: "fetch", Timeout: time.Minute, Executor: ExecutorSpec{Kind: KindTool, ToolID: strPtr("read_file")}},
+			{ID: "later", Timeout: time.Minute, DependsOn: []string{"gate"}, Executor: ExecutorSpec{Kind: KindTool, ToolID: strPtr("read_file")}},
+			{ID: "gate", DependsOn: []string{"fetch"}, Shows: []string{"later"}, Executor: ExecutorSpec{Kind: KindApproval}},
+		},
+	}
+	if err := Validate(badShows, deps); !fault.HasCode(err, ErrorCodeSpecInvalid) {
+		t.Fatalf("non-ancestor shows err = %v, want %s", err, ErrorCodeSpecInvalid)
+	}
+
+	goodSpec := &Spec{
+		ID:      "prop_spec",
+		Goal:    "Fetch and review",
+		Version: 1,
+		Source:  SourceGenerated,
+		Steps: []StepSpec{
+			{ID: "fetch", Timeout: time.Minute, Executor: ExecutorSpec{Kind: KindTool, ToolID: strPtr("read_file")}},
+			{ID: "gate", DependsOn: []string{"fetch"}, Shows: []string{"fetch"}, Executor: ExecutorSpec{Kind: KindApproval}},
+		},
+	}
+	if err := Validate(goodSpec, deps); err != nil {
+		t.Fatalf("valid approval shows spec failed: %v", err)
+	}
+	if goodSpec.Steps[1].Timeout != DefaultApprovalTimeout || DefaultApprovalTimeout != 7*24*time.Hour {
+		t.Fatalf("approval timeout = %v, want 7d (%v)", goodSpec.Steps[1].Timeout, DefaultApprovalTimeout)
+	}
+
+	now := time.Now().UTC()
+	if err := turnstore.NewTurnStore(db).CreateSession(ctx, &turn.Session{
+		ID: "sess-1", OwnerID: principal.OwnerID, AgentID: "main", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p1 := &Proposal{
+		ID:          "prop_1",
+		AgentID:     "main",
+		PrincipalID: principal.OwnerID,
+		SessionID:   "sess-1",
+		Spec:        goodSpec,
+		PlanText:    "1. fetch\n2. gate",
+		Digest:      "digest-prop-1",
+		Status:      ProposalProposed,
+		CreatedAt:   now,
+	}
+	if err := store.CreateProposal(ctx, p1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := interp.SaveProposalAsRoutine(ctx, p1.ID, "Daily Digest", "wrong-digest"); !fault.HasCode(err, ErrorCodeDigestMismatch) {
+		t.Fatalf("digest mismatch err = %v, want %s", err, ErrorCodeDigestMismatch)
+	}
+	v1, err := interp.SaveProposalAsRoutine(ctx, p1.ID, "Daily Digest", p1.Digest)
+	if err != nil {
+		t.Fatalf("SaveProposalAsRoutine v1: %v", err)
+	}
+	if v1.Version != 1 || v1.ID != "routine_daily_digest" {
+		t.Fatalf("v1 = %+v, want routine_daily_digest v1", v1)
+	}
+
+	taintedProp := &Proposal{
+		ID:          "prop_tainted",
+		AgentID:     "main",
+		PrincipalID: principal.OwnerID,
+		SessionID:   "sess-1",
+		Spec:        goodSpec,
+		PlanText:    "1. fetch\n2. gate",
+		Digest:      "digest-prop-tainted",
+		Status:      ProposalProposed,
+		Tainted:     true,
+		CreatedAt:   now,
+	}
+	if err := store.CreateProposal(ctx, taintedProp); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := interp.SaveProposalAsRoutine(ctx, taintedProp.ID, "Daily Digest", taintedProp.Digest); !fault.HasCode(err, ErrorCodeRoutineInvalid) {
+		t.Fatalf("tainted proposal err = %v, want %s", err, ErrorCodeRoutineInvalid)
+	}
+
+	spec2 := &Spec{
+		ID:      "prop_spec_2",
+		Goal:    "Fetch and review v2",
+		Version: 1,
+		Source:  SourceGenerated,
+		Steps:   goodSpec.Steps,
+	}
+	p2 := &Proposal{
+		ID:          "prop_2",
+		AgentID:     "main",
+		PrincipalID: principal.OwnerID,
+		SessionID:   "sess-1",
+		Spec:        spec2,
+		PlanText:    "1. fetch\n2. gate",
+		Digest:      "digest-prop-2",
+		Status:      ProposalProposed,
+		CreatedAt:   now,
+	}
+	if err := store.CreateProposal(ctx, p2); err != nil {
+		t.Fatal(err)
+	}
+	v2, err := interp.SaveProposalAsRoutine(ctx, p2.ID, "Daily Digest", p2.Digest)
+	if err != nil {
+		t.Fatalf("SaveProposalAsRoutine v2: %v", err)
+	}
+	if v2.Version != 2 {
+		t.Fatalf("v2.Version = %d, want 2", v2.Version)
+	}
+	origV1, err := store.Definition(ctx, v1.ID, 1)
+	if err != nil || origV1.Goal != "Fetch and review" {
+		t.Fatalf("v1 must remain unmutated: %+v, %v", origV1, err)
+	}
+
+	cat := Catalog()
+	for _, d := range cat.Descriptors {
+		if d.ID == "workflow.approve" && d.Risk != operation.RiskTrustGrant {
+			t.Fatalf("workflow.approve risk = %q, want %q", d.Risk, operation.RiskTrustGrant)
+		}
+	}
+}
+
+type redoTrackingAgent struct {
+	mu           sync.Mutex
+	calls        int
+	comments     []string
+	prevOutputs  []string
+	actedOnFirst bool
+}
+
+func (a *redoTrackingAgent) RunStep(_ context.Context, call *AgentStepCall) (AgentStepResult, error) {
+	a.mu.Lock()
+	a.calls++
+	n := a.calls
+	a.comments = append(a.comments, call.RedoComment)
+	a.prevOutputs = append(a.prevOutputs, string(call.RedoPreviousOutput))
+	acted := a.actedOnFirst && n == 1
+	a.mu.Unlock()
+	out, err := json.Marshal(struct {
+		Draft   int    `json:"draft"`
+		Comment string `json:"comment"`
+	}{Draft: n, Comment: call.RedoComment})
+	if err != nil {
+		return AgentStepResult{}, err
+	}
+	return AgentStepResult{Output: out, Acted: acted}, nil
+}
+
+func TestApprovalRedoLimitActedGuardAndStopPreservesOutputs(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	runWithAgent := func(t *testing.T, agent *redoTrackingAgent) (*Interpreter, *Store, *durablesqlite.Runtime, *Spec) {
+		t.Helper()
+		subCtx, subCancel := context.WithTimeout(t.Context(), 15*time.Second)
+		t.Cleanup(subCancel)
+		db := newTestDB(t)
+		store := mustNewStore(t, db)
+		reg, err := buildTestRegistry()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt, err := durablesqlite.New(durablesqlite.HostOptions(db, slog.New(slog.DiscardHandler), 10*time.Millisecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		interp := mustNewInterpreter(t, store, rt, &Options{
+			Driver:     DriverSerial,
+			Tools:      &fakeToolRunner{},
+			AgentSteps: agent,
+		})
+		hostCtx, stopHost := context.WithCancel(context.WithoutCancel(subCtx))
+		hostDone := make(chan error, 1)
+		go func() { hostDone <- rt.Run(hostCtx) }()
+		t.Cleanup(func() {
+			stopHost()
+			<-hostDone
+		})
+
+		deps := &ValidationDeps{
+			Agents:         reg,
+			KnownTools:     []string{"read_file", "write_file"},
+			EffectfulTools: []string{"write_file"},
+			StepAllowed:    func(string, principal.Class, string) (bool, bool) { return true, true },
+		}
+		spec := &Spec{
+			ID:      "redo_flow",
+			Goal:    "Draft and approve",
+			Version: 1,
+			Source:  SourceDefined,
+			Steps: []StepSpec{
+				{ID: "draft", Timeout: time.Minute, Executor: ExecutorSpec{Kind: KindAgent, AgentID: strPtr("main"), Prompt: "write a draft", Tools: []string{"read_file"}, Output: OutputJSON}},
+				{ID: "gate", DependsOn: []string{"draft"}, Shows: []string{"draft"}, Executor: ExecutorSpec{Kind: KindApproval}},
+			},
+		}
+		if err := interp.Install(subCtx, []*Spec{spec}, deps); err != nil {
+			t.Fatal(err)
+		}
+		return interp, store, rt, spec
+	}
+
+	awaitStatus := func(t *testing.T, store *Store, runID, want string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			run, err := store.Run(ctx, runID)
+			if err == nil && run.Status == want {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		run, _ := store.Run(ctx, runID)
+		t.Fatalf("run %s status = %+v, want %q", runID, run, want)
+	}
+
+	t.Run("redo up to 3 times passes comment and previous output then enforces redo_limit", func(t *testing.T) {
+		agent := &redoTrackingAgent{}
+		interp, store, _, spec := runWithAgent(t, agent)
+		ops, err := NewOperations(&OperationDeps{Store: store, Interpreter: interp})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, err := interp.Start(ctx, spec.ID, &RunInput{Objective: "draft email"}, ownerOrigin())
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitStatus(t, store, run.ID, RunSuspended)
+
+		for i := 1; i <= MaxRedoCount; i++ {
+			payload, _ := json.Marshal(map[string]any{"decision": "redo", "comment": "shorter please"})
+			if err := interp.Signal(ctx, run.ID, "approval.gate", payload); err != nil {
+				t.Fatalf("redo signal %d: %v", i, err)
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				agent.mu.Lock()
+				calls := agent.calls
+				agent.mu.Unlock()
+				cur, _ := store.Run(ctx, run.ID)
+				if calls == i+1 && cur != nil && cur.Status == RunSuspended {
+					break
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
+		}
+
+		agent.mu.Lock()
+		if agent.calls != MaxRedoCount+1 {
+			t.Fatalf("agent calls = %d, want %d", agent.calls, MaxRedoCount+1)
+		}
+		if agent.comments[1] != "shorter please" || agent.prevOutputs[1] == "" {
+			t.Fatalf("redo context missing comment/prevOutput: comments=%v prev=%v", agent.comments, agent.prevOutputs)
+		}
+		agent.mu.Unlock()
+
+		_, err = ops.approve(ctx, &operation.Call{
+			Caller: operation.Caller{PrincipalID: principal.OwnerID, Class: principal.ClassOwner, Surface: operation.SurfaceChat},
+			Input:  json.RawMessage(`{"run_id":"` + run.ID + `","step":"gate","decision":"redo","comment":"fourth try"}`),
+		})
+		if !fault.HasCode(err, ErrorCodeRedoLimit) {
+			t.Fatalf("4th redo err = %v, want %s", err, ErrorCodeRedoLimit)
+		}
+
+		contPayload, _ := json.Marshal(map[string]any{"decision": "continue", "comment": "looks great"})
+		if err := interp.Signal(ctx, run.ID, "approval.gate", contPayload); err != nil {
+			t.Fatal(err)
+		}
+		awaitStatus(t, store, run.ID, RunSucceeded)
+		steps, err := store.Steps(ctx, run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, sr := range steps {
+			if sr.StepID == "gate" && sr.Tainted {
+				t.Fatal("owner comment on approval must not taint approval step")
+			}
+		}
+	})
+
+	t.Run("acted step blocks redo fail-closed and stop cancels preserving outputs", func(t *testing.T) {
+		agent := &redoTrackingAgent{actedOnFirst: true}
+		interp, store, _, spec := runWithAgent(t, agent)
+		ops, err := NewOperations(&OperationDeps{Store: store, Interpreter: interp})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, err := interp.Start(ctx, spec.ID, &RunInput{Objective: "send notice"}, ownerOrigin())
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitStatus(t, store, run.ID, RunSuspended)
+
+		_, err = ops.approve(ctx, &operation.Call{
+			Caller: operation.Caller{PrincipalID: principal.OwnerID, Class: principal.ClassOwner, Surface: operation.SurfaceChat},
+			Input:  json.RawMessage(`{"run_id":"` + run.ID + `","step":"gate","decision":"redo","comment":"undo"}`),
+		})
+		if !fault.HasCode(err, ErrorCodeStepAlreadyActed) {
+			t.Fatalf("redo after acted step err = %v, want %s", err, ErrorCodeStepAlreadyActed)
+		}
+
+		stopPayload, _ := json.Marshal(map[string]any{"decision": "stop", "comment": "stop here"})
+		if err := interp.Signal(ctx, run.ID, "approval.gate", stopPayload); err != nil {
+			t.Fatal(err)
+		}
+		awaitStatus(t, store, run.ID, RunCancelled)
+		steps, err := store.Steps(ctx, run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var draftHasOutput bool
+		for _, sr := range steps {
+			if sr.StepID == "draft" && len(sr.Output) > 0 {
+				draftHasOutput = true
+			}
+		}
+		if !draftHasOutput {
+			t.Fatal("stop decision must preserve prior step outputs")
+		}
+	})
+}
+
+func TestCrossStartSerializationBoundedPendingQueueAndRoutineMetaGuards(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	db := newTestDB(t)
+	store := mustNewStore(t, db)
+	reg, err := buildTestRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := durablesqlite.New(durablesqlite.HostOptions(db, slog.New(slog.DiscardHandler), 10*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var activeNow, maxActive atomic.Int32
+	gateAgent := &fakeAgentRunner{}
+	interp := mustNewInterpreter(t, store, rt, &Options{
+		Driver:     DriverSerial,
+		Tools:      &fakeToolRunner{},
+		AgentSteps: gateAgent,
+	})
+	hostCtx, stopHost := context.WithCancel(context.WithoutCancel(ctx))
+	hostDone := make(chan error, 1)
+	go func() { hostDone <- rt.Run(hostCtx) }()
+	t.Cleanup(func() {
+		stopHost()
+		<-hostDone
+	})
+
+	deps := &ValidationDeps{
+		Agents:      reg,
+		KnownTools:  []string{"read_file", "web_search", "web_fetch"},
+		StepAllowed: func(string, principal.Class, string) (bool, bool) { return true, true },
+	}
+	spec := &Spec{
+		ID:      "serial_routine",
+		Goal:    "Wait on gate",
+		Version: 1,
+		Source:  SourceDefined,
+		Steps: []StepSpec{
+			{ID: "step1", Timeout: time.Minute, Executor: ExecutorSpec{Kind: KindAgent, AgentID: strPtr("main"), Prompt: "work", Tools: []string{"read_file"}, Output: OutputJSON}},
+			{ID: "gate", DependsOn: []string{"step1"}, Executor: ExecutorSpec{Kind: KindApproval}},
+		},
+	}
+	if err := interp.Install(ctx, []*Spec{spec}, deps); err != nil {
+		t.Fatal(err)
+	}
+
+	r1, err := interp.Start(ctx, spec.ID, &RunInput{Objective: "first"}, ownerOrigin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		cur, _ := store.Run(ctx, r1.ID)
+		if cur != nil && cur.Status == RunSuspended {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	r2, err := interp.Start(ctx, spec.ID, &RunInput{Objective: "second queued"}, ownerOrigin())
+	if err != nil {
+		t.Fatalf("second start behind suspended run should queue: %v", err)
+	}
+	if r2.Status != RunQueued {
+		t.Fatalf("r2 initial status = %q, want %q", r2.Status, RunQueued)
+	}
+
+	if _, err := interp.Start(ctx, spec.ID, &RunInput{Objective: "third overflow"}, ownerOrigin()); !fault.HasCode(err, ErrorCodeSkippedOverlap) {
+		t.Fatalf("third concurrent start err = %v, want %s", err, ErrorCodeSkippedOverlap)
+	}
+
+	_ = interp.Signal(ctx, r1.ID, "approval.gate", []byte(`{"decision":"continue"}`))
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		cur1, _ := store.Run(ctx, r1.ID)
+		cur2, _ := store.Run(ctx, r2.ID)
+		if cur1 != nil && cur1.Status == RunSucceeded && cur2 != nil && cur2.Status == RunSuspended {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	_ = interp.Signal(ctx, r2.ID, "approval.gate", []byte(`{"decision":"continue"}`))
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		cur2, _ := store.Run(ctx, r2.ID)
+		if cur2 != nil && cur2.Status == RunSucceeded {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if activeNow.Load() != 0 || maxActive.Load() > 1 {
+		t.Fatalf("unexpected concurrency active=%d max=%d", activeNow.Load(), maxActive.Load())
+	}
+
+	now := time.Now().UTC()
+	if err := store.UpsertRoutineMeta(ctx, &RoutineMeta{
+		DefinitionID: spec.ID,
+		OriginJobID:  "job_origin_1",
+		Access:       "look",
+		Tell:         "matters",
+		Places:       []string{"app"},
+		Context:      "web_only",
+		Tainted:      true,
+		TaintSource:  "outside page",
+		NeedsCheck:   true,
+		Version:      1,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := interp.Start(ctx, spec.ID, &RunInput{Objective: "blocked"}, ownerOrigin()); !fault.HasCode(err, ErrorCodeRoutineNeedsCheck) {
+		t.Fatalf("needs_check start err = %v, want %s", err, ErrorCodeRoutineNeedsCheck)
+	}
+	if err := store.ConfirmRoutineMeta(ctx, spec.ID, "web_only"); err != nil {
+		t.Fatal(err)
+	}
+	rWebOnly, err := interp.Start(ctx, spec.ID, &RunInput{Objective: "web only run"}, ownerOrigin())
+	if err != nil {
+		t.Fatalf("confirmed web_only routine start: %v", err)
+	}
+	if rWebOnly.Origin.ToolConstraints == nil || len(rWebOnly.Origin.ToolConstraints.Allowed) != 2 {
+		t.Fatalf("web_only routine must enforce web_only ToolConstraints, got %+v", rWebOnly.Origin.ToolConstraints)
+	}
+	_ = interp.Cancel(ctx, rWebOnly.ID)
+
+	if !tools.IsChangingTool(&tools.Definition{Name: "write_file", Effectful: true}) {
+		t.Fatal("expected Effectful tool to be changing")
+	}
+	if tools.IsChangingTool(&tools.Definition{Name: "read_file"}) {
+		t.Fatal("expected read-only tool not to be changing")
+	}
+}

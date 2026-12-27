@@ -456,7 +456,7 @@ func (s *Store) Runs(ctx context.Context, status string) ([]*RunSummary, error) 
 
 func (s *Store) Steps(ctx context.Context, runID string) ([]*StepRun, error) {
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
-		`SELECT step_id, status, attempt, started_at, ended_at, COALESCE(output_json, ''), COALESCE(output_artifact_digest, ''), COALESCE(error_code, ''), updated_at, tainted, private FROM workflow_step_run WHERE run_id = ? ORDER BY step_id`,
+		`SELECT step_id, status, attempt, started_at, ended_at, COALESCE(output_json, ''), COALESCE(output_artifact_digest, ''), COALESCE(error_code, ''), updated_at, tainted, private, acted, redo_count, comment FROM workflow_step_run WHERE run_id = ? ORDER BY step_id`,
 		runID,
 	)
 	if err != nil {
@@ -468,9 +468,11 @@ func (s *Store) Steps(ctx context.Context, runID string) ([]*StepRun, error) {
 		step := &StepRun{RunID: runID}
 		var startedAt, endedAt, updatedAt sql.NullString
 		var output string
-		if err := rows.Scan(&step.StepID, &step.Status, &step.Attempt, &startedAt, &endedAt, &output, &step.OutputArtifactDigest, &step.ErrorCode, &updatedAt, &step.Tainted, &step.Private); err != nil {
+		var actedInt int
+		if err := rows.Scan(&step.StepID, &step.Status, &step.Attempt, &startedAt, &endedAt, &output, &step.OutputArtifactDigest, &step.ErrorCode, &updatedAt, &step.Tainted, &step.Private, &actedInt, &step.RedoCount, &step.Comment); err != nil {
 			return nil, sqlite.Classify(fmt.Errorf("scan step: %w", err))
 		}
+		step.Acted = actedInt != 0
 		step.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAt.String)
 		if startedAt.Valid {
 			parsed, _ := time.Parse(time.RFC3339Nano, startedAt.String)
@@ -584,6 +586,9 @@ type stepUpdate struct {
 	Tokens         int64
 	Tainted        bool
 	Private        bool
+	Acted          bool
+	RedoCount      int
+	Comment        string
 }
 
 func (s *Store) updateStep(ctx context.Context, runID, stepID string, update *stepUpdate) error {
@@ -597,9 +602,13 @@ func (s *Store) updateStep(ctx context.Context, runID, stepID string, update *st
 	if len(update.Output) > 0 {
 		output = string(update.Output)
 	}
+	actedInt := 0
+	if update.Acted {
+		actedInt = 1
+	}
 	result, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
-		`UPDATE workflow_step_run SET status = ?, attempt = ?, started_at = ?, ended_at = ?, output_json = ?, output_artifact_digest = ?, error_code = ?, updated_at = ?, tainted = ?, private = ? WHERE run_id = ? AND step_id = ?`,
-		update.Status, update.Attempt, format(update.StartedAt), format(update.EndedAt), output, nullIfEmpty(update.ArtifactDigest), nullIfEmpty(update.ErrorCode), time.Now().UTC().Format(time.RFC3339Nano), update.Tainted, update.Private, runID, stepID,
+		`UPDATE workflow_step_run SET status = ?, attempt = ?, started_at = ?, ended_at = ?, output_json = ?, output_artifact_digest = ?, error_code = ?, updated_at = ?, tainted = ?, private = ?, acted = CASE WHEN ? = 1 THEN 1 ELSE acted END, redo_count = CASE WHEN ? > redo_count THEN ? ELSE redo_count END, comment = CASE WHEN ? <> '' THEN ? ELSE comment END WHERE run_id = ? AND step_id = ?`,
+		update.Status, update.Attempt, format(update.StartedAt), format(update.EndedAt), output, nullIfEmpty(update.ArtifactDigest), nullIfEmpty(update.ErrorCode), time.Now().UTC().Format(time.RFC3339Nano), update.Tainted, update.Private, actedInt, update.RedoCount, update.RedoCount, update.Comment, update.Comment, runID, stepID,
 	)
 	if err != nil {
 		return sqlite.Classify(fmt.Errorf("update step %s: %w", stepID, err))
@@ -746,6 +755,300 @@ func (s *Store) LatestActiveDefinition(ctx context.Context, id string) (*Spec, e
 		return nil, sqlite.Classify(fmt.Errorf("read latest active definition: %w", err))
 	}
 	return decodeSpec(encoded)
+}
+
+func (s *Store) LatestApprovedDefinition(ctx context.Context, id string) (*Spec, error) {
+	var encoded string
+	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+		SELECT d.spec_json
+		FROM workflow_definition d
+		JOIN workflow_approval a ON a.definition_id = d.id AND a.definition_version = d.version AND a.spec_sha256 = d.spec_sha256
+		WHERE d.id = ? AND d.retired_at IS NULL
+		ORDER BY d.version DESC LIMIT 1`, id,
+	).Scan(&encoded)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, codedError(ErrorCodeDefinitionNotFound, "approved definition "+id+" is not registered")
+	}
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("read latest approved definition: %w", err))
+	}
+	return decodeSpec(encoded)
+}
+
+func (s *Store) ApprovedRoutines(ctx context.Context) ([]*Spec, error) {
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT d.spec_json
+		FROM workflow_definition d
+		JOIN workflow_approval a ON a.definition_id = d.id AND a.definition_version = d.version AND a.spec_sha256 = d.spec_sha256
+		WHERE d.retired_at IS NULL
+		  AND (d.name IS NOT NULL OR a.kind = 'promoted_job')
+		  AND a.kind IN ('routine', 'promoted_job', 'self_improve', 'installed')
+		  AND d.version = (
+			SELECT MAX(d2.version)
+			FROM workflow_definition d2
+			JOIN workflow_approval a2 ON a2.definition_id = d2.id AND a2.definition_version = d2.version AND a2.spec_sha256 = d2.spec_sha256
+			WHERE d2.id = d.id AND d2.retired_at IS NULL
+		  )
+		ORDER BY d.id ASC`)
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list approved routines: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	var routines []*Spec
+	for rows.Next() {
+		var encoded string
+		if err := rows.Scan(&encoded); err != nil {
+			return nil, sqlite.Classify(fmt.Errorf("scan approved routine: %w", err))
+		}
+		spec, err := decodeSpec(encoded)
+		if err != nil {
+			return nil, err
+		}
+		routines = append(routines, spec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("iterate approved routines: %w", err))
+	}
+	return routines, nil
+}
+
+func (s *Store) RunHasActedStep(ctx context.Context, runID string) (bool, error) {
+	var exists int
+	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM workflow_step_run WHERE run_id = ? AND acted = 1)`,
+		runID,
+	).Scan(&exists)
+	if err != nil {
+		return false, sqlite.Classify(fmt.Errorf("check acted steps: %w", err))
+	}
+	return exists == 1, nil
+}
+
+func (s *Store) ActiveRunCountsForDefinition(ctx context.Context, defID string) (running, suspended, queued int, err error) {
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+		`SELECT status, COUNT(*) FROM workflow_run WHERE definition_id = ? AND status IN (?, ?, ?) GROUP BY status`,
+		defID, RunRunning, RunSuspended, RunQueued,
+	)
+	if err != nil {
+		return 0, 0, 0, sqlite.Classify(fmt.Errorf("count active runs by status: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var st string
+		var cnt int
+		if err := rows.Scan(&st, &cnt); err != nil {
+			return 0, 0, 0, sqlite.Classify(fmt.Errorf("scan active run count: %w", err))
+		}
+		switch st {
+		case RunRunning:
+			running = cnt
+		case RunSuspended:
+			suspended = cnt
+		case RunQueued:
+			queued = cnt
+		}
+	}
+	return running, suspended, queued, rows.Err()
+}
+
+func (s *Store) RunsForDefinition(ctx context.Context, defID string, limit int) ([]*RunSummary, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+		`SELECT id, definition_id, definition_version, COALESCE(durable_key, ''), goal, status, created_at, updated_at, `+runOriginColumns+`
+		FROM workflow_run WHERE definition_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`,
+		defID, limit,
+	)
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list runs for definition: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	var runs []*RunSummary
+	for rows.Next() {
+		var summary RunSummary
+		var createdAt, updatedAt, constraintsRaw string
+		if err := rows.Scan(&summary.ID, &summary.DefinitionID, &summary.DefinitionVersion, &summary.DurableKey, &summary.Goal, &summary.Status, &createdAt, &updatedAt,
+			&summary.Origin.PrincipalID, &summary.Origin.PrincipalClass, &summary.Origin.AgentID, &summary.Origin.BotVersionID, &summary.Origin.SessionID, &summary.Origin.Reply.Channel, &summary.Origin.Reply.Account, &summary.Origin.Reply.ChannelID, &summary.Origin.Reply.ThreadID, &summary.Origin.Tainted, &summary.ParentRunID,
+			&summary.Origin.BudgetPool, &summary.Origin.BudgetScopeKey, &summary.Origin.GoalID, &constraintsRaw, &summary.ErrorCode); err != nil {
+			return nil, sqlite.Classify(fmt.Errorf("scan definition run: %w", err))
+		}
+		if strings.TrimSpace(constraintsRaw) != "" {
+			if c, cerr := decodeToolConstraints(constraintsRaw); cerr == nil {
+				summary.Origin.ToolConstraints = c
+			}
+		}
+		summary.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
+		summary.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAt)
+		runs = append(runs, &summary)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("iterate definition runs: %w", err))
+	}
+	return runs, nil
+}
+
+func (s *Store) UpsertRoutineMeta(ctx context.Context, meta *RoutineMeta) error {
+	if meta == nil || strings.TrimSpace(meta.DefinitionID) == "" {
+		return codedError(ErrorCodeInvalidArgument, "routine meta requires definition_id")
+	}
+	now := time.Now().UTC()
+	if meta.CreatedAt.IsZero() {
+		meta.CreatedAt = now
+	}
+	if meta.UpdatedAt.IsZero() {
+		meta.UpdatedAt = now
+	}
+	access := cmp.Or(strings.TrimSpace(meta.Access), "look")
+	tell := cmp.Or(strings.TrimSpace(meta.Tell), "matters")
+	ctxMode := cmp.Or(strings.TrimSpace(meta.Context), "full")
+	places := meta.Places
+	if len(places) == 0 {
+		places = []string{"app"}
+	}
+	placesRaw, err := json.Marshal(places)
+	if err != nil {
+		return codedError(ErrorCodeInvalidArgument, "encode routine places: "+err.Error())
+	}
+	version := max(meta.Version, int64(1))
+	taintedInt := 0
+	var taintSource any
+	if meta.Tainted {
+		taintedInt = 1
+		src := strings.TrimSpace(meta.TaintSource)
+		if src == "" {
+			src = "content from outside your control"
+		}
+		if len(src) > 120 {
+			src = src[:120]
+		}
+		taintSource = src
+	}
+	needsCheckInt := 0
+	if meta.NeedsCheck {
+		needsCheckInt = 1
+	}
+	_, err = sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		INSERT INTO workflow_routine_meta (
+			definition_id, origin_job_id, access, tell, places_json, project_id,
+			context, tainted, taint_source, needs_check, version, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(definition_id) DO UPDATE SET
+			access = excluded.access,
+			tell = excluded.tell,
+			places_json = excluded.places_json,
+			project_id = excluded.project_id,
+			context = excluded.context,
+			tainted = excluded.tainted,
+			taint_source = excluded.taint_source,
+			needs_check = excluded.needs_check,
+			version = excluded.version,
+			updated_at = excluded.updated_at`,
+		meta.DefinitionID, strings.TrimSpace(meta.OriginJobID), access, tell, string(placesRaw), strings.TrimSpace(meta.ProjectID),
+		ctxMode, taintedInt, taintSource, needsCheckInt, version,
+		meta.CreatedAt.UTC().Format(time.RFC3339Nano), meta.UpdatedAt.UTC().Format(time.RFC3339Nano),
+	)
+	if err != nil {
+		return sqlite.Classify(fmt.Errorf("upsert routine meta: %w", err))
+	}
+	return nil
+}
+
+func scanRoutineMeta(scan func(dest ...any) error) (*RoutineMeta, error) {
+	var (
+		m            RoutineMeta
+		placesRaw    string
+		taintedInt   int
+		taintSource  sql.NullString
+		needsCheckIn int
+		createdRaw   string
+		updatedRaw   string
+	)
+	if err := scan(
+		&m.DefinitionID, &m.OriginJobID, &m.Access, &m.Tell, &placesRaw, &m.ProjectID,
+		&m.Context, &taintedInt, &taintSource, &needsCheckIn, &m.Version, &createdRaw, &updatedRaw,
+	); err != nil {
+		return nil, err
+	}
+	m.Tainted = taintedInt != 0
+	if taintSource.Valid {
+		m.TaintSource = taintSource.String
+	}
+	m.NeedsCheck = needsCheckIn != 0
+	_ = json.Unmarshal([]byte(placesRaw), &m.Places)
+	if len(m.Places) == 0 {
+		m.Places = []string{"app"}
+	}
+	m.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdRaw)
+	m.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedRaw)
+	return &m, nil
+}
+
+const routineMetaCols = `definition_id, origin_job_id, access, tell, places_json, project_id, context, tainted, taint_source, needs_check, version, created_at, updated_at`
+
+func (s *Store) GetRoutineMeta(ctx context.Context, defID string) (*RoutineMeta, bool, error) {
+	row := sqlite.Conn(ctx, s.db).QueryRowContext(ctx,
+		`SELECT `+routineMetaCols+` FROM workflow_routine_meta WHERE definition_id = ?`,
+		strings.TrimSpace(defID),
+	)
+	m, err := scanRoutineMeta(row.Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, sqlite.Classify(fmt.Errorf("get routine meta: %w", err))
+	}
+	return m, true, nil
+}
+
+func (s *Store) GetRoutineMetaByOriginJobID(ctx context.Context, originJobID string) (*RoutineMeta, bool, error) {
+	if strings.TrimSpace(originJobID) == "" {
+		return nil, false, nil
+	}
+	row := sqlite.Conn(ctx, s.db).QueryRowContext(ctx,
+		`SELECT `+routineMetaCols+` FROM workflow_routine_meta WHERE origin_job_id = ?`,
+		strings.TrimSpace(originJobID),
+	)
+	m, err := scanRoutineMeta(row.Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, sqlite.Classify(fmt.Errorf("get routine meta by origin_job_id: %w", err))
+	}
+	return m, true, nil
+}
+
+func (s *Store) BumpRoutineMetaVersionCAS(ctx context.Context, defID string, expectVersion int64) (int64, error) {
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE workflow_routine_meta SET version = version + 1, updated_at = ? WHERE definition_id = ? AND version = ?`,
+		now, strings.TrimSpace(defID), expectVersion,
+	)
+	if err != nil {
+		return 0, sqlite.Classify(fmt.Errorf("bump routine meta version: %w", err))
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, sqlite.Classify(fmt.Errorf("bump routine meta version rows: %w", err))
+	}
+	if n != 1 {
+		return 0, codedError(ErrorCodeVersionConflict, "automation changed concurrently; reload and retry")
+	}
+	return expectVersion + 1, nil
+}
+
+func (s *Store) ConfirmRoutineMeta(ctx context.Context, defID, newContext string) error {
+	ctxVal := cmp.Or(strings.TrimSpace(newContext), "full")
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE workflow_routine_meta SET needs_check = 0, tainted = 0, taint_source = NULL, context = ?, version = version + 1, updated_at = ? WHERE definition_id = ?`,
+		ctxVal, now, strings.TrimSpace(defID),
+	)
+	if err != nil {
+		return sqlite.Classify(fmt.Errorf("confirm routine meta: %w", err))
+	}
+	return nil
 }
 
 type RoutineStats struct {

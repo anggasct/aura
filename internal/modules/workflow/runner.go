@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strconv"
 	"time"
 
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
@@ -107,13 +108,20 @@ type workflowToolIDs struct {
 }
 
 func workflowToolIDsFor(call *StepCall) workflowToolIDs {
-	sum := sha256.Sum256([]byte(call.RunID + "/" + call.StepID))
+	keyInput := call.RunID + "/" + call.StepID
+	idemp := "wf/" + call.RunID + "/" + call.StepID
+	if call.RedoIteration > 0 {
+		suffix := "/redo/" + strconv.Itoa(call.RedoIteration)
+		keyInput += suffix
+		idemp += suffix
+	}
+	sum := sha256.Sum256([]byte(keyInput))
 	digest := hex.EncodeToString(sum[:])[:24]
 	return workflowToolIDs{
 		sessionID:      RunSessionID(call.RunID),
 		turnID:         "turn-" + digest,
 		requestID:      "req-" + digest,
-		idempotencyKey: "wf/" + call.RunID + "/" + call.StepID,
+		idempotencyKey: idemp,
 	}
 }
 
@@ -121,7 +129,7 @@ func workflowTrustLabel(kind ApprovalKind) (approval.TrustLabel, error) {
 	switch kind {
 	case ApprovalInstalled:
 		return approval.TrustTrustedConfiguration, nil
-	case ApprovalProposal, ApprovalRoutine, ApprovalGoal, ApprovalSelfImprove:
+	case ApprovalProposal, ApprovalRoutine, ApprovalGoal, ApprovalSelfImprove, ApprovalPromotedJob:
 		return approval.TrustDerivedUntrusted, nil
 	default:
 		return "", codedError(ErrorCodeApprovalMissing, "workflow approval has no known kind")
@@ -349,7 +357,8 @@ func (r *ToolStepRunner) Invoke(ctx context.Context, toolID string, args json.Ra
 		return ToolStepResult{}, workflowToolError(toolID, err)
 	}
 	definition, found := r.broker.Definition(toolID, tools.Version)
-	return ToolStepResult{Output: result.Output, Tainted: !found || definition.IsExternalSink()}, nil
+	acted := !found || tools.IsChangingTool(&definition)
+	return ToolStepResult{Output: result.Output, Tainted: !found || definition.IsExternalSink(), Acted: acted}, nil
 }
 
 func (r *ToolStepRunner) execute(ctx context.Context, request *toolbroker.ToolRequest) (toolbroker.ToolResult, error) {

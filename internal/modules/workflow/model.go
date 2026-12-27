@@ -49,6 +49,7 @@ type StepSpec struct {
 	ID        string        `json:"id"`
 	Executor  ExecutorSpec  `json:"executor"`
 	DependsOn []string      `json:"depends_on,omitempty"`
+	Shows     []string      `json:"shows,omitempty"`
 	Condition *string       `json:"condition,omitempty"`
 	Timeout   time.Duration `json:"timeout"`
 	Retry     RetryPolicy   `json:"retry"`
@@ -111,8 +112,11 @@ type RetryPolicy struct {
 }
 
 const (
-	maxRetryAttempts = 5
-	maxRetryBackoff  = 10 * time.Minute
+	maxRetryAttempts       = 5
+	maxRetryBackoff        = 10 * time.Minute
+	DefaultApprovalTimeout = 7 * 24 * time.Hour
+	MaxRedoCount           = 3
+	maxApprovalCommentSize = 2000
 )
 
 const (
@@ -224,4 +228,23 @@ type StepRun struct {
 	UpdatedAt            time.Time
 	Tainted              bool
 	Private              bool
+	Acted                bool
+	RedoCount            int
+	Comment              string
+}
+
+type RoutineMeta struct {
+	DefinitionID string    `json:"definition_id"`
+	OriginJobID  string    `json:"origin_job_id,omitempty"`
+	Access       string    `json:"access"`
+	Tell         string    `json:"tell"`
+	Places       []string  `json:"places"`
+	ProjectID    string    `json:"project_id,omitempty"`
+	Context      string    `json:"context"`
+	Tainted      bool      `json:"tainted"`
+	TaintSource  string    `json:"taint_source,omitempty"`
+	NeedsCheck   bool      `json:"needs_check"`
+	Version      int64     `json:"version"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }

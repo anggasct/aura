@@ -16,6 +16,7 @@ import (
 
 type confirmation struct {
 	job     Job
+	routine *PromotedRoutineInfo
 	context string
 }
 
@@ -28,22 +29,35 @@ func (o *Operations) confirmation(ctx context.Context, call *operation.Call) (*c
 		return nil, usage("the job id must not be blank")
 	}
 	job, err := o.service.Get(ctx, in.ID)
+	if err == nil && job.State != JobDeleted {
+		if in.Context != "" && job.WorkflowID != "" {
+			return nil, usage("context applies to a prompt, not to a workflow")
+		}
+		if in.Context != "" && job.TriggerMode == trigger.ModeDirectBroadcast {
+			return nil, usage("context applies to a prompt, not to a direct_broadcast trigger job")
+		}
+		if in.Context == job.Context {
+			in.Context = ""
+		}
+		return &confirmation{job: job, context: in.Context}, nil
+	}
+	if o.routines != nil {
+		info, found, rerr := o.routines.ResolveRoutine(ctx, in.ID)
+		if rerr != nil {
+			return nil, operation.ModuleFailure[ErrorCode](rerr)
+		}
+		if found {
+			ctxChange := in.Context
+			if ctxChange == info.Context {
+				ctxChange = ""
+			}
+			return &confirmation{routine: info, context: ctxChange}, nil
+		}
+	}
 	if err != nil {
 		return nil, operation.ModuleFailure[ErrorCode](err)
 	}
-	if job.State == JobDeleted {
-		return nil, usage("the job is deleted")
-	}
-	if in.Context != "" && job.WorkflowID != "" {
-		return nil, usage("context applies to a prompt, not to a workflow")
-	}
-	if in.Context != "" && job.TriggerMode == trigger.ModeDirectBroadcast {
-		return nil, usage("context applies to a prompt, not to a direct_broadcast trigger job")
-	}
-	if in.Context == job.Context {
-		in.Context = ""
-	}
-	return &confirmation{job: job, context: in.Context}, nil
+	return nil, usage("the job is deleted")
 }
 
 func (c *confirmation) runSpec() *JobSpec {
@@ -51,10 +65,30 @@ func (c *confirmation) runSpec() *JobSpec {
 }
 
 func (c *confirmation) nothingToDo() bool {
+	if c.routine != nil {
+		return !c.routine.Tainted && !c.routine.NeedsCheck && c.context == ""
+	}
 	return !c.job.Tainted && c.job.State != JobNeedsCheck && c.context == ""
 }
 
 func (c *confirmation) lines(route string) []string {
+	if c.routine != nil {
+		r := c.routine
+		lines := []string{
+			"Automation: " + cmp.Or(r.OriginJobID, r.DefinitionID),
+			"Name: " + cmp.Or(r.Name, r.DefinitionID),
+			"Context: " + cmp.Or(r.Context, ContextFull),
+		}
+		if r.Tainted || r.NeedsCheck {
+			lines = append(lines,
+				"Marked as created in a conversation with untrusted content: "+cmp.Or(r.TaintSource, unknownTaintLabel),
+				"Confirming clears the mark and activates the automation.")
+		}
+		if c.context != "" {
+			lines = append(lines, "Context changes to: "+c.context)
+		}
+		return lines
+	}
 	job := &c.job
 	tzDisplay := job.Timezone
 	if tzDisplay == "" {
@@ -105,7 +139,11 @@ func (c *confirmation) changes() []string {
 }
 
 func (c *confirmation) digest(lines []string) string {
-	sum := sha256.Sum256([]byte(strings.Join(lines, "\n") + "\nversion=" + strconv.FormatInt(c.job.Version, 10) + "\ncontext=" + c.context))
+	ver := c.job.Version
+	if c.routine != nil {
+		ver = c.routine.Version
+	}
+	sum := sha256.Sum256([]byte(strings.Join(lines, "\n") + "\nversion=" + strconv.FormatInt(ver, 10) + "\ncontext=" + c.context))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -114,7 +152,7 @@ func (o *Operations) previewConfirm(ctx context.Context, call *operation.Call) (
 	if err != nil {
 		return operation.Preview{}, err
 	}
-	if !pending.job.IsRemind() {
+	if pending.routine == nil && !pending.job.IsRemind() {
 		if err := o.checkRun(ctx, pending.runSpec()); err != nil {
 			return operation.Preview{}, err
 		}
@@ -131,7 +169,7 @@ func (o *Operations) confirm(ctx context.Context, call *operation.Call) (operati
 	if err != nil {
 		return operation.Result{}, err
 	}
-	if !pending.job.IsRemind() {
+	if pending.routine == nil && !pending.job.IsRemind() {
 		if err := o.checkRun(ctx, pending.runSpec()); err != nil {
 			return operation.Result{}, err
 		}
@@ -139,6 +177,40 @@ func (o *Operations) confirm(ctx context.Context, call *operation.Call) (operati
 	return call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
 		if pending.nothingToDo() || pending.digest(pending.lines(o.routeOf(pending.job.OriginDestination))) != call.PreviewDigest {
 			return operation.Result{}, stalePreview("the job changed after the preview")
+		}
+		if pending.routine != nil {
+			newCtx := cmp.Or(pending.context, pending.routine.Context, ContextFull)
+			if err := o.routines.ConfirmRoutine(ctx, pending.routine.DefinitionID, newCtx); err != nil {
+				return operation.Result{}, operation.ModuleFailure[ErrorCode](err)
+			}
+			linkedJobs, lerr := o.store.ListJobsByWorkflowID(ctx, pending.routine.DefinitionID)
+			if lerr == nil {
+				for i := range linkedJobs {
+					if linkedJobs[i].State == JobNeedsCheck || linkedJobs[i].Tainted {
+						confirmedJob, cerr := o.service.Confirm(ctx, linkedJobs[i].ID, &JobConfirmation{
+							ExpectedVersion: linkedJobs[i].Version,
+							ExpectedState:   linkedJobs[i].State,
+						})
+						if cerr == nil && confirmedJob.State == JobActive && o.starter != nil {
+							_ = StartNext(ctx, &NextRequest{
+								Starter:         o.starter,
+								Job:             &confirmedJob,
+								After:           o.now().UTC(),
+								OwnerTimezone:   o.ownerTimezone(),
+								DefaultTimezone: o.config.DefaultTimezone,
+							})
+						}
+					}
+				}
+			}
+			idOut := cmp.Or(pending.routine.OriginJobID, pending.routine.DefinitionID)
+			o.notifyChanged(ctx, pending.routine.DefinitionID)
+			return encodeResult(map[string]any{
+				"id":      idOut,
+				"state":   JobActive,
+				"context": newCtx,
+				"tainted": false,
+			})
 		}
 		wasNeedsCheck := pending.job.State == JobNeedsCheck
 		confirmed, err := o.service.Confirm(ctx, pending.job.ID, &JobConfirmation{

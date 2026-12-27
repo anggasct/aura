@@ -1189,6 +1189,7 @@ type serverBuild struct {
 	approvalSettlement       *compositeApprovalSettlementHook
 	goalsMod                 *goals.Module
 	goalWorkflows            *lateGoalWorkflowPort
+	scheduleRoutines         *lateScheduleRoutinePort
 	scheduledWorkflows       *scheduleWorkflows
 	erasureRuns              *erasureRuns
 	listeners                *server.Server
@@ -3203,6 +3204,10 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		WorkflowChecker: func(ctx context.Context, id string) error {
 			return checkScheduledWorkflow(ctx, cfg, db, id)
 		},
+		Routines: func() schedule.RoutinePort {
+			s.scheduleRoutines = &lateScheduleRoutinePort{db: db, turns: turnstore.NewTurnStore(db)}
+			return s.scheduleRoutines
+		}(),
 		WebTools:   webToolsOfPersona(func() (*auraagent.Registry, error) { return b.registry, nil }),
 		Owner:      s.broadcastMod.Broadcaster(),
 		LeaderGate: leaderGate,
@@ -5177,6 +5182,7 @@ func (b *build) buildProbe() error {
 				scheduleMod:        s.scheduleMod,
 				proactiveMod:       s.proactiveMod,
 				goalsMod:           s.goalsMod,
+				workflowMod:        b.workflowMod,
 				memoryMod:          b.modules.memoryMod,
 				memoryConsSvc:      b.modules.memoryConsSvc,
 				profileMod:         b.modules.profileMod,
@@ -5399,6 +5405,9 @@ func (b *build) wireWorkflowParts() error {
 		return err
 	}
 	s.scheduledWorkflows.set(b.interpreter)
+	if s.scheduleRoutines != nil {
+		s.scheduleRoutines.set(b.interpreter)
+	}
 	if s.goalWorkflows != nil {
 		s.goalWorkflows.set(b.interpreter)
 	}

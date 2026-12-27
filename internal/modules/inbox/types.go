@@ -106,24 +106,39 @@ type TeamLimitDetail struct {
 }
 
 type WorkflowDetail struct {
-	ProposalID   string `json:"proposal_id,omitempty"`
-	RunID        string `json:"run_id,omitempty"`
-	StepID       string `json:"step_id,omitempty"`
-	DefinitionID string `json:"definition_id,omitempty"`
-	Version      int    `json:"version,omitempty"`
-	Name         string `json:"name,omitempty"`
-	PlanText     string `json:"plan_text,omitempty"`
-	Goal         string `json:"goal,omitempty"`
+	ProposalID   string     `json:"proposal_id,omitempty"`
+	RunID        string     `json:"run_id,omitempty"`
+	StepID       string     `json:"step_id,omitempty"`
+	DefinitionID string     `json:"definition_id,omitempty"`
+	Version      int        `json:"version,omitempty"`
+	Name         string     `json:"name,omitempty"`
+	PlanText     string     `json:"plan_text,omitempty"`
+	Goal         string     `json:"goal,omitempty"`
+	Files        []string   `json:"files,omitempty"`
+	Texts        []string   `json:"texts,omitempty"`
+	CanRedo      bool       `json:"can_redo,omitempty"`
+	Until        *time.Time `json:"until,omitempty"`
+}
+
+type GoalAboutDetail struct {
+	Kind    string `json:"kind"`
+	RunID   string `json:"run_id"`
+	Title   string `json:"title,omitempty"`
+	Outside bool   `json:"outside,omitempty"`
 }
 
 type GoalDetail struct {
-	GoalID       string `json:"goal_id"`
-	PlanRevision int    `json:"plan_revision,omitempty"`
-	PlanDigest   string `json:"plan_digest,omitempty"`
-	Status       string `json:"status"`
-	Summary      string `json:"summary,omitempty"`
-	PauseReason  string `json:"pause_reason,omitempty"`
-	BudgetMicros int64  `json:"budget_micros,omitempty"`
+	GoalID       string           `json:"goal_id"`
+	PlanRevision int              `json:"plan_revision,omitempty"`
+	PlanDigest   string           `json:"plan_digest,omitempty"`
+	Status       string           `json:"status"`
+	Summary      string           `json:"summary,omitempty"`
+	PauseReason  string           `json:"pause_reason,omitempty"`
+	BudgetMicros int64            `json:"budget_micros,omitempty"`
+	QuestionID   string           `json:"question_id,omitempty"`
+	QuestionText string           `json:"question_text,omitempty"`
+	Options      []string         `json:"options,omitempty"`
+	About        *GoalAboutDetail `json:"about,omitempty"`
 }
 
 type ImprovementDetail struct {

@@ -67,6 +67,7 @@ type TriggerPort interface {
 	PauseGoalTriggers(ctx context.Context, goalID string) error
 	ResumeGoalTriggers(ctx context.Context, goalID string) error
 	DeleteGoalTriggers(ctx context.Context, goalID string) error
+	UpdateGoalTriggersWhen(ctx context.Context, goalID, whenJSON string) error
 	ListPendingGoalHandoffs(ctx context.Context, limit int) ([]TriggerHandoffEvent, error)
 	AckGoalHandoff(ctx context.Context, id string, ackedAt time.Time) error
 }
@@ -134,10 +135,19 @@ type CheckRunner interface {
 
 const (
 	PlanActionNoop     = "noop"
+	PlanActionAsk      = "ask"
 	PlanActionComplete = "complete"
 	PlanActionReplan   = "replan"
 	PlanActionFail     = "fail"
 )
+
+type PlannerAsk struct {
+	Question string         `json:"question"`
+	Options  []string       `json:"options,omitempty"`
+	About    *QuestionAbout `json:"about,omitempty"`
+	StepID   string         `json:"step_id,omitempty"`
+	Blocked  bool           `json:"blocked,omitempty"`
+}
 
 type PlanNextRequest struct {
 	Goal           *Goal
@@ -145,6 +155,8 @@ type PlanNextRequest struct {
 	LatestPlan     *Plan
 	Runs           []GoalRun
 	Triggers       []GoalTrigger
+	OpenQuestion   *GoalQuestion
+	Questions      []GoalQuestion
 	RecentEvents   []GoalEvent
 	TriggerEvent   *TriggerHandoffEvent
 	Reason         string
@@ -152,10 +164,12 @@ type PlanNextRequest struct {
 }
 
 type PlanDecision struct {
-	Action  string         `json:"action"`
-	Summary string         `json:"summary,omitempty"`
-	Reason  string         `json:"reason,omitempty"`
-	Plan    *PlanGoalInput `json:"plan,omitempty"`
+	Action      string         `json:"action"`
+	Summary     string         `json:"summary,omitempty"`
+	Reason      string         `json:"reason,omitempty"`
+	Plan        *PlanGoalInput `json:"plan,omitempty"`
+	Ask         *PlannerAsk    `json:"ask,omitempty"`
+	StepUpdates []PlanStep     `json:"step_updates,omitempty"`
 }
 
 type Planner interface {

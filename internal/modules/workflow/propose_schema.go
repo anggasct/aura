@@ -12,7 +12,7 @@ const (
 	proposeExecutorSchema = `{"oneOf":[` + proposeToolExecutorSchema + `,` + proposeAgentExecutorSchema + `,` + proposeApprovalExecutorSchema + `,` + proposeWaitExecutorSchema + `,` + proposeWorkflowExecutorSchema + `]}`
 
 	proposeStepSchema = `{"type":"object","properties":{"id":{"type":"string","pattern":"^[a-z][a-z0-9_-]{0,63}$"},"executor":` + proposeExecutorSchema +
-		`,"depends_on":{"type":"array","items":{"type":"string"}},"condition":{"type":"string","minLength":1,"maxLength":256,"description":"steps.<id>.status or steps.<id>.output.<key> compared with == or != to a literal, joined by &&"},"retry":` + proposeRetrySchema +
+		`,"depends_on":{"type":"array","items":{"type":"string"}},"shows":{"type":"array","items":{"type":"string"}},"condition":{"type":"string","minLength":1,"maxLength":256,"description":"steps.<id>.status or steps.<id>.output.<key> compared with == or != to a literal, joined by &&"},"retry":` + proposeRetrySchema +
 		`},"required":["id","executor"],"additionalProperties":false}`
 
 	proposeSpecSchema = `{"type":"object","properties":{"goal":{"type":"string","minLength":1,"maxLength":200},"run_as":{"type":"string","minLength":1},"steps":{"type":"array","minItems":1,"items":` + proposeStepSchema +

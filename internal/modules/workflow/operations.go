@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -74,6 +75,7 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: operationProposals, Handle: o.proposals},
 		{ID: operationPropose, Handle: o.propose},
 		{ID: operationRuns, Handle: o.runs},
+		{ID: operationSaveProposal, Handle: o.saveProposal, Preview: o.previewSaveProposal},
 		{ID: operationSaveRoutine, Handle: o.saveRoutine},
 		{ID: operationSignal, Handle: o.signal},
 		{ID: operationStart, Handle: o.start},
@@ -558,18 +560,66 @@ func (o *Operations) approve(ctx context.Context, call *operation.Call) (operati
 		return operation.Result{}, moduleFailure(err)
 	}
 	var in struct {
-		RunID  string `json:"run_id"`
-		Step   string `json:"step"`
-		Reject bool   `json:"reject"`
+		RunID    string `json:"run_id"`
+		Step     string `json:"step"`
+		Decision string `json:"decision"`
+		Comment  string `json:"comment"`
+		Reject   bool   `json:"reject"`
 	}
 	if err := call.Decode(&in); err != nil {
 		return operation.Result{}, err
 	}
-	decision := "approve"
-	if in.Reject {
-		decision = "reject"
+	decision := strings.ToLower(strings.TrimSpace(in.Decision))
+	switch decision {
+	case "":
+		if in.Reject {
+			decision = "stop"
+		} else {
+			decision = "continue"
+		}
+	case "continue", "redo", "stop":
+	default:
+		return operation.Result{}, moduleFailure(codedError(ErrorCodeInvalidArgument, "decision must be continue, redo, or stop"))
 	}
-	payload, err := json.Marshal(map[string]string{"decision": decision})
+	comment := strings.TrimSpace(in.Comment)
+	if len([]rune(comment)) > maxApprovalCommentSize {
+		return operation.Result{}, moduleFailure(codedError(ErrorCodeInvalidArgument, "comment exceeds 2000 characters"))
+	}
+	if decision == "redo" && o.store != nil {
+		run, err := o.store.Run(ctx, in.RunID)
+		if err != nil {
+			return operation.Result{}, moduleFailure(err)
+		}
+		compiled, ok := o.interpreter.compiledFor(ctx, run.DefinitionID, run.DefinitionVersion)
+		if !ok {
+			return operation.Result{}, moduleFailure(codedError(ErrorCodeDefinitionNotFound, "definition "+run.DefinitionID+" is not loaded"))
+		}
+		stepSpec := compiled.graph.ByStep[in.Step]
+		if stepSpec == nil || stepSpec.Executor.Kind != KindApproval {
+			return operation.Result{}, moduleFailure(codedError(ErrorCodeInvalidArgument, "step "+in.Step+" is not an approval step"))
+		}
+		steps, err := o.store.Steps(ctx, run.ID)
+		if err != nil {
+			return operation.Result{}, moduleFailure(err)
+		}
+		byID := make(map[string]*StepRun, len(steps))
+		for _, st := range steps {
+			byID[st.StepID] = st
+		}
+		if approvalStep := byID[in.Step]; approvalStep != nil && approvalStep.RedoCount >= MaxRedoCount {
+			return operation.Result{}, moduleFailure(codedError(ErrorCodeRedoLimit, "this step has already been redone the maximum number of times"))
+		}
+		for _, sid := range RedoSubgraph(compiled.graph, stepSpec) {
+			if sr := byID[sid]; sr != nil && sr.Acted {
+				return operation.Result{}, moduleFailure(codedError(ErrorCodeStepAlreadyActed, "cannot redo because step "+sid+" already acted"))
+			}
+		}
+	}
+	sigObj := map[string]string{"decision": decision}
+	if comment != "" {
+		sigObj["comment"] = comment
+	}
+	payload, err := json.Marshal(sigObj)
 	if err != nil {
 		return operation.Result{}, moduleFailure(fmt.Errorf("encode approval decision: %w", err))
 	}
@@ -653,6 +703,79 @@ func (o *Operations) propose(ctx context.Context, call *operation.Call) (operati
 			Plan:    proposal.PlanText,
 			Tainted: caller.Tainted,
 		})
+	}
+	return committed, nil
+}
+
+func (o *Operations) previewSaveProposal(ctx context.Context, call *operation.Call) (operation.Preview, error) {
+	if err := o.requireStore(); err != nil {
+		return operation.Preview{}, moduleFailure(err)
+	}
+	var in struct {
+		ProposalID string `json:"proposal_id"`
+		Name       string `json:"name"`
+		Digest     string `json:"digest"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Preview{}, err
+	}
+	id, err := RoutineID(in.Name)
+	if err != nil {
+		return operation.Preview{}, moduleFailure(err)
+	}
+	proposal, err := o.store.Proposal(ctx, strings.TrimSpace(in.ProposalID), o.now())
+	if err != nil {
+		return operation.Preview{}, moduleFailure(err)
+	}
+	if proposal.Status != ProposalProposed {
+		return operation.Preview{}, moduleFailure(codedError(ErrorCodeProposalDecided, "proposal "+proposal.ID+" is not awaiting a decision"))
+	}
+	if proposal.Tainted {
+		return operation.Preview{}, moduleFailure(codedError(ErrorCodeRoutineInvalid, "a routine cannot be saved from a proposal that untrusted input shaped"))
+	}
+	if strings.TrimSpace(in.Digest) != proposal.Digest {
+		return operation.Preview{}, moduleFailure(codedError(ErrorCodeDigestMismatch, "proposal digest does not match"))
+	}
+	version := 1
+	if latest, lerr := o.store.LatestDefinition(ctx, id); lerr == nil {
+		version = latest.Version + 1
+	}
+	lines := []string{
+		fmt.Sprintf("Save routine: %s (%s v%d)", strings.TrimSpace(in.Name), id, version),
+		fmt.Sprintf("Proposal: %s | Digest: %s", proposal.ID, proposal.Digest[:min(16, len(proposal.Digest))]),
+		fmt.Sprintf("Steps: %d", len(proposal.Spec.Steps)),
+	}
+	previewDigest := sha256Hex([]byte(proposal.ID + "\x00" + id + "\x00" + strconv.Itoa(version) + "\x00" + proposal.Digest))
+	return operation.Preview{Lines: lines, Digest: previewDigest}, nil
+}
+
+func (o *Operations) saveProposal(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	if err := o.requireInterpreter(); err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	var in struct {
+		ProposalID string `json:"proposal_id"`
+		Name       string `json:"name"`
+		Digest     string `json:"digest"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, err
+	}
+	committed, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		routine, serr := o.interpreter.SaveProposalAsRoutine(txCtx, in.ProposalID, in.Name, in.Digest)
+		if serr != nil {
+			return operation.Result{}, serr
+		}
+		digest, _ := Digest(routine)
+		return operation.JSONResult(map[string]any{
+			"id":      routine.ID,
+			"version": routine.Version,
+			"name":    routine.Name,
+			"digest":  digest,
+		})
+	})
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
 	}
 	return committed, nil
 }

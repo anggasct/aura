@@ -147,8 +147,9 @@ func TestGoalsAppIntegrationProactiveHandoffBriefAndWorkflowCompletion(t *testin
 		SessionID:      "sess-e2e",
 	}
 	g, err := goalsMod.Service().CreateGoal(ctx, caller, &goals.CreateGoalInput{
-		Title:  "Track vendor discount",
-		Intent: "Watch vendor pricing page and alert when price drops below $100.",
+		Title:    "Track vendor discount",
+		Intent:   "Watch vendor pricing page and alert when price drops below $100.",
+		Deadline: now.Add(30 * 24 * time.Hour).Format(time.RFC3339),
 	})
 	if err != nil {
 		t.Fatal(err)

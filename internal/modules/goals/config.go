@@ -37,7 +37,7 @@ type Config struct {
 
 func Default() Config {
 	return Config{
-		Enabled:                 false,
+		Enabled:                 true,
 		CheckInterval:           configkit.Duration(2 * time.Minute),
 		ApprovalReminderAfter:   configkit.Duration(24 * time.Hour),
 		DeadlineRiskRatio:       0.20,

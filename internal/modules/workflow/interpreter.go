@@ -59,15 +59,17 @@ type logger interface {
 }
 
 type Interpreter struct {
-	store    *Store
-	durable  durable.Runtime
-	specs    *definitionRegistry
-	options  *Options
-	inflight chan struct{}
-	depsMu   sync.Mutex
-	agentMu  sync.RWMutex
-	deps     ValidationDeps
-	writeMu  sync.Mutex
+	store      *Store
+	durable    durable.Runtime
+	specs      *definitionRegistry
+	options    *Options
+	inflight   chan struct{}
+	depsMu     sync.Mutex
+	agentMu    sync.RWMutex
+	deps       ValidationDeps
+	writeMu    sync.Mutex
+	defGatesMu sync.Mutex
+	defGates   map[string]chan struct{}
 }
 
 type definitionRegistry struct {
@@ -139,6 +141,7 @@ func NewInterpreter(store *Store, runtime durable.Runtime, options *Options) (*I
 		specs:    &definitionRegistry{specs: map[string]*compiledSpec{}},
 		options:  options,
 		inflight: make(chan struct{}, options.MaxConcurrentSteps),
+		defGates: map[string]chan struct{}{},
 	}
 	if registrar, ok := runtime.(durable.HandlerRegistrar); ok {
 		registrar.RegisterHandler(options.HandlerName, interpreter.handlerFor(options.Driver))
@@ -153,8 +156,49 @@ func (i *Interpreter) handlerFor(driver Driver) durable.Handler {
 	return i.HandleSerial
 }
 
+func (i *Interpreter) acquireDefGate(ctx context.Context, defID string) (func(), error) {
+	if i == nil || strings.TrimSpace(defID) == "" {
+		return func() {}, nil
+	}
+	i.defGatesMu.Lock()
+	if i.defGates == nil {
+		i.defGates = map[string]chan struct{}{}
+	}
+	gate, ok := i.defGates[defID]
+	if !ok {
+		gate = make(chan struct{}, 1)
+		i.defGates[defID] = gate
+	}
+	i.defGatesMu.Unlock()
+	select {
+	case gate <- struct{}{}:
+		var once sync.Once
+		return func() {
+			once.Do(func() { <-gate })
+		}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 func (i *Interpreter) compiledFor(ctx context.Context, id string, version int) (*compiledSpec, bool) {
 	cached, present := i.specs.get(id)
+	if version == 0 {
+		if latest, lerr := i.store.LatestApprovedDefinition(ctx, id); lerr == nil && latest != nil {
+			if present && cached.spec.Version == latest.Version {
+				return cached, true
+			}
+			deps := i.ValidationDeps()
+			graph, cerr := Compile(latest, deps)
+			if cerr == nil {
+				savedSpec, savedGraph := latest, graph
+				sqlite.AfterCommit(ctx, i.store.db, func() {
+					i.specs.put(savedSpec, savedGraph)
+				})
+				return &compiledSpec{spec: latest, graph: graph}, true
+			}
+		}
+	}
 	if present && (version == 0 || cached.spec.Version == version) {
 		return cached, true
 	}
@@ -570,6 +614,23 @@ func (i *Interpreter) start(ctx context.Context, req *startRequest) (*RunSummary
 	if err != nil {
 		return nil, err
 	}
+	if meta, hasMeta, merr := i.store.GetRoutineMeta(ctx, compiled.spec.ID); merr != nil {
+		return nil, merr
+	} else if hasMeta {
+		if meta.NeedsCheck {
+			return nil, codedError(ErrorCodeRoutineNeedsCheck, "automation "+compiled.spec.ID+" needs owner confirmation before running")
+		}
+		if meta.Tainted {
+			runOrigin.Tainted = true
+		}
+		if meta.Context == "web_only" {
+			runOrigin.ToolConstraints = &turn.ToolRestriction{
+				Allowed:         []string{toolWebSearch, toolWebFetch},
+				DenyDestructive: true,
+				DenyTrustGrant:  true,
+			}
+		}
+	}
 	if req.configured {
 		runOrigin.AgentID = configuredAgent(compiled.spec, approval)
 	}
@@ -592,6 +653,13 @@ func (i *Interpreter) start(ctx context.Context, req *startRequest) (*RunSummary
 				summary = existing
 				return nil
 			}
+		}
+		_, suspendedCount, queuedCount, cerr := i.store.ActiveRunCountsForDefinition(txCtx, compiled.spec.ID)
+		if cerr != nil {
+			return cerr
+		}
+		if suspendedCount > 0 && queuedCount >= 1 {
+			return codedError(ErrorCodeSkippedOverlap, "a start is already queued behind a suspended run for "+compiled.spec.ID)
 		}
 		created, err := i.store.createRun(txCtx, &runCreate{Spec: compiled.spec, Input: req.input, Origin: runOrigin, DurableKey: req.durableKey, ClaimProposalID: claim})
 		if err != nil {
@@ -696,6 +764,18 @@ func (i *Interpreter) handleInvocation(ctx context.Context, inv durable.Invocati
 	if err != nil {
 		return err
 	}
+	if summary.ParentRunID == "" {
+		releaseGate, gerr := i.acquireDefGate(ctx, summary.DefinitionID)
+		if gerr != nil {
+			if durable.Preempted(ctx) {
+				return gerr
+			}
+			settled = true
+			_ = i.store.SetRunStatus(context.WithoutCancel(ctx), tick.RunID, RunCancelled)
+			return gerr
+		}
+		defer releaseGate()
+	}
 	digest, err := Digest(compiled.spec)
 	if err != nil {
 		return err
@@ -737,9 +817,15 @@ type stepExecution struct {
 	input            *RunInput
 	outputs          map[string]json.RawMessage
 	statuses         map[string]string
+	stepAttempts     map[string]int
+	stepRedoIter     map[string]int
+	stepActed        map[string]bool
+	redoComments     map[string]string
+	redoPrevOutputs  map[string]json.RawMessage
 	labels           *labelLedger
 	failedStep       string
 	failedCode       string
+	stopped          bool
 	budget           *runBudget
 	mu               sync.Mutex
 	statusMu         sync.Mutex

@@ -1868,6 +1868,38 @@ func (s *SQLiteStore) HasRemindedOccurrence(ctx context.Context, jobID string) (
 	return exists, nil
 }
 
+func (s *SQLiteStore) ListJobsByWorkflowID(ctx context.Context, workflowID string) ([]Job, error) {
+	if s == nil || s.db == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "schedule store must not be nil")
+	}
+	if strings.TrimSpace(workflowID) == "" {
+		return nil, nil
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+		`SELECT `+jobColumns+` FROM scheduled_job WHERE workflow_id = ? AND state <> ? ORDER BY created_at ASC, id ASC`,
+		strings.TrimSpace(workflowID), JobDeleted,
+	)
+	if err != nil {
+		return nil, fault.Wrap(ErrorCodeUnavailable, "list jobs by workflow id", sqlite.Classify(err))
+	}
+	defer func() { _ = rows.Close() }()
+	var jobs []Job
+	for rows.Next() {
+		job, found, err := scanOneScheduledJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			break
+		}
+		jobs = append(jobs, job)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fault.Wrap(ErrorCodeUnavailable, "iterate workflow jobs", sqlite.Classify(err))
+	}
+	return jobs, nil
+}
+
 func nullableText(value string) any {
 	if value == "" {
 		return nil

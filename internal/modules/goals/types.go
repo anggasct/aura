@@ -14,6 +14,7 @@ const (
 	StatusPendingApproval  = "pending_approval"
 	StatusActive           = "active"
 	StatusWatching         = "watching"
+	StatusWaitingAnswer    = "waiting_answer"
 	StatusPaused           = "paused"
 	StatusPausedBudget     = "paused_budget"
 	StatusPausedDependency = "paused_dependency"
@@ -54,6 +55,10 @@ const (
 	EventRunCancelled      = "run_cancelled"
 	EventTriggerArmed      = "trigger_armed"
 	EventTriggerFired      = "trigger_fired"
+	EventQuestionAsked     = "question_asked"
+	EventQuestionAnswered  = "question_answered"
+	EventCheckNoop         = "check_noop"
+	EventCheckStepDone     = "check_step_done"
 	EventPaused            = "paused"
 	EventResumed           = "resumed"
 	EventEdited            = "edited"
@@ -65,6 +70,15 @@ const (
 	EventExpired           = "expired"
 	EventCancelled         = "cancelled"
 	EventFailed            = "failed"
+
+	StepStateWaiting = "waiting"
+	StepStateActive  = "active"
+	StepStateDone    = "done"
+	StepStateSkipped = "skipped"
+
+	QuestionOpen     = "open"
+	QuestionAnswered = "answered"
+	QuestionClosed   = "closed"
 
 	GoalScopePrefix = "goal:"
 )
@@ -88,7 +102,7 @@ func IsActiveOrWatching(status string) bool {
 
 func IsKnownGoalStatus(status string) bool {
 	switch status {
-	case StatusDraft, StatusPendingApproval, StatusActive, StatusWatching,
+	case StatusDraft, StatusPendingApproval, StatusActive, StatusWatching, StatusWaitingAnswer,
 		StatusPaused, StatusPausedBudget, StatusPausedDependency,
 		StatusCompleted, StatusExpired, StatusCancelled, StatusFailed:
 		return true
@@ -190,9 +204,37 @@ func (e *Envelope) ToToolRestriction() *turn.ToolRestriction {
 }
 
 type PlanStep struct {
+	ID      string `json:"id,omitempty"`
 	Title   string `json:"title"`
 	Details string `json:"details,omitempty"`
 	Slot    string `json:"slot,omitempty"`
+	State   string `json:"state,omitempty"`
+	Result  string `json:"result,omitempty"`
+}
+
+type QuestionAbout struct {
+	Kind    string `json:"kind"`
+	RunID   string `json:"run_id"`
+	Title   string `json:"title,omitempty"`
+	Outside bool   `json:"outside,omitempty"`
+}
+
+type QuestionPayload struct {
+	Text    string         `json:"text"`
+	Options []string       `json:"options,omitempty"`
+	Outside bool           `json:"outside,omitempty"`
+	About   *QuestionAbout `json:"about,omitempty"`
+}
+
+type GoalQuestion struct {
+	ID         string          `json:"id"`
+	GoalID     string          `json:"goal_id"`
+	StepID     string          `json:"step_id,omitempty"`
+	Payload    QuestionPayload `json:"payload"`
+	State      string          `json:"state"`
+	Answer     string          `json:"answer,omitempty"`
+	AnsweredAt time.Time       `json:"answered_at,omitempty"`
+	CreatedAt  time.Time       `json:"created_at"`
 }
 
 type WorkflowSpecRef struct {
@@ -209,6 +251,7 @@ type WatcherSpec struct {
 	ConditionJSON   json.RawMessage `json:"condition"`
 	Priority        string          `json:"priority,omitempty"`
 	ScheduleExpr    string          `json:"schedule_expr,omitempty"`
+	When            json.RawMessage `json:"when,omitempty"`
 	FireAt          string          `json:"fire_at,omitempty"`
 	ExpiresAt       string          `json:"expires_at,omitempty"`
 	CooldownSeconds int64           `json:"cooldown_seconds,omitempty"`

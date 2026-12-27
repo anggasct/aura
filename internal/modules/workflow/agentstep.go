@@ -137,7 +137,7 @@ func (r *AgentTurnRunner) admit(ctx context.Context, call *AgentStepCall) (*agen
 		pin:       pin,
 		sessionID: StepSessionID(call.RunID, call.StepID, call.Attempt),
 		approval:  approval,
-		tally:     &turnTally{},
+		tally:     &turnTally{tools: r.tools},
 		tainted:   call.Origin.Tainted || approval.Tainted,
 		private:   hasWorkspaceTool(step) || slices.ContainsFunc(call.Inputs, func(input AgentStepInput) bool { return input.Private }),
 		maxTokens: maxTokens,
@@ -270,7 +270,7 @@ func (r *AgentTurnRunner) drive(ctx context.Context, attempt *agentAttempt, text
 		return AgentStepResult{Tokens: tally.tokens}, err
 	}
 	r.finished(ctx, attempt, "succeeded")
-	return AgentStepResult{Output: output, Tokens: tally.tokens, Tainted: tainted, Private: attempt.private}, nil
+	return AgentStepResult{Output: output, Tokens: tally.tokens, Tainted: tainted, Private: attempt.private, Acted: tally.acted}, nil
 }
 
 func agentJournalPrefix(call *AgentStepCall) string {
@@ -404,6 +404,12 @@ func agentInputText(call *AgentStepCall) (string, error) {
 	for _, input := range call.Inputs {
 		block("[workflow step output "+input.StepID+"]", "[/workflow step output]", turn.QuoteUntrusted(string(input.Output)))
 	}
+	if len(call.RedoPreviousOutput) > 0 {
+		block("[workflow previous output]", "[/workflow previous output]", turn.QuoteUntrusted(string(call.RedoPreviousOutput)))
+	}
+	if strings.TrimSpace(call.RedoComment) != "" {
+		block("[workflow owner redo comment]", "[/workflow owner redo comment]", strings.TrimSpace(call.RedoComment))
+	}
 	if text.Len() > maxAgentInputBytes {
 		return "", codedError(ErrorCodeExecutorInvalid, "agent step input exceeds "+strconv.Itoa(maxAgentInputBytes)+" bytes")
 	}
@@ -411,10 +417,12 @@ func agentInputText(call *AgentStepCall) (string, error) {
 }
 
 type turnTally struct {
+	tools        StepToolCatalog
 	tokens       int64
 	toolCalls    int
 	refusedCalls int
 	webResult    bool
+	acted        bool
 	finalText    string
 	answered     bool
 }
@@ -459,6 +467,11 @@ func (t *turnTally) observeToolResult(response *llm.FunctionResponse) {
 	failure, failed := response.Response["error"].(string)
 	if !failed {
 		t.webResult = t.webResult || isWebTool(response.Name)
+		if t.tools == nil {
+			t.acted = true
+		} else if def, found := t.tools.Definition(response.Name, tools.Version); !found || tools.IsChangingTool(&def) {
+			t.acted = true
+		}
 		return
 	}
 	if strings.Contains(failure, string(toolbroker.ResultApprovalRequired)) || strings.Contains(failure, string(toolbroker.ResultUntrustedInputNoApprover)) {

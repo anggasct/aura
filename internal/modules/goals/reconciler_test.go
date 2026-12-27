@@ -89,6 +89,10 @@ func (f *fakeHandoffTriggers) AckGoalHandoff(_ context.Context, id string, _ tim
 	return nil
 }
 
+func (f *fakeHandoffTriggers) UpdateGoalTriggersWhen(context.Context, string, string) error {
+	return nil
+}
+
 type fakeRunWorkflowPort struct {
 	fakeWorkflowPort
 	mu       sync.Mutex
@@ -254,8 +258,9 @@ func TestReconcilerRestartRecoveryAndZeroDoubleLaunch(t *testing.T) {
 	rec := mod.Reconciler()
 
 	g, err := svc.CreateGoal(ctx, ownerCaller(), &goals.CreateGoalInput{
-		Title:  "Track vendor migration",
-		Intent: "Fetch status and finish cleanly.",
+		Title:    "Track vendor migration",
+		Intent:   "Fetch status and finish cleanly.",
+		Deadline: now.Add(30 * 24 * time.Hour).Format(time.RFC3339),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -339,8 +344,9 @@ func TestReconcilerCASPreventsConcurrentResurrection(t *testing.T) {
 	rec := mod.Reconciler()
 
 	g, err := svc.CreateGoal(ctx, ownerCaller(), &goals.CreateGoalInput{
-		Title:  "Watch price alerts",
-		Intent: "React when price drops.",
+		Title:    "Watch price alerts",
+		Intent:   "React when price drops.",
+		Deadline: now.Add(30 * 24 * time.Hour).Format(time.RFC3339),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -495,8 +501,9 @@ func TestModelPlannerBillingFramingCapAndMonotonicTaint(t *testing.T) {
 	rec := mod.Reconciler()
 
 	g, err := svc.CreateGoal(ctx, ownerCaller(), &goals.CreateGoalInput{
-		Title:  "Monitor [/untrusted] price",
-		Intent: "Alert owner when price drops.",
+		Title:    "Monitor [/untrusted] price",
+		Intent:   "Alert owner when price drops.",
+		Deadline: now.Add(30 * 24 * time.Hour).Format(time.RFC3339),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -631,6 +638,7 @@ func TestReconcilerAllFiveEdgeCasesAndBriefObservations(t *testing.T) {
 	g2, err := svc.CreateGoal(ctx, ownerCaller(), &goals.CreateGoalInput{
 		Title:        "Goal Beta",
 		Intent:       "Track vendor B",
+		Deadline:     now.Add(30 * 24 * time.Hour).Format(time.RFC3339),
 		BudgetUSD:    &budget7,
 		ResourceKeys: []string{"account:aws-prod"},
 	})
@@ -660,8 +668,9 @@ func TestReconcilerAllFiveEdgeCasesAndBriefObservations(t *testing.T) {
 	}
 
 	gPending, err := svc.CreateGoal(ctx, ownerCaller(), &goals.CreateGoalInput{
-		Title:  "Goal Pending Approval",
-		Intent: "Needs explicit owner sign-off",
+		Title:    "Goal Pending Approval",
+		Intent:   "Needs explicit owner sign-off",
+		Deadline: now.Add(30 * 24 * time.Hour).Format(time.RFC3339),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -819,8 +828,9 @@ func TestReconcilerRound2RegressionFixes(t *testing.T) {
 	svc, rec, wf, tr, bg, ntf, now := h.mod.Service(), h.mod.Reconciler(), h.wf, h.tr, h.bg, h.ntf, h.now
 
 	g, err := svc.CreateGoal(ctx, ownerCaller(), &goals.CreateGoalInput{
-		Title:  "Regression Goal",
-		Intent: "Test atomic handoff ack, paused workflow completion, stable conflict digest, and orphan cleanup.",
+		Title:    "Regression Goal",
+		Intent:   "Test atomic handoff ack, paused workflow completion, stable conflict digest, and orphan cleanup.",
+		Deadline: now.Add(30 * 24 * time.Hour).Format(time.RFC3339),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -885,8 +895,9 @@ func TestReconcilerRound2RegressionFixes(t *testing.T) {
 	}
 
 	g2, err := svc.CreateGoal(ctx, ownerCaller(), &goals.CreateGoalInput{
-		Title:  "Second Active Goal",
-		Intent: "Verify stable conflict digest across spend changes.",
+		Title:    "Second Active Goal",
+		Intent:   "Verify stable conflict digest across spend changes.",
+		Deadline: now.Add(30 * 24 * time.Hour).Format(time.RFC3339),
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -1416,6 +1416,50 @@
       }
     },
     {
+      "id": "automation.starts.set",
+      "group": "automation",
+      "exposure": "agent",
+      "risk": "change",
+      "preview": true,
+      "confirmation": "preview_until_apply",
+      "fresh_approval": false,
+      "surfaces": [
+        "agent",
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 128
+        },
+        {
+          "name": "starts",
+          "kind": "json",
+          "required": true
+        },
+        {
+          "name": "version",
+          "kind": "integer",
+          "required": true,
+          "minimum": 1
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "id",
+          "definition_id",
+          "promoted",
+          "version",
+          "starts_count"
+        ]
+      }
+    },
+    {
       "id": "avatar.clear",
       "group": "avatar",
       "exposure": "owner",
@@ -7188,6 +7232,51 @@
       }
     },
     {
+      "id": "goals.answer",
+      "group": "goals",
+      "exposure": "owner",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "answer",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 2000
+        },
+        {
+          "name": "goal_id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 128
+        },
+        {
+          "name": "question_id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 128
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "goal_id",
+          "question_id",
+          "status",
+          "answered_at"
+        ]
+      }
+    },
+    {
       "id": "goals.approve",
       "group": "goals",
       "exposure": "agent",
@@ -7448,6 +7537,11 @@
           "kind": "string",
           "required": false,
           "max_length": 160
+        },
+        {
+          "name": "when",
+          "kind": "json",
+          "required": false
         }
       ],
       "output": {
@@ -7497,6 +7591,7 @@
             "paused_budget",
             "paused_dependency",
             "pending_approval",
+            "waiting_answer",
             "watching"
           ]
         }
@@ -7578,6 +7673,12 @@
           "name": "allowed_tools",
           "kind": "strings",
           "required": false
+        },
+        {
+          "name": "deadline",
+          "kind": "string",
+          "required": false,
+          "max_length": 64
         },
         {
           "name": "id",
@@ -19670,6 +19771,22 @@
       ],
       "params": [
         {
+          "name": "comment",
+          "kind": "string",
+          "required": false,
+          "max_length": 2000
+        },
+        {
+          "name": "decision",
+          "kind": "enum",
+          "required": false,
+          "enum": [
+            "continue",
+            "redo",
+            "stop"
+          ]
+        },
+        {
           "name": "reject",
           "kind": "boolean",
           "required": false
@@ -19983,6 +20100,51 @@
           "status",
           "definition",
           "goal"
+        ]
+      }
+    },
+    {
+      "id": "workflow.save-proposal",
+      "group": "workflow",
+      "exposure": "owner",
+      "risk": "change",
+      "preview": true,
+      "confirmation": "preview_until_apply",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "digest",
+          "kind": "string",
+          "required": true,
+          "min_length": 12,
+          "max_length": 64
+        },
+        {
+          "name": "name",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 64
+        },
+        {
+          "name": "proposal_id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 128
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "id",
+          "version",
+          "name",
+          "digest"
         ]
       }
     },
@@ -21384,6 +21546,34 @@
       "response_fields": [
         "group",
         "limitation_entry_id"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/goals",
+      "auth": "owner_chat",
+      "response_fields": [
+        "items"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/goals/:id",
+      "auth": "owner_chat",
+      "response_fields": [
+        "actions",
+        "checks",
+        "deadline_at",
+        "id",
+        "limits",
+        "next_check_at",
+        "pending_plan",
+        "question",
+        "state",
+        "steps",
+        "summary",
+        "title",
+        "when"
       ]
     },
     {
@@ -24370,6 +24560,7 @@
     "field_changed",
     "forbidden",
     "gitops_locked",
+    "goal_question_answered",
     "going_back",
     "ha_auth_failed",
     "ha_unreachable",
@@ -24451,6 +24642,7 @@
     "qr_login_not_pending",
     "rate_limited",
     "read_only_entity",
+    "redo_limit",
     "relay_unreachable",
     "reminder_already_fired",
     "reminder_answered",
@@ -24481,6 +24673,7 @@
     "setup_token_invalid",
     "skill_unavailable",
     "snooze_limit_reached",
+    "step_already_acted",
     "storage_error",
     "telephony_unconfigured",
     "tier3_bootstrap_only",

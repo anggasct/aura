@@ -20,6 +20,8 @@ const (
 	ErrorCodeBudgetInvalid     ErrorCode = "goal_budget_invalid"
 	ErrorCodeDependencyInvalid ErrorCode = "goal_dependency_invalid"
 	ErrorCodeGoalLimitReached  ErrorCode = "goal_limit_reached"
+	ErrorCodeQuestionNotFound  ErrorCode = "goal_question_not_found"
+	ErrorCodeQuestionAnswered  ErrorCode = "goal_question_answered"
 	ErrorCodeInvalidArgument   ErrorCode = "invalid_argument"
 	ErrorCodeStorageFailed     ErrorCode = "storage_failed"
 )

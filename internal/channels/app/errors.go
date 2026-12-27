@@ -89,6 +89,9 @@ const (
 	ErrorCodeReviewerRuleTooBroad        ErrorCode = "reviewer_rule_too_broad"
 	ErrorCodeScopeDenied                 ErrorCode = "scope_denied"
 	ErrorCodePeerNotApproved             ErrorCode = "a2a_peer_not_approved"
+	ErrorCodeStepAlreadyActed            ErrorCode = "step_already_acted"
+	ErrorCodeRedoLimit                   ErrorCode = "redo_limit"
+	ErrorCodeGoalQuestionAnswered        ErrorCode = "goal_question_answered"
 )
 
 func invalidArg(msg string) error {

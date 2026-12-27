@@ -7403,6 +7403,7 @@ type appWorkspaceWiring struct {
 	scheduleMod            *schedule.Module
 	proactiveMod           *proactive.Module
 	goalsMod               *goals.Module
+	workflowMod            *workflow.Module
 	memoryMod              *memory.Module
 	memoryConsSvc          *memoryconsolidation.Service
 	profileMod             *profile.Module
@@ -9131,6 +9132,7 @@ func buildAppChannel(
 			SecretRedactor:       secretVault,
 			DraftKeys:            draftKeyStore,
 			Automations:          newAppAutomationsService(wsWiring, approvalCards, cfg, logger),
+			Goals:                newAppGoalsService(wsWiring, cfg, logger),
 			Backups:              backupSvc,
 			Logger:               logger,
 		},
@@ -13179,7 +13181,7 @@ func (s *definitionSource) spec(ctx context.Context, id string) (*workflow.Spec,
 	if err != nil {
 		return nil, err
 	}
-	spec, err := runs.LatestDefinition(ctx, id)
+	spec, err := runs.LatestApprovedDefinition(ctx, id)
 	if err != nil {
 		return nil, operation.NewError(operation.ErrorCodeInputInvalid, fmt.Sprintf("workflow %q is neither a definition nor a saved routine", id))
 	}
@@ -17230,6 +17232,10 @@ func (a *proactiveGoalTriggersAdapter) ArmGoalTrigger(ctx context.Context, goalI
 			return "", fmt.Errorf("decode watcher condition: %w", err)
 		}
 	}
+	whenJSON := ""
+	if len(bytes.TrimSpace(spec.When)) > 0 && string(bytes.TrimSpace(spec.When)) != "null" {
+		whenJSON = string(bytes.TrimSpace(spec.When))
+	}
 	created, err := a.svc.AddTrigger(ctx, &proactive.AddTriggerInput{
 		Name:            cmp.Or(strings.TrimSpace(spec.Name), strings.TrimSpace(spec.Key)),
 		Kind:            cmp.Or(strings.TrimSpace(spec.Kind), proactive.TriggerKindConditional),
@@ -17237,6 +17243,7 @@ func (a *proactiveGoalTriggersAdapter) ArmGoalTrigger(ctx context.Context, goalI
 		Condition:       cond,
 		Priority:        cmp.Or(strings.TrimSpace(spec.Priority), proactive.PriorityInfo),
 		ScheduleExpr:    strings.TrimSpace(spec.ScheduleExpr),
+		WhenJSON:        whenJSON,
 		FireAt:          strings.TrimSpace(spec.FireAt),
 		ExpiresAt:       strings.TrimSpace(spec.ExpiresAt),
 		CooldownSeconds: spec.CooldownSeconds,
@@ -17275,6 +17282,13 @@ func (a *proactiveGoalTriggersAdapter) DeleteGoalTriggers(ctx context.Context, g
 		return nil
 	}
 	return a.svc.DeleteTriggersByConsumer(ctx, goals.ScopeKeyForGoal(goalID))
+}
+
+func (a *proactiveGoalTriggersAdapter) UpdateGoalTriggersWhen(ctx context.Context, goalID, whenJSON string) error {
+	if a.svc == nil {
+		return nil
+	}
+	return a.svc.UpdateTriggersWhenByConsumer(ctx, goals.ScopeKeyForGoal(goalID), whenJSON)
 }
 
 func (a *proactiveGoalTriggersAdapter) ListPendingGoalHandoffs(ctx context.Context, limit int) ([]goals.TriggerHandoffEvent, error) {
@@ -34938,22 +34952,42 @@ func buildAppInbox(deps *inboxWiringDeps) (appchannel.InboxService, appchannel.I
 						if st.Status != workflow.StepRunning {
 							continue
 						}
-						isApproval := false
+						var approvalSpec *workflow.StepSpec
 						if def != nil {
 							for i := range def.Steps {
 								specStep := &def.Steps[i]
 								if specStep.ID == st.StepID && specStep.Executor.Kind == workflow.KindApproval {
-									isApproval = true
+									approvalSpec = specStep
 									break
 								}
 							}
 						}
-						if !isApproval {
+						if approvalSpec == nil {
 							continue
 						}
 						name := run.DefinitionID
 						if def != nil && def.Name != "" {
 							name = def.Name
+						}
+						stopView := buildWorkflowStopView(def, approvalSpec, st, steps)
+						var expPtr *time.Time
+						if stopView != nil && stopView.Until != nil {
+							u := stopView.Until.UTC()
+							expPtr = &u
+						}
+						wfDetail := &inbox.WorkflowDetail{
+							RunID:        run.ID,
+							StepID:       st.StepID,
+							DefinitionID: run.DefinitionID,
+							Version:      run.DefinitionVersion,
+							Name:         name,
+							Goal:         run.Goal,
+						}
+						if stopView != nil {
+							wfDetail.Files = stopView.Files
+							wfDetail.Texts = stopView.Texts
+							wfDetail.CanRedo = stopView.CanRedo
+							wfDetail.Until = stopView.Until
 						}
 						out = append(out, inbox.Item{
 							ID:             run.ID + ":" + st.StepID,
@@ -34966,14 +35000,8 @@ func buildAppInbox(deps *inboxWiringDeps) (appchannel.InboxService, appchannel.I
 							OutsideLabel:   outsideLabel(run.Origin.Tainted || st.Tainted, ""),
 							SessionID:      run.Origin.SessionID,
 							CreatedAt:      st.UpdatedAt,
-							Workflow: &inbox.WorkflowDetail{
-								RunID:        run.ID,
-								StepID:       st.StepID,
-								DefinitionID: run.DefinitionID,
-								Version:      run.DefinitionVersion,
-								Name:         name,
-								Goal:         run.Goal,
-							},
+							ExpiresAt:      expPtr,
+							Workflow:       wfDetail,
 							Technical: &inbox.TechnicalDetails{
 								SessionID: run.Origin.SessionID,
 								Extra:     run.ID + "/" + st.StepID,
@@ -35054,6 +35082,56 @@ func buildAppInbox(deps *inboxWiringDeps) (appchannel.InboxService, appchannel.I
 							Technical: &inbox.TechnicalDetails{
 								SessionID: g.OriginSessionID,
 								Extra:     g.ID,
+							},
+						})
+					}
+				}
+				if openQs, qErr := goalsStore.ListAllOpenQuestions(ctx, ownerID); qErr == nil {
+					goalsByID := make(map[string]*goals.Goal, len(list))
+					for i := range list {
+						goalsByID[list[i].ID] = &list[i]
+					}
+					for i := range openQs {
+						q := &openQs[i]
+						g := goalsByID[q.GoalID]
+						if g == nil {
+							continue
+						}
+						var aboutDetail *inbox.GoalAboutDetail
+						if q.Payload.About != nil {
+							aboutDetail = &inbox.GoalAboutDetail{
+								Kind:    q.Payload.About.Kind,
+								RunID:   q.Payload.About.RunID,
+								Title:   q.Payload.About.Title,
+								Outside: q.Payload.About.Outside,
+							}
+						}
+						outside := g.TaintedExternal || q.Payload.Outside
+						out = append(out, inbox.Item{
+							ID:             q.GoalID + ":q:" + q.ID,
+							Kind:           inbox.KindGoal,
+							Group:          inbox.GroupDecide,
+							Status:         inbox.StatusOpen,
+							Title:          fallbackString(g.Title, "Goal has a question"),
+							Summary:        q.Payload.Text,
+							OutsideContent: outside,
+							OutsideLabel:   outsideLabel(outside, ""),
+							SessionID:      g.OriginSessionID,
+							CreatedAt:      q.CreatedAt,
+							Goal: &inbox.GoalDetail{
+								GoalID:       g.ID,
+								PlanRevision: g.ActivePlanRevision,
+								Status:       g.Status,
+								Summary:      g.Summary,
+								BudgetMicros: g.BudgetMicros,
+								QuestionID:   q.ID,
+								QuestionText: q.Payload.Text,
+								Options:      slices.Clone(q.Payload.Options),
+								About:        aboutDetail,
+							},
+							Technical: &inbox.TechnicalDetails{
+								SessionID: g.OriginSessionID,
+								Extra:     q.GoalID + "/" + q.ID,
 							},
 						})
 					}
@@ -40672,10 +40750,258 @@ func (n *appAutomationsChangeNotifier) NotifyAutomationsChanged(ctx context.Cont
 	}
 }
 
+type lateScheduleRoutinePort struct {
+	db         *sql.DB
+	turns      workflow.SessionCreator
+	interp     atomic.Pointer[workflow.Interpreter]
+	initInterp *workflow.Interpreter
+}
+
+func newCLIWorkflowRoutinePort(db *sql.DB, interp *workflow.Interpreter) schedule.RoutinePort {
+	p := &lateScheduleRoutinePort{
+		db:         db,
+		turns:      turnstore.NewTurnStore(db),
+		initInterp: interp,
+	}
+	if interp != nil {
+		p.interp.Store(interp)
+	}
+	return p
+}
+
+func (p *lateScheduleRoutinePort) set(interp *workflow.Interpreter) {
+	if p != nil && interp != nil {
+		p.interp.Store(interp)
+	}
+}
+
+func (p *lateScheduleRoutinePort) workflowStore() (*workflow.Store, error) {
+	if p == nil || p.db == nil {
+		return nil, errors.New("workflow database is unavailable")
+	}
+	turns := p.turns
+	if turns == nil {
+		turns = turnstore.NewTurnStore(p.db)
+	}
+	return workflow.NewStore(p.db, turns)
+}
+
+func (p *lateScheduleRoutinePort) interpreter() *workflow.Interpreter {
+	if p == nil {
+		return nil
+	}
+	if loaded := p.interp.Load(); loaded != nil {
+		return loaded
+	}
+	return p.initInterp
+}
+
+func (p *lateScheduleRoutinePort) ResolveRoutine(ctx context.Context, idOrOriginJobID string) (*schedule.PromotedRoutineInfo, bool, error) {
+	store, err := p.workflowStore()
+	if err != nil {
+		return nil, false, err
+	}
+	trimmed := strings.TrimSpace(idOrOriginJobID)
+	meta, found, err := store.GetRoutineMeta(ctx, trimmed)
+	if err != nil {
+		return nil, false, err
+	}
+	if !found {
+		meta, found, err = store.GetRoutineMetaByOriginJobID(ctx, trimmed)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	if found {
+		name := meta.DefinitionID
+		if spec, serr := store.LatestApprovedDefinition(ctx, meta.DefinitionID); serr == nil && spec != nil && spec.Name != "" {
+			name = spec.Name
+		}
+		return &schedule.PromotedRoutineInfo{
+			DefinitionID: meta.DefinitionID,
+			OriginJobID:  meta.OriginJobID,
+			Name:         name,
+			Version:      meta.Version,
+			NeedsCheck:   meta.NeedsCheck,
+			Tainted:      meta.Tainted,
+			TaintSource:  meta.TaintSource,
+			Context:      meta.Context,
+			Access:       meta.Access,
+			Tell:         meta.Tell,
+			Places:       slices.Clone(meta.Places),
+			ProjectID:    meta.ProjectID,
+		}, true, nil
+	}
+	spec, serr := store.LatestApprovedDefinition(ctx, trimmed)
+	if serr != nil {
+		if fault.HasCode(serr, workflow.ErrorCodeDefinitionNotFound) {
+			return nil, false, nil
+		}
+		return nil, false, serr
+	}
+	now := time.Now().UTC()
+	rm := &workflow.RoutineMeta{
+		DefinitionID: spec.ID,
+		Access:       schedule.AccessLook,
+		Tell:         schedule.TellMatters,
+		Places:       []string{schedule.PlaceApp},
+		Context:      schedule.ContextFull,
+		Version:      1,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	if err := store.UpsertRoutineMeta(ctx, rm); err != nil {
+		return nil, false, err
+	}
+	return &schedule.PromotedRoutineInfo{
+		DefinitionID: spec.ID,
+		Name:         cmp.Or(spec.Name, spec.ID),
+		Version:      1,
+		Context:      schedule.ContextFull,
+		Access:       schedule.AccessLook,
+		Tell:         schedule.TellMatters,
+		Places:       []string{schedule.PlaceApp},
+	}, true, nil
+}
+
+func (p *lateScheduleRoutinePort) PromoteJob(ctx context.Context, job *schedule.Job, agentID string, nextVersion int64) (*schedule.PromotedRoutineInfo, error) {
+	interp := p.interpreter()
+	if interp == nil {
+		return nil, fault.New(schedule.ErrorCodeCapabilityUnavailable, "workflow interpreter is unavailable")
+	}
+	spec, meta, err := interp.PromoteJobToRoutine(ctx, &workflow.PromoteJobRequest{
+		OriginJobID: job.ID,
+		Name:        cmp.Or(job.Name, job.ID),
+		Prompt:      job.Prompt,
+		AgentID:     agentID,
+		Access:      job.EffectiveAccess(),
+		Tell:        job.EffectiveTell(),
+		Places:      job.EffectivePlaces(),
+		Context:     cmp.Or(job.Context, schedule.ContextFull),
+		Tainted:     job.Tainted,
+		TaintSource: job.TaintSource,
+		NeedsCheck:  job.State == schedule.JobNeedsCheck,
+		Version:     nextVersion,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &schedule.PromotedRoutineInfo{
+		DefinitionID: spec.ID,
+		OriginJobID:  meta.OriginJobID,
+		Name:         cmp.Or(spec.Name, spec.ID),
+		Version:      meta.Version,
+		NeedsCheck:   meta.NeedsCheck,
+		Tainted:      meta.Tainted,
+		TaintSource:  meta.TaintSource,
+		Context:      meta.Context,
+		Access:       meta.Access,
+		Tell:         meta.Tell,
+		Places:       slices.Clone(meta.Places),
+		ProjectID:    meta.ProjectID,
+	}, nil
+}
+
+func (p *lateScheduleRoutinePort) BumpRoutineVersionCAS(ctx context.Context, defID string, expectVersion int64) (int64, error) {
+	store, err := p.workflowStore()
+	if err != nil {
+		return 0, err
+	}
+	nextVer, err := store.BumpRoutineMetaVersionCAS(ctx, defID, expectVersion)
+	if err != nil {
+		if fault.HasCode(err, workflow.ErrorCodeVersionConflict) {
+			return 0, fault.New(schedule.ErrorCodeScheduleChanged, err.Error())
+		}
+		return 0, err
+	}
+	return nextVer, nil
+}
+
+func (p *lateScheduleRoutinePort) ConfirmRoutine(ctx context.Context, defID, newContext string) error {
+	store, err := p.workflowStore()
+	if err != nil {
+		return err
+	}
+	return store.ConfirmRoutineMeta(ctx, defID, newContext)
+}
+
+func buildWorkflowStopView(def *workflow.Spec, approvalSpec *workflow.StepSpec, approvalRun *workflow.StepRun, allSteps []*workflow.StepRun) *appchannel.AutomationStopView {
+	if approvalSpec == nil || approvalRun == nil {
+		return nil
+	}
+	byID := make(map[string]*workflow.StepRun, len(allSteps))
+	for _, st := range allSteps {
+		byID[st.StepID] = st
+	}
+	showIDs := approvalSpec.Shows
+	if len(showIDs) == 0 {
+		showIDs = approvalSpec.DependsOn
+	}
+	files := make([]string, 0)
+	texts := make([]string, 0)
+	for _, sid := range showIDs {
+		sr := byID[sid]
+		if sr == nil {
+			continue
+		}
+		if sr.OutputArtifactDigest != "" {
+			files = append(files, sr.OutputArtifactDigest)
+		}
+		if len(sr.Output) > 0 {
+			var decoded map[string]any
+			if json.Unmarshal(sr.Output, &decoded) == nil {
+				if t, ok := decoded["text"].(string); ok && strings.TrimSpace(t) != "" {
+					texts = append(texts, strings.TrimSpace(t))
+				} else if d, ok := decoded["artifact_digest"].(string); ok && strings.TrimSpace(d) != "" {
+					files = append(files, strings.TrimSpace(d))
+				} else {
+					texts = append(texts, string(sr.Output))
+				}
+			} else {
+				texts = append(texts, string(sr.Output))
+			}
+		}
+	}
+	canRedo := approvalRun.RedoCount < workflow.MaxRedoCount
+	if canRedo && def != nil {
+		if g, err := workflow.BuildGraph(def); err == nil {
+			for _, sid := range workflow.RedoSubgraph(g, approvalSpec) {
+				if sr := byID[sid]; sr != nil && sr.Acted {
+					canRedo = false
+					break
+				}
+			}
+		}
+	}
+	timeout := approvalSpec.Timeout
+	if timeout <= 0 {
+		timeout = workflow.DefaultApprovalTimeout
+	}
+	base := approvalRun.UpdatedAt
+	if approvalRun.StartedAt != nil && !approvalRun.StartedAt.IsZero() {
+		base = *approvalRun.StartedAt
+	}
+	var untilPtr *time.Time
+	if !base.IsZero() {
+		u := base.Add(timeout).UTC()
+		untilPtr = &u
+	}
+	return &appchannel.AutomationStopView{
+		Step:     approvalSpec.ID,
+		Question: "Waiting for your decision on " + approvalSpec.ID,
+		Files:    files,
+		Texts:    texts,
+		CanRedo:  canRedo,
+		Until:    untilPtr,
+	}
+}
+
 type appAutomationsService struct {
 	scheduleMod   *schedule.Module
 	proactiveMod  *proactive.Module
 	goalsMod      *goals.Module
+	workflowMod   *workflow.Module
+	ledger        *usage.Ledger
 	approvalCards durable.ApprovalCardStore
 	liveCfg       *atomic.Pointer[appconfig.Config]
 	cfg           *appconfig.Config
@@ -40684,13 +41010,15 @@ type appAutomationsService struct {
 }
 
 func newAppAutomationsService(ws *appWorkspaceWiring, approvalCards durable.ApprovalCardStore, cfg *appconfig.Config, logger *slog.Logger) appchannel.AutomationsService {
-	if ws == nil || (ws.scheduleMod == nil && ws.proactiveMod == nil) {
+	if ws == nil || (ws.scheduleMod == nil && ws.proactiveMod == nil && ws.workflowMod == nil) {
 		return nil
 	}
 	return &appAutomationsService{
 		scheduleMod:   ws.scheduleMod,
 		proactiveMod:  ws.proactiveMod,
 		goalsMod:      ws.goalsMod,
+		workflowMod:   ws.workflowMod,
+		ledger:        ws.ledger,
 		approvalCards: approvalCards,
 		liveCfg:       ws.liveCfg,
 		cfg:           cfg,
@@ -40957,6 +41285,7 @@ func (s *appAutomationsService) List(ctx context.Context, ownerID string) (*appc
 	tzName, loc := s.ownerTZ()
 	waiting := s.openWaitingCardsByJob(ctx)
 	items := make([]appchannel.AutomationItemView, 0)
+	jobsByWorkflow := make(map[string][]schedule.Job)
 	if s.scheduleMod != nil && s.scheduleMod.Store() != nil {
 		jobs, err := s.scheduleMod.Store().ListAllJobs(ctx)
 		if err != nil {
@@ -40966,12 +41295,22 @@ func (s *appAutomationsService) List(ctx context.Context, ownerID string) (*appc
 		for i := range jobs {
 			job := &jobs[i]
 			if job.WorkflowID != "" {
+				if job.State != schedule.JobDeleted {
+					jobsByWorkflow[job.WorkflowID] = append(jobsByWorkflow[job.WorkflowID], *job)
+				}
 				continue
 			}
 			if job.State == schedule.JobDone && job.UpdatedAt.Before(cutoffDone) {
 				continue
 			}
 			items = append(items, s.buildJobItem(ctx, job, waiting, loc, now))
+		}
+	}
+	if s.workflowMod != nil && s.workflowMod.Store() != nil {
+		if routines, err := s.workflowMod.Store().ApprovedRoutines(ctx); err == nil {
+			for _, spec := range routines {
+				items = append(items, s.buildRoutineItem(ctx, spec, jobsByWorkflow[spec.ID], loc, now))
+			}
 		}
 	}
 	if s.proactiveMod != nil && s.proactiveMod.Service() != nil {
@@ -41022,7 +41361,7 @@ func (s *appAutomationsService) List(ctx context.Context, ownerID string) (*appc
 	if s.goalsMod != nil && s.goalsMod.Store() != nil {
 		if gs, err := s.goalsMod.Store().ListGoals(ctx, ownerID, "", 100); err == nil {
 			for i := range gs {
-				if gs[i].Status == goals.StatusActive || gs[i].Status == goals.StatusWatching {
+				if gs[i].Status == goals.StatusActive || gs[i].Status == goals.StatusWatching || gs[i].Status == goals.StatusWaitingAnswer {
 					activeGoals++
 				}
 			}
@@ -41112,21 +41451,311 @@ func (s *appAutomationsService) Get(ctx context.Context, _, id string) (*appchan
 		}
 		return nil, fault.New(appchannel.ErrorCodeNotFound, "automation not found")
 	}
-	if s.scheduleMod == nil || s.scheduleMod.Store() == nil {
-		return nil, fault.New(appchannel.ErrorCodeUnavailable, "automations store is unavailable")
+	if s.scheduleMod != nil && s.scheduleMod.Store() != nil {
+		job, found, err := s.scheduleMod.Store().Job(ctx, trimmed)
+		if err != nil {
+			return nil, err
+		}
+		if found && job.State != schedule.JobDeleted && job.WorkflowID == "" {
+			now := s.clock().UTC()
+			_, loc := s.ownerTZ()
+			waiting := s.openWaitingCardsByJob(ctx)
+			item := s.buildJobItem(ctx, &job, waiting, loc, now)
+			return &appchannel.AutomationDetailResponse{AutomationItemView: item}, nil
+		}
 	}
-	job, found, err := s.scheduleMod.Store().Job(ctx, trimmed)
-	if err != nil {
+	if detail, ok, err := s.getRoutineDetail(ctx, trimmed); err != nil {
 		return nil, err
+	} else if ok {
+		return detail, nil
 	}
-	if !found {
-		return nil, fault.New(appchannel.ErrorCodeNotFound, "automation not found")
+	return nil, fault.New(appchannel.ErrorCodeNotFound, "automation not found")
+}
+
+func (s *appAutomationsService) resolveRoutineSpec(ctx context.Context, id string) (*workflow.Spec, *workflow.RoutineMeta, bool, error) {
+	if s.workflowMod == nil || s.workflowMod.Store() == nil {
+		return nil, nil, false, nil
+	}
+	store := s.workflowMod.Store()
+	meta, hasMeta, err := store.GetRoutineMeta(ctx, id)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	defID := id
+	if !hasMeta {
+		if byOrigin, ok, oerr := store.GetRoutineMetaByOriginJobID(ctx, id); oerr != nil {
+			return nil, nil, false, oerr
+		} else if ok {
+			meta = byOrigin
+			hasMeta = true
+			defID = meta.DefinitionID
+		}
+	}
+	spec, err := store.LatestApprovedDefinition(ctx, defID)
+	if err != nil {
+		if fault.HasCode(err, workflow.ErrorCodeDefinitionNotFound) {
+			return nil, nil, false, nil
+		}
+		return nil, nil, false, err
+	}
+	if !hasMeta {
+		meta = nil
+	}
+	return spec, meta, true, nil
+}
+
+func routineStepsView(spec *workflow.Spec) []appchannel.AutomationStepView {
+	if spec == nil {
+		return nil
+	}
+	out := make([]appchannel.AutomationStepView, 0, len(spec.Steps))
+	for i := range spec.Steps {
+		st := &spec.Steps[i]
+		view := appchannel.AutomationStepView{
+			Title: st.ID,
+			Stops: st.Executor.Kind == workflow.KindApproval,
+		}
+		switch st.Executor.Kind {
+		case workflow.KindAgent:
+			if st.Executor.AgentID != nil {
+				view.Who = *st.Executor.AgentID
+			}
+			view.Does = st.Executor.Prompt
+		case workflow.KindTool:
+			if st.Executor.ToolID != nil {
+				view.Does = *st.Executor.ToolID
+			}
+		case workflow.KindApproval:
+			view.Does = "Waits for your OK"
+		case workflow.KindWait:
+			if st.Executor.Event != nil {
+				view.Does = "Waits for " + *st.Executor.Event
+			}
+		case workflow.KindWorkflow:
+			if st.Executor.WorkflowID != nil {
+				view.Does = "Runs " + *st.Executor.WorkflowID
+			}
+		}
+		out = append(out, view)
+	}
+	return out
+}
+
+func (s *appAutomationsService) buildRoutineItem(ctx context.Context, spec *workflow.Spec, linkedJobs []schedule.Job, loc *time.Location, now time.Time) appchannel.AutomationItemView {
+	var meta *workflow.RoutineMeta
+	if s.workflowMod != nil && s.workflowMod.Store() != nil {
+		if m, ok, err := s.workflowMod.Store().GetRoutineMeta(ctx, spec.ID); err == nil && ok {
+			meta = m
+		}
+	}
+	starts := make([]appchannel.AutomationStartView, 0, max(len(linkedJobs), 1))
+	var nextPtr *time.Time
+	allPaused := len(linkedJobs) > 0
+	for i := range linkedJobs {
+		j := &linkedJobs[i]
+		if j.State != schedule.JobPaused {
+			allPaused = false
+		}
+		when := j.ParsedWhen()
+		whenRaw, merr := json.Marshal(when)
+		if merr != nil {
+			whenRaw = nil
+		}
+		jobLoc := loc
+		if strings.TrimSpace(j.Timezone) != "" {
+			if l, err := time.LoadLocation(j.Timezone); err == nil && l != nil {
+				jobLoc = l
+			}
+		}
+		text := schedule.FormatWhen(&when, jobLoc, now)
+		if text == "" {
+			text = "Scheduled"
+		}
+		starts = append(starts, appchannel.AutomationStartView{
+			ID:    "time:" + j.ID,
+			Kind:  "time",
+			When:  whenRaw,
+			Text:  text,
+			State: j.State,
+		})
+		if j.State == schedule.JobActive {
+			if nf, err := schedule.NextFireWhen(&when, jobLoc, now); err == nil && !nf.IsZero() {
+				u := nf.UTC()
+				if nextPtr == nil || u.Before(*nextPtr) {
+					nextPtr = &u
+				}
+			}
+		}
+	}
+	if len(starts) == 0 {
+		starts = append(starts, appchannel.AutomationStartView{
+			ID:    "ask:" + spec.ID,
+			Kind:  "ask",
+			Text:  "When you ask",
+			State: schedule.JobActive,
+		})
+	}
+
+	var waitView *appchannel.AutomationWaitingRunView
+	var lastView *appchannel.AutomationLastRunView
+	if s.workflowMod != nil && s.workflowMod.Store() != nil {
+		if runs, err := s.workflowMod.Store().RunsForDefinition(ctx, spec.ID, 5); err == nil && len(runs) > 0 {
+			latest := runs[0]
+			durMS := int64(0)
+			if !latest.UpdatedAt.IsZero() && !latest.CreatedAt.IsZero() && latest.Status != workflow.RunRunning && latest.Status != workflow.RunQueued {
+				durMS = max(latest.UpdatedAt.Sub(latest.CreatedAt).Milliseconds(), 0)
+			}
+			lastView = &appchannel.AutomationLastRunView{
+				At:         latest.UpdatedAt.UTC(),
+				Told:       latest.Status == workflow.RunSucceeded || latest.Status == workflow.RunFailed,
+				Summary:    latest.Goal,
+				Tainted:    latest.Origin.Tainted,
+				DurationMS: durMS,
+				SessionID:  workflow.RunSessionID(latest.ID),
+				State:      latest.Status,
+			}
+			for _, r := range runs {
+				if r.Status != workflow.RunSuspended {
+					continue
+				}
+				if steps, serr := s.workflowMod.Store().Steps(ctx, r.ID); serr == nil {
+					for _, st := range steps {
+						if st.Status != workflow.StepRunning {
+							continue
+						}
+						var appSpec *workflow.StepSpec
+						for k := range spec.Steps {
+							if spec.Steps[k].ID == st.StepID && spec.Steps[k].Executor.Kind == workflow.KindApproval {
+								appSpec = &spec.Steps[k]
+								break
+							}
+						}
+						if appSpec != nil {
+							sv := buildWorkflowStopView(spec, appSpec, st, steps)
+							waitView = &appchannel.AutomationWaitingRunView{
+								RunID:         r.ID,
+								Step:          st.StepID,
+								Summary:       "Waits for your OK",
+								SessionID:     workflow.RunSessionID(r.ID),
+								WaitingReason: "Waits for your OK",
+							}
+							if sv != nil {
+								waitView.Question = sv.Question
+								waitView.WaitUntil = sv.Until
+							}
+							break
+						}
+					}
+				}
+				if waitView != nil {
+					break
+				}
+			}
+		}
+	}
+	if lastView == nil && meta != nil && meta.OriginJobID != "" && s.scheduleMod != nil && s.scheduleMod.Store() != nil {
+		if occs, err := s.scheduleMod.Store().Occurrences(ctx, meta.OriginJobID, 1); err == nil && len(occs) > 0 {
+			occ := &occs[0]
+			lastView = &appchannel.AutomationLastRunView{
+				At:         occ.UpdatedAt.UTC(),
+				Told:       occ.Told,
+				Summary:    occ.Summary,
+				Tainted:    occ.Tainted,
+				CostMicros: occ.CostMicros,
+				DurationMS: occ.DurationMS,
+				State:      occ.State,
+			}
+		}
+	}
+
+	accessMode := schedule.AccessLook
+	tell := schedule.TellMatters
+	places := []string{schedule.PlaceApp}
+	ctxMode := schedule.ContextFull
+	tainted := false
+	needsCheck := false
+	version := int64(max(spec.Version, 1))
+	itemID := spec.ID
+	if meta != nil {
+		accessMode = cmp.Or(meta.Access, accessMode)
+		tell = cmp.Or(meta.Tell, tell)
+		if len(meta.Places) > 0 {
+			places = slices.Clone(meta.Places)
+		}
+		ctxMode = cmp.Or(meta.Context, ctxMode)
+		tainted = meta.Tainted
+		needsCheck = meta.NeedsCheck
+		version = meta.Version
+		if meta.OriginJobID != "" {
+			itemID = meta.OriginJobID
+		}
+	}
+
+	state := schedule.JobActive
+	stateText := "On"
+	if len(linkedJobs) == 0 {
+		stateText = "When you ask"
+	} else if allPaused {
+		state = schedule.JobPaused
+		stateText = "Off"
+	}
+	switch {
+	case needsCheck:
+		state = schedule.JobNeedsCheck
+		stateText = "Please check this one first"
+	case waitView != nil:
+		state = "waiting"
+		stateText = "Waits for your OK"
+	case lastView != nil && lastView.State == workflow.RunFailed:
+		state = "failing"
+		stateText = "Failed"
+	case spec.Source == workflow.SourceDefined:
+		stateText = "From a file"
+	}
+
+	actions := []string{"run_now", "edit"}
+	if needsCheck {
+		actions = []string{"confirm", "delete"}
+	}
+	return appchannel.AutomationItemView{
+		ID:         itemID,
+		Source:     "routine",
+		Title:      cmp.Or(strings.TrimSpace(spec.Name), spec.ID),
+		Mode:       schedule.JobModeRun,
+		Prompt:     spec.Goal,
+		Starts:     starts,
+		StepsCount: len(spec.Steps),
+		WaitingRun: waitView,
+		Tell:       tell,
+		Places:     places,
+		Access:     accessMode,
+		Context:    ctxMode,
+		Tainted:    tainted,
+		State:      state,
+		StateText:  stateText,
+		NextAt:     nextPtr,
+		Last:       lastView,
+		Version:    version,
+		Actions:    actions,
+	}
+}
+
+func (s *appAutomationsService) getRoutineDetail(ctx context.Context, id string) (*appchannel.AutomationDetailResponse, bool, error) {
+	spec, _, ok, err := s.resolveRoutineSpec(ctx, id)
+	if err != nil || !ok {
+		return nil, ok, err
+	}
+	var linkedJobs []schedule.Job
+	if s.scheduleMod != nil && s.scheduleMod.Store() != nil {
+		linkedJobs, _ = s.scheduleMod.Store().ListJobsByWorkflowID(ctx, spec.ID)
 	}
 	now := s.clock().UTC()
 	_, loc := s.ownerTZ()
-	waiting := s.openWaitingCardsByJob(ctx)
-	item := s.buildJobItem(ctx, &job, waiting, loc, now)
-	return &appchannel.AutomationDetailResponse{AutomationItemView: item}, nil
+	item := s.buildRoutineItem(ctx, spec, linkedJobs, loc, now)
+	return &appchannel.AutomationDetailResponse{
+		AutomationItemView: item,
+		Steps:              routineStepsView(spec),
+	}, true, nil
 }
 
 func occurrenceToRunView(occ *schedule.Occurrence, isRemind bool) appchannel.AutomationRunView {
@@ -41199,10 +41828,16 @@ func occurrenceToRunView(occ *schedule.Occurrence, isRemind bool) appchannel.Aut
 }
 
 func (s *appAutomationsService) Runs(ctx context.Context, _, id, cursor string, limit int) (*appchannel.AutomationRunsResponse, error) {
+	trimmed := strings.TrimSpace(id)
+	if spec, meta, ok, rerr := s.resolveRoutineSpec(ctx, trimmed); rerr != nil {
+		return nil, rerr
+	} else if ok {
+		return s.routineRuns(ctx, spec, meta, limit)
+	}
 	if s.scheduleMod == nil || s.scheduleMod.Store() == nil {
 		return nil, fault.New(appchannel.ErrorCodeUnavailable, "automations store is unavailable")
 	}
-	job, found, err := s.scheduleMod.Store().Job(ctx, strings.TrimSpace(id))
+	job, found, err := s.scheduleMod.Store().Job(ctx, trimmed)
 	if err != nil {
 		return nil, err
 	}
@@ -41217,7 +41852,7 @@ func (s *appAutomationsService) Runs(ctx context.Context, _, id, cursor string, 
 		}
 		afterTime, afterID, _ = strings.Cut(string(raw), "|")
 	}
-	occs, err := s.scheduleMod.Store().OccurrencesPage(ctx, strings.TrimSpace(id), afterTime, afterID, limit+1)
+	occs, err := s.scheduleMod.Store().OccurrencesPage(ctx, trimmed, afterTime, afterID, limit+1)
 	if err != nil {
 		return nil, err
 	}
@@ -41234,18 +41869,133 @@ func (s *appAutomationsService) Runs(ctx context.Context, _, id, cursor string, 
 	return &appchannel.AutomationRunsResponse{Items: items, NextCursor: nextCursor}, nil
 }
 
+func workflowRunToView(run *workflow.RunSummary) appchannel.AutomationRunView {
+	started := run.CreatedAt.UTC()
+	var finishedPtr *time.Time
+	var durMS int64
+	if run.Status == workflow.RunSucceeded || run.Status == workflow.RunFailed || run.Status == workflow.RunCancelled {
+		f := run.UpdatedAt.UTC()
+		finishedPtr = &f
+		durMS = max(run.UpdatedAt.Sub(run.CreatedAt).Milliseconds(), 0)
+	}
+	stateText := run.Status
+	switch run.Status {
+	case workflow.RunSucceeded:
+		stateText = "Done"
+	case workflow.RunFailed:
+		stateText = cmp.Or(schedule.FormatFailureReason(run.ErrorCode), "Failed")
+	case workflow.RunSuspended:
+		stateText = "Waits for your OK"
+	case workflow.RunCancelled:
+		stateText = "Stopped"
+	case workflow.RunRunning:
+		stateText = "Running"
+	}
+	return appchannel.AutomationRunView{
+		ID:           run.ID,
+		JobID:        run.DefinitionID,
+		ScheduledFor: started,
+		StartedAt:    &started,
+		FinishedAt:   finishedPtr,
+		State:        run.Status,
+		StateText:    stateText,
+		Told:         run.Status == workflow.RunSucceeded || run.Status == workflow.RunFailed,
+		Summary:      run.Goal,
+		Tainted:      run.Origin.Tainted,
+		DurationMS:   durMS,
+		Error:        run.ErrorCode,
+		ErrorText:    schedule.FormatFailureReason(run.ErrorCode),
+		SessionID:    workflow.RunSessionID(run.ID),
+	}
+}
+
+func (s *appAutomationsService) routineRuns(ctx context.Context, spec *workflow.Spec, meta *workflow.RoutineMeta, limit int) (*appchannel.AutomationRunsResponse, error) {
+	items := make([]appchannel.AutomationRunView, 0)
+	if s.workflowMod != nil && s.workflowMod.Store() != nil {
+		runs, err := s.workflowMod.Store().RunsForDefinition(ctx, spec.ID, limit)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range runs {
+			items = append(items, workflowRunToView(r))
+		}
+	}
+	if meta != nil && meta.OriginJobID != "" && s.scheduleMod != nil && s.scheduleMod.Store() != nil {
+		if occs, err := s.scheduleMod.Store().Occurrences(ctx, meta.OriginJobID, limit); err == nil {
+			for i := range occs {
+				items = append(items, occurrenceToRunView(&occs[i], false))
+			}
+		}
+	}
+	slices.SortStableFunc(items, func(a, b appchannel.AutomationRunView) int {
+		if a.ScheduledFor.After(b.ScheduledFor) {
+			return -1
+		}
+		if b.ScheduledFor.After(a.ScheduledFor) {
+			return 1
+		}
+		return strings.Compare(b.ID, a.ID)
+	})
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	return &appchannel.AutomationRunsResponse{Items: items}, nil
+}
+
 func (s *appAutomationsService) RunDetail(ctx context.Context, _, id, runID string) (*appchannel.AutomationRunDetailResponse, error) {
+	trimmed := strings.TrimSpace(id)
+	trimmedRun := strings.TrimSpace(runID)
+	if spec, meta, ok, rerr := s.resolveRoutineSpec(ctx, trimmed); rerr != nil {
+		return nil, rerr
+	} else if ok {
+		if s.workflowMod != nil && s.workflowMod.Store() != nil {
+			if run, err := s.workflowMod.Store().Run(ctx, trimmedRun); err == nil && run.DefinitionID == spec.ID {
+				view := workflowRunToView(run)
+				var stopView *appchannel.AutomationStopView
+				if run.Status == workflow.RunSuspended {
+					def, _ := s.workflowMod.Store().Definition(ctx, run.DefinitionID, run.DefinitionVersion)
+					if steps, serr := s.workflowMod.Store().Steps(ctx, run.ID); serr == nil {
+						for _, st := range steps {
+							if st.Status != workflow.StepRunning {
+								continue
+							}
+							var appSpec *workflow.StepSpec
+							if def != nil {
+								for i := range def.Steps {
+									if def.Steps[i].ID == st.StepID && def.Steps[i].Executor.Kind == workflow.KindApproval {
+										appSpec = &def.Steps[i]
+										break
+									}
+								}
+							}
+							if appSpec != nil {
+								stopView = buildWorkflowStopView(def, appSpec, st, steps)
+								break
+							}
+						}
+					}
+				}
+				return &appchannel.AutomationRunDetailResponse{AutomationRunView: view, Stop: stopView}, nil
+			}
+		}
+		if meta != nil && meta.OriginJobID != "" && s.scheduleMod != nil && s.scheduleMod.Store() != nil {
+			if occ, found, err := s.scheduleMod.Store().OccurrenceByID(ctx, meta.OriginJobID, trimmedRun); err == nil && found {
+				return &appchannel.AutomationRunDetailResponse{AutomationRunView: occurrenceToRunView(&occ, false)}, nil
+			}
+		}
+		return nil, fault.New(appchannel.ErrorCodeNotFound, "automation run not found")
+	}
 	if s.scheduleMod == nil || s.scheduleMod.Store() == nil {
 		return nil, fault.New(appchannel.ErrorCodeUnavailable, "automations store is unavailable")
 	}
-	job, foundJob, err := s.scheduleMod.Store().Job(ctx, strings.TrimSpace(id))
+	job, foundJob, err := s.scheduleMod.Store().Job(ctx, trimmed)
 	if err != nil {
 		return nil, err
 	}
 	if !foundJob {
 		return nil, fault.New(appchannel.ErrorCodeNotFound, "automation not found")
 	}
-	occ, found, err := s.scheduleMod.Store().OccurrenceByID(ctx, strings.TrimSpace(id), strings.TrimSpace(runID))
+	occ, found, err := s.scheduleMod.Store().OccurrenceByID(ctx, trimmed, trimmedRun)
 	if err != nil {
 		return nil, err
 	}
@@ -42265,4 +43015,232 @@ type botsModuleVersionOptions struct {
 	cachePurger bots.ReadCachePurger
 	leader      bots.LeaderGate
 	onAutoLive  bots.AutoGoLiveObserver
+}
+
+type appGoalsService struct {
+	goalsMod     *goals.Module
+	proactiveMod *proactive.Module
+	liveCfg      *atomic.Pointer[appconfig.Config]
+	cfg          *appconfig.Config
+	clock        func() time.Time
+	logger       *slog.Logger
+}
+
+func newAppGoalsService(ws *appWorkspaceWiring, cfg *appconfig.Config, logger *slog.Logger) appchannel.GoalsService {
+	if ws == nil || ws.goalsMod == nil {
+		return nil
+	}
+	return &appGoalsService{
+		goalsMod:     ws.goalsMod,
+		proactiveMod: ws.proactiveMod,
+		liveCfg:      ws.liveCfg,
+		cfg:          cfg,
+		clock:        func() time.Time { return time.Now().UTC() },
+		logger:       logger,
+	}
+}
+
+func (s *appGoalsService) ownerLoc() *time.Location {
+	tz := ""
+	if s.liveCfg != nil {
+		if loaded := s.liveCfg.Load(); loaded != nil && loaded.Owner != nil {
+			tz = strings.TrimSpace(loaded.Owner.Timezone)
+		}
+	}
+	if tz == "" && s.cfg != nil && s.cfg.Owner != nil {
+		tz = strings.TrimSpace(s.cfg.Owner.Timezone)
+	}
+	if tz == "" {
+		return time.UTC
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil || loc == nil {
+		return time.UTC
+	}
+	return loc
+}
+
+func (s *appGoalsService) buildGoalView(detail *goals.GoalDetail) appchannel.GoalView {
+	g := detail.Goal
+	var deadlinePtr *time.Time
+	if !g.DeadlineAt.IsZero() {
+		u := g.DeadlineAt.UTC()
+		deadlinePtr = &u
+	}
+	steps := make([]appchannel.GoalStepView, 0)
+	var whenRaw json.RawMessage
+	var nextCheckPtr *time.Time
+	loc := s.ownerLoc()
+	now := s.clock().UTC()
+	if detail.LatestPlan != nil {
+		for i := range detail.LatestPlan.Steps {
+			st := &detail.LatestPlan.Steps[i]
+			steps = append(steps, appchannel.GoalStepView{
+				ID:     cmp.Or(st.ID, fmt.Sprintf("step_%d", i+1)),
+				Title:  st.Title,
+				State:  cmp.Or(st.State, goals.StepStateWaiting),
+				Result: st.Result,
+			})
+		}
+		for i := range detail.LatestPlan.Watchers {
+			w := &detail.LatestPlan.Watchers[i]
+			if len(w.When) > 0 && string(w.When) != "null" {
+				whenRaw = slices.Clone(w.When)
+				if nf, err := wallclock.NextCheckFire(string(w.When), loc, now); err == nil && !nf.IsZero() {
+					u := nf.UTC()
+					if nextCheckPtr == nil || u.Before(*nextCheckPtr) {
+						nextCheckPtr = &u
+					}
+				}
+				break
+			}
+		}
+	}
+	var qView *appchannel.GoalQuestionView
+	if detail.OpenQuestion != nil {
+		q := detail.OpenQuestion
+		opts := slices.Clone(q.Payload.Options)
+		if opts == nil {
+			opts = []string{}
+		}
+		var aboutView *appchannel.GoalQuestionAboutView
+		if q.Payload.About != nil {
+			aboutView = &appchannel.GoalQuestionAboutView{
+				Kind:    q.Payload.About.Kind,
+				RunID:   q.Payload.About.RunID,
+				Title:   q.Payload.About.Title,
+				Outside: q.Payload.About.Outside,
+			}
+		}
+		qView = &appchannel.GoalQuestionView{
+			ID:      q.ID,
+			Text:    q.Payload.Text,
+			Options: opts,
+			Outside: q.Payload.Outside,
+			About:   aboutView,
+		}
+	}
+	spentMicros := int64(0)
+	if detail.Budget != nil {
+		spentMicros = detail.Budget.UsedMicros()
+	}
+	byItself := []string{}
+	asksBefore := []string{"Changes outside the approved plan", "Raising the budget or checking more often"}
+	if detail.ActiveEnvelope != nil {
+		byItself = slices.Clone(detail.ActiveEnvelope.AllowedTools)
+	}
+	checks := make([]appchannel.GoalCheckView, 0)
+	for i := range detail.Events {
+		ev := &detail.Events[i]
+		result := ""
+		switch ev.Kind {
+		case goals.EventCheckNoop:
+			result = "noop"
+		case goals.EventQuestionAsked:
+			result = "ask"
+		case goals.EventCheckStepDone:
+			result = "step_done"
+		case goals.EventAutoReplanned:
+			result = "replan"
+		case goals.EventCompleted:
+			result = "complete"
+		case goals.EventFailed:
+			result = "fail"
+		}
+		if result != "" {
+			checks = append(checks, appchannel.GoalCheckView{
+				At:      ev.CreatedAt.UTC(),
+				Result:  result,
+				Summary: ev.Summary,
+			})
+		}
+	}
+	var pendingView *appchannel.GoalPendingPlanView
+	if detail.PendingPlan != nil {
+		pSteps := make([]appchannel.GoalStepView, 0, len(detail.PendingPlan.Steps))
+		for i := range detail.PendingPlan.Steps {
+			st := &detail.PendingPlan.Steps[i]
+			pSteps = append(pSteps, appchannel.GoalStepView{
+				ID:     cmp.Or(st.ID, fmt.Sprintf("step_%d", i+1)),
+				Title:  st.Title,
+				State:  cmp.Or(st.State, goals.StepStateWaiting),
+				Result: st.Result,
+			})
+		}
+		pendingView = &appchannel.GoalPendingPlanView{
+			Revision:         detail.PendingPlan.Revision,
+			Summary:          detail.PendingPlan.Summary,
+			PlanDigest:       detail.PendingPlan.PlanDigest,
+			Steps:            pSteps,
+			ExpansionReasons: slices.Clone(detail.PendingPlan.ExpansionReasons),
+		}
+	}
+	actions := make([]string, 0, 5)
+	switch g.Status {
+	case goals.StatusPendingApproval:
+		actions = append(actions, "approve", "edit", "cancel")
+	case goals.StatusPaused, goals.StatusPausedBudget, goals.StatusPausedDependency:
+		actions = append(actions, "resume", "edit", "cancel")
+	case goals.StatusActive, goals.StatusWatching, goals.StatusWaitingAnswer:
+		if qView != nil {
+			actions = append(actions, "answer")
+		}
+		actions = append(actions, "check", "pause", "edit", "cancel")
+	}
+	return appchannel.GoalView{
+		ID:         g.ID,
+		Title:      g.Title,
+		State:      g.Status,
+		Summary:    cmp.Or(g.Summary, g.Intent),
+		DeadlineAt: deadlinePtr,
+		When:       whenRaw,
+		Steps:      steps,
+		Question:   qView,
+		Limits: appchannel.GoalLimitsView{
+			ByItself:     byItself,
+			AsksBefore:   asksBefore,
+			SpentMicros:  spentMicros,
+			BudgetMicros: g.BudgetMicros,
+		},
+		NextCheckAt: nextCheckPtr,
+		Checks:      checks,
+		PendingPlan: pendingView,
+		Actions:     actions,
+	}
+}
+
+func (s *appGoalsService) List(ctx context.Context, ownerID string) (*appchannel.GoalsListResponse, error) {
+	if s.goalsMod == nil || s.goalsMod.Service() == nil {
+		return nil, fault.New(appchannel.ErrorCodeUnavailable, "goals service is unavailable")
+	}
+	caller := &goals.Caller{PrincipalID: ownerID, PrincipalClass: principal.ClassOwner}
+	list, err := s.goalsMod.Service().ListGoals(ctx, caller, "", 100)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]appchannel.GoalView, 0, len(list))
+	for i := range list {
+		detail, derr := s.goalsMod.Service().GetGoal(ctx, caller, list[i].ID)
+		if derr != nil {
+			continue
+		}
+		items = append(items, s.buildGoalView(detail))
+	}
+	return &appchannel.GoalsListResponse{Items: items}, nil
+}
+
+func (s *appGoalsService) Get(ctx context.Context, ownerID, id string) (*appchannel.GoalView, error) {
+	if s.goalsMod == nil || s.goalsMod.Service() == nil {
+		return nil, fault.New(appchannel.ErrorCodeUnavailable, "goals service is unavailable")
+	}
+	caller := &goals.Caller{PrincipalID: ownerID, PrincipalClass: principal.ClassOwner}
+	detail, err := s.goalsMod.Service().GetGoal(ctx, caller, id)
+	if err != nil {
+		if fault.HasCode(err, goals.ErrorCodeGoalNotFound) {
+			return nil, fault.New(appchannel.ErrorCodeNotFound, err.Error())
+		}
+		return nil, err
+	}
+	view := s.buildGoalView(detail)
+	return &view, nil
 }

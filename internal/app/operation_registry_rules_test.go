@@ -973,6 +973,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				Intent:          "Track sample milestone and keep owner informed.",
 				Status:          goals.StatusDraft,
 				BudgetMicros:    goalsCfg.DefaultGoalBudgetMicros,
+				DeadlineAt:      clock.Now().Add(30 * 24 * time.Hour),
 				OriginSessionID: operationtest.SessionID,
 				CreatedAt:       clock.Now(),
 				UpdatedAt:       clock.Now(),

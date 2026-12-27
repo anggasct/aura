@@ -276,7 +276,7 @@ func (s *SQLiteStore) UpdateBudgetPausedWindow(ctx context.Context, fallback *Co
 }
 
 const triggerSelectCols = `id, name, kind, state, source, condition_json, priority,
-	schedule_expr, fire_at, expires_at, cooldown_seconds,
+	schedule_expr, when_json, fire_at, expires_at, cooldown_seconds,
 	last_evaluated_at, last_fired_at, fire_count,
 	consumer_ref, delivery_mode, last_state_key,
 	created_at, updated_at`
@@ -307,13 +307,13 @@ func (s *SQLiteStore) CreateTrigger(ctx context.Context, tr *Trigger) error {
 	_, err = sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		INSERT INTO proactive_trigger (
 			id, name, kind, state, source, condition_json, priority,
-			schedule_expr, fire_at, expires_at, cooldown_seconds,
+			schedule_expr, when_json, fire_at, expires_at, cooldown_seconds,
 			last_evaluated_at, last_fired_at, fire_count,
 			consumer_ref, delivery_mode, last_state_key,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		tr.ID, tr.Name, tr.Kind, tr.State, tr.Source, string(condBytes), normalizePriority(tr.Priority),
-		tr.ScheduleExpr, formatOptionalTime(tr.FireAt), formatOptionalTime(tr.ExpiresAt), tr.CooldownSeconds,
+		tr.ScheduleExpr, tr.WhenJSON, formatOptionalTime(tr.FireAt), formatOptionalTime(tr.ExpiresAt), tr.CooldownSeconds,
 		formatOptionalTime(tr.LastEvaluatedAt), formatOptionalTime(tr.LastFiredAt), tr.FireCount,
 		tr.ConsumerRef, deliveryMode, tr.LastStateKey,
 		formatTime(tr.CreatedAt), formatTime(tr.UpdatedAt),
@@ -434,13 +434,13 @@ func (s *SQLiteStore) UpdateTrigger(ctx context.Context, tr *Trigger) error {
 	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		UPDATE proactive_trigger SET
 			name = ?, kind = ?, state = ?, source = ?, condition_json = ?, priority = ?,
-			schedule_expr = ?, fire_at = ?, expires_at = ?, cooldown_seconds = ?,
+			schedule_expr = ?, when_json = ?, fire_at = ?, expires_at = ?, cooldown_seconds = ?,
 			last_evaluated_at = ?, last_fired_at = ?, fire_count = ?,
 			consumer_ref = ?, delivery_mode = ?, last_state_key = ?,
 			updated_at = ?
 		WHERE id = ?`,
 		tr.Name, tr.Kind, tr.State, tr.Source, string(condBytes), normalizePriority(tr.Priority),
-		tr.ScheduleExpr, formatOptionalTime(tr.FireAt), formatOptionalTime(tr.ExpiresAt), tr.CooldownSeconds,
+		tr.ScheduleExpr, tr.WhenJSON, formatOptionalTime(tr.FireAt), formatOptionalTime(tr.ExpiresAt), tr.CooldownSeconds,
 		formatOptionalTime(tr.LastEvaluatedAt), formatOptionalTime(tr.LastFiredAt), tr.FireCount,
 		tr.ConsumerRef, deliveryMode, tr.LastStateKey,
 		formatTime(tr.UpdatedAt), tr.ID,
@@ -625,6 +625,50 @@ func (s *SQLiteStore) DeleteTriggersByConsumer(ctx context.Context, consumerRef 
 		return classifyWriteErr("delete consumer triggers", err)
 	}
 	return nil
+}
+
+func (s *SQLiteStore) UpdateTriggersWhenByConsumer(ctx context.Context, consumerRef, whenJSON string, now time.Time) error {
+	if strings.TrimSpace(consumerRef) == "" {
+		return errorf(ErrorCodeInvalidArgument, "consumer ref is required")
+	}
+	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE proactive_trigger
+		SET when_json = ?, schedule_expr = '', updated_at = ?
+		WHERE consumer_ref = ? AND state IN (?, ?)`,
+		whenJSON, formatTime(now), consumerRef, TriggerStateActive, TriggerStatePaused,
+	); err != nil {
+		return classifyWriteErr("update consumer triggers when_json", err)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) ListTriggersByConsumer(ctx context.Context, consumerRef string) ([]Trigger, error) {
+	if strings.TrimSpace(consumerRef) == "" {
+		return nil, errorf(ErrorCodeInvalidArgument, "consumer ref is required")
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT `+triggerSelectCols+`
+		FROM proactive_trigger
+		WHERE consumer_ref = ? AND state <> ?
+		ORDER BY created_at ASC, id ASC`,
+		consumerRef, TriggerStateDeleted,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("proactive: list triggers by consumer: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Trigger
+	for rows.Next() {
+		tr, err := scanTrigger(rows)
+		if err != nil {
+			return nil, fmt.Errorf("proactive: scan trigger by consumer: %w", err)
+		}
+		out = append(out, *tr)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("proactive: iterate triggers by consumer: %w", err)
+	}
+	return out, nil
 }
 
 func (s *SQLiteStore) ExpireDueTriggers(ctx context.Context, now time.Time) (int, error) {
@@ -943,7 +987,7 @@ func scanTrigger(scanner rowScanner) (*Trigger, error) {
 	)
 	if err := scanner.Scan(
 		&tr.ID, &tr.Name, &tr.Kind, &tr.State, &tr.Source, &condRaw, &tr.Priority,
-		&tr.ScheduleExpr, &fireAtRaw, &expiresAtRaw, &tr.CooldownSeconds,
+		&tr.ScheduleExpr, &tr.WhenJSON, &fireAtRaw, &expiresAtRaw, &tr.CooldownSeconds,
 		&lastEvalRaw, &lastFiredRaw, &tr.FireCount,
 		&tr.ConsumerRef, &tr.DeliveryMode, &tr.LastStateKey,
 		&createdAtRaw, &updatedAtRaw,

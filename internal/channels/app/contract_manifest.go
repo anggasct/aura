@@ -1880,6 +1880,18 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 		},
 		{
 			Method:         http.MethodGet,
+			Path:           "/v1/app/goals",
+			Auth:           "owner_chat",
+			ResponseFields: fieldsOf[GoalsListResponse](),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/goals/:id",
+			Auth:           "owner_chat",
+			ResponseFields: fieldsOf[GoalView](),
+		},
+		{
+			Method:         http.MethodGet,
 			Path:           "/v1/app/webauthn/credentials",
 			Auth:           "owner_config_admin",
 			ResponseFields: sortedFields("credentials"),
@@ -2220,6 +2232,9 @@ func ContractErrorCodes() []string {
 		string(ErrorCodeReviewerRuleTooBroad),
 		string(ErrorCodeScopeDenied),
 		string(ErrorCodePeerNotApproved),
+		string(ErrorCodeStepAlreadyActed),
+		string(ErrorCodeRedoLimit),
+		string(ErrorCodeGoalQuestionAnswered),
 		string(appdevice.ErrorCodePairingInvalid),
 		string(appdevice.ErrorCodePairingUsed),
 		string(appdevice.ErrorCodePairingExpired),

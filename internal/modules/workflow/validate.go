@@ -127,6 +127,9 @@ func Validate(spec *Spec, deps *ValidationDeps) error {
 
 	for index := range spec.Steps {
 		step := &spec.Steps[index]
+		if step.Executor.Kind == KindApproval && step.Timeout <= 0 {
+			step.Timeout = DefaultApprovalTimeout
+		}
 		if step.Timeout <= 0 && deps.DefaultStepTimeout > 0 {
 			step.Timeout = deps.DefaultStepTimeout
 		}
@@ -222,6 +225,9 @@ func validateExecutor(step *StepSpec, deps *ValidationDeps, stepsByID map[string
 		if step.Executor.hasAgentFields() || step.Executor.ToolID != nil || step.Executor.Event != nil || step.Executor.WorkflowID != nil {
 			return codedError(ErrorCodeExecutorInvalid, field+" takes no executor extras")
 		}
+		if err := validateApprovalShows(step, stepsByID); err != nil {
+			return err
+		}
 	case KindWorkflow:
 		if step.Executor.WorkflowID == nil || *step.Executor.WorkflowID == "" {
 			return codedError(ErrorCodeExecutorInvalid, field+" needs workflow")
@@ -235,7 +241,96 @@ func validateExecutor(step *StepSpec, deps *ValidationDeps, stepsByID map[string
 	default:
 		return codedError(ErrorCodeExecutorInvalid, fmt.Sprintf("%s kind %q is not agent, tool, wait, approval, or workflow", field, step.Executor.Kind))
 	}
+	if len(step.Shows) > 0 && step.Executor.Kind != KindApproval {
+		return codedError(ErrorCodeSpecInvalid, fmt.Sprintf("step %q shows is only valid on approval steps", step.ID))
+	}
 	return nil
+}
+
+func strictAncestorsOf(stepsByID map[string]*StepSpec, step *StepSpec) map[string]bool {
+	anc := map[string]bool{}
+	if step == nil {
+		return anc
+	}
+	stack := append([]string(nil), step.DependsOn...)
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if anc[cur] {
+			continue
+		}
+		anc[cur] = true
+		if s, ok := stepsByID[cur]; ok && s != nil {
+			stack = append(stack, s.DependsOn...)
+		}
+	}
+	return anc
+}
+
+func validateApprovalShows(step *StepSpec, stepsByID map[string]*StepSpec) error {
+	if len(step.Shows) == 0 {
+		return nil
+	}
+	anc := strictAncestorsOf(stepsByID, step)
+	seen := make(map[string]bool, len(step.Shows))
+	for _, showID := range step.Shows {
+		if err := checkID(fmt.Sprintf("step %q shows entry", step.ID), showID); err != nil {
+			return err
+		}
+		if seen[showID] {
+			return codedError(ErrorCodeSpecInvalid, fmt.Sprintf("step %q shows contains duplicate step %q", step.ID, showID))
+		}
+		seen[showID] = true
+		if _, exists := stepsByID[showID]; !exists {
+			return codedError(ErrorCodeSpecInvalid, fmt.Sprintf("step %q shows references unknown step %q", step.ID, showID))
+		}
+		if !anc[showID] {
+			return codedError(ErrorCodeSpecInvalid, fmt.Sprintf("step %q shows entry %q must be a strict ancestor", step.ID, showID))
+		}
+	}
+	return nil
+}
+
+func RedoSubgraph(graph *Graph, approvalStep *StepSpec) []string {
+	if graph == nil || approvalStep == nil {
+		return nil
+	}
+	base := approvalStep.Shows
+	if len(base) == 0 {
+		base = approvalStep.DependsOn
+	}
+	if len(base) == 0 {
+		return nil
+	}
+	anc := strictAncestorsOf(graph.ByStep, approvalStep)
+	inSubgraph := make(map[string]bool, len(base))
+	for _, id := range base {
+		if anc[id] {
+			inSubgraph[id] = true
+		}
+	}
+	for _, id := range graph.Order {
+		if !anc[id] || inSubgraph[id] {
+			continue
+		}
+		st := graph.ByStep[id]
+		if st == nil {
+			continue
+		}
+		for _, dep := range st.DependsOn {
+			if inSubgraph[dep] {
+				inSubgraph[id] = true
+				break
+			}
+		}
+	}
+	out := make([]string, 0, len(inSubgraph))
+	for _, id := range graph.Order {
+		if inSubgraph[id] {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 const (
