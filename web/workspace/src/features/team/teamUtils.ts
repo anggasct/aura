@@ -12,6 +12,9 @@ import type { WorkCardCheckStatus, WorkCardState, WorkTaskState } from '../../co
 const SETTLED_GROUP_STATES = new Set(['done', 'partial', 'failed', 'cancelled']);
 const ACTIVE_GROUP_STATES = new Set(['working', 'checking', 'paused_limit']);
 
+export const TEAM_FINISHED_COLLAPSED_LIMIT = 5;
+export const TEAM_RECENT_SERVER_LIMIT = 100;
+
 export const BANNED_EVERYDAY_RE =
   /command center|command runs|live agents|delegated?|\bstaff\b|sub-?agent|worktree|child_run|staff_group|\bsteer\b/i;
 
@@ -119,6 +122,104 @@ export function sortTeamGroups(groups: readonly TeamGroup[]): TeamGroup[] {
     if (cmp !== 0) return cmp;
     return b.id.localeCompare(a.id);
   });
+}
+
+export function teamGroupFinishedTimestamp(group: TeamGroup): string {
+  const completed = (group.completed_at || '').trim();
+  if (completed) return completed;
+  return (group.updated_at || '').trim();
+}
+
+export function sortFinishedTeamGroups(groups: readonly TeamGroup[]): TeamGroup[] {
+  return [...groups].sort((a, b) => {
+    const cmp = compareRfc3339(teamGroupFinishedTimestamp(b), teamGroupFinishedTimestamp(a));
+    if (cmp !== 0) return cmp;
+    const updCmp = compareRfc3339(b.updated_at, a.updated_at);
+    if (updCmp !== 0) return updCmp;
+    return b.id.localeCompare(a.id);
+  });
+}
+
+const LOCAL_TZ_CACHE_KEY = '__local__';
+const calendarDateFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const clockTimeFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function getCalendarDateFormatter(timeZone?: string): Intl.DateTimeFormat {
+  const cacheKey = timeZone || LOCAL_TZ_CACHE_KEY;
+  const cached = calendarDateFormatterCache.get(cacheKey);
+  if (cached) return cached;
+  const opts: Intl.DateTimeFormatOptions = {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  };
+  if (timeZone) opts.timeZone = timeZone;
+  const fmt = new Intl.DateTimeFormat('en-CA', opts);
+  calendarDateFormatterCache.set(cacheKey, fmt);
+  return fmt;
+}
+
+export function resolveOwnerTimeZone(ownerTimezone?: string | null): string | undefined {
+  const trimmed = (ownerTimezone || '').trim();
+  if (!trimmed) return undefined;
+  try {
+    getCalendarDateFormatter(trimmed).format(new Date(0));
+    return trimmed;
+  } catch {
+    return undefined;
+  }
+}
+
+export function calendarDateKeyInTimeZone(ms: number, ownerTimezone?: string | null): string {
+  const tz = resolveOwnerTimeZone(ownerTimezone);
+  const parts = getCalendarDateFormatter(tz).formatToParts(new Date(ms));
+  let year = '';
+  let month = '';
+  let day = '';
+  for (const part of parts) {
+    if (part.type === 'year') year = part.value;
+    else if (part.type === 'month') month = part.value;
+    else if (part.type === 'day') day = part.value;
+  }
+  return `${year}-${month}-${day}`;
+}
+
+export function isTeamGroupFinishedToday(
+  group: TeamGroup,
+  ownerTimezone?: string | null,
+  nowMs: number = Date.now(),
+): boolean {
+  const parsed = parseRfc3339(teamGroupFinishedTimestamp(group));
+  if (!parsed) return false;
+  const tz = resolveOwnerTimeZone(ownerTimezone);
+  return calendarDateKeyInTimeZone(parsed.ms, tz) === calendarDateKeyInTimeZone(nowMs, tz);
+}
+
+export function msUntilNextOwnerMidnight(
+  nowMs: number = Date.now(),
+  ownerTimezone?: string | null,
+): number {
+  const tz = resolveOwnerTimeZone(ownerTimezone);
+  const todayKey = calendarDateKeyInTimeZone(nowMs, tz);
+  const maxWindowMs = 26 * 3_600_000;
+  const stepMs = 3_600_000;
+  let hi = nowMs + stepMs;
+  while (hi - nowMs < maxWindowMs && calendarDateKeyInTimeZone(hi, tz) === todayKey) {
+    hi += stepMs;
+  }
+  if (calendarDateKeyInTimeZone(hi, tz) === todayKey) {
+    return maxWindowMs;
+  }
+  let lo = Math.max(nowMs, hi - stepMs);
+  while (hi - lo > 1_000) {
+    const mid = lo + Math.floor((hi - lo) / 2);
+    if (calendarDateKeyInTimeZone(mid, tz) === todayKey) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return Math.min(maxWindowMs, Math.max(1_000, hi - nowMs + 1_000));
 }
 
 export function mergeTeamGroup(prev: readonly TeamGroup[], incoming: TeamGroup): TeamGroup[] {
@@ -239,9 +340,33 @@ export function formatTeamDuration(
   return remMin > 0 ? `${diffHr}h ${remMin}m` : `${diffHr}h`;
 }
 
-export function formatTeamClockTime(iso?: string | null): string {
+export function formatTeamClockTime(
+  iso?: string | null,
+  ownerTimezone?: string | null,
+): string {
   const parsed = parseRfc3339(iso);
   if (!parsed) return '';
+  const tz = resolveOwnerTimeZone(ownerTimezone);
+  if (tz) {
+    let fmt = clockTimeFormatterCache.get(tz);
+    if (!fmt) {
+      fmt = new Intl.DateTimeFormat('en-GB', {
+        timeZone: tz,
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+      });
+      clockTimeFormatterCache.set(tz, fmt);
+    }
+    const parts = fmt.formatToParts(new Date(parsed.ms));
+    let hh = '';
+    let mm = '';
+    for (const part of parts) {
+      if (part.type === 'hour') hh = part.value === '24' ? '00' : part.value;
+      else if (part.type === 'minute') mm = part.value;
+    }
+    if (hh && mm) return `${hh.padStart(2, '0')}:${mm.padStart(2, '0')}`;
+  }
   const d = new Date(parsed.ms);
   const hh = String(d.getHours()).padStart(2, '0');
   const mm = String(d.getMinutes()).padStart(2, '0');

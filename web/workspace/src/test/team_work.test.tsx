@@ -14,9 +14,12 @@ import {
   BANNED_EVERYDAY_RE,
   compareRfc3339,
   formatTeamFocusTool,
+  isTeamGroupFinishedToday,
   mergeTeamGroup,
   mergeTeamGroups,
+  msUntilNextOwnerMidnight,
   reconcileTeamGroups,
+  resolveOwnerTimeZone,
 } from '../features/team/teamUtils';
 import { MockRuntimeBridge } from './mockBridge';
 
@@ -1626,6 +1629,446 @@ describe('Team Work contracts, monotonic sync, anchoring, notice, Team screen, a
       view.unmount();
     } finally {
       HTMLElement.prototype.scrollTo = origScrollTo;
+    }
+  });
+
+  it('filters Finished today in owner timezone, folds to 5 with Show all / Show fewer, keeps Needs you and Working unfolded, handles live updates, unmount reset, and midnight rollover', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-27T01:00:00Z'));
+
+      expect(resolveOwnerTimeZone('Asia/Jakarta')).toBe('Asia/Jakarta');
+      expect(resolveOwnerTimeZone('Mars/Olympus')).toBeUndefined();
+      expect(resolveOwnerTimeZone('')).toBeUndefined();
+
+      const dstFallBackMs = msUntilNextOwnerMidnight(
+        Date.parse('2026-11-01T04:01:00Z'),
+        'America/New_York',
+      );
+      expect(dstFallBackMs).toBeGreaterThan(24 * 3_600_000);
+      expect(dstFallBackMs).toBeLessThanOrEqual(25 * 3_600_000);
+
+      const bridge = new MockRuntimeBridge(() => ({}));
+      const client = new AuraWorkspaceClient(bridge);
+      const noop = vi.fn();
+
+      const makeFinishedGroup = (idx: number, completedAt: string, updatedAt = completedAt) =>
+        makeGroup({
+          id: `sg-fin-${idx}`,
+          session_id: `main/app/sess-fin-${idx}`,
+          session_title: `Chat ${idx}`,
+          title: `Finished job ${idx}`,
+          state: 'done',
+          needs_you: false,
+          counts: { total: 1, done: 1, failed: 0 },
+          tasks: [
+            makeTask({
+              position: 1,
+              title: `Finished task ${idx}`,
+              state: 'done',
+              child_id: `ch-fin-${idx}`,
+              completed_at: completedAt,
+            }),
+          ],
+          created_at: completedAt,
+          updated_at: updatedAt,
+          completed_at: completedAt,
+        });
+
+      const fiveToday = Array.from({ length: 5 }, (_, i) =>
+        makeFinishedGroup(i + 1, `2026-12-26T${String(18 + i).padStart(2, '0')}:00:00Z`),
+      );
+      const fiveView = render(
+        <TeamScreen
+          client={client}
+          groups={fiveToday}
+          loading={false}
+          loadError={null}
+          ownerTimezone="Asia/Jakarta"
+          onSelectTask={noop}
+          onClearSelectedTask={noop}
+          onOpenChat={noop}
+          onStartChat={noop}
+          onOpenPersonas={noop}
+          onReload={noop}
+        />,
+      );
+      const fiveSection = screen.getByTestId('team-section-finished');
+      expect(fiveSection).toHaveTextContent('Finished today');
+      expect(fiveSection.querySelectorAll('[data-testid^="team-work-card-"]')).toHaveLength(5);
+      expect(screen.queryByTestId('team-finished-toggle')).not.toBeInTheDocument();
+      assertNoBannedEverydayCopy(fiveView.container);
+      fiveView.unmount();
+
+      const twelveToday = Array.from({ length: 12 }, (_, i) => {
+        const minute = String(i * 4).padStart(2, '0');
+        return makeFinishedGroup(i + 1, `2026-12-26T20:${minute}:00Z`);
+      });
+      const yesterdayInJakarta = makeFinishedGroup(99, '2026-12-26T16:30:00Z');
+      const fallbackUpdatedOnly = makeGroup({
+        id: 'sg-fin-fallback',
+        title: 'Fallback updated job',
+        state: 'done',
+        needs_you: false,
+        counts: { total: 1, done: 1, failed: 0 },
+        tasks: [makeTask({ position: 1, state: 'done', completed_at: null })],
+        updated_at: '2026-12-26T16:45:00Z',
+        completed_at: null,
+      });
+      expect(isTeamGroupFinishedToday(yesterdayInJakarta, 'Asia/Jakarta', Date.now())).toBe(false);
+      expect(isTeamGroupFinishedToday(fallbackUpdatedOnly, 'Asia/Jakarta', Date.now())).toBe(false);
+      expect(
+        isTeamGroupFinishedToday(
+          makeFinishedGroup(101, '2026-12-27T04:30:00Z'),
+          'America/New_York',
+          Date.parse('2026-12-27T06:00:00Z'),
+        ),
+      ).toBe(false);
+      expect(
+        isTeamGroupFinishedToday(
+          makeFinishedGroup(102, '2026-12-27T05:05:00Z'),
+          'America/New_York',
+          Date.parse('2026-12-27T06:00:00Z'),
+        ),
+      ).toBe(true);
+
+      const twelveView = render(
+        <TeamScreen
+          client={client}
+          groups={[...twelveToday, yesterdayInJakarta, fallbackUpdatedOnly]}
+          loading={false}
+          loadError={null}
+          ownerTimezone="Asia/Jakarta"
+          onSelectTask={noop}
+          onClearSelectedTask={noop}
+          onOpenChat={noop}
+          onStartChat={noop}
+          onOpenPersonas={noop}
+          onReload={noop}
+        />,
+      );
+      const finishedSection = screen.getByTestId('team-section-finished');
+      const collapsedCards = Array.from(
+        finishedSection.querySelectorAll('[data-testid^="team-work-card-"]'),
+      ).map((el) => el.getAttribute('data-testid'));
+      expect(collapsedCards).toEqual([
+        'team-work-card-sg-fin-12',
+        'team-work-card-sg-fin-11',
+        'team-work-card-sg-fin-10',
+        'team-work-card-sg-fin-9',
+        'team-work-card-sg-fin-8',
+      ]);
+      expect(screen.queryByTestId('team-work-card-sg-fin-99')).not.toBeInTheDocument();
+      const toggleBtn = screen.getByTestId('team-finished-toggle');
+      expect(toggleBtn).toHaveTextContent('Show all 12');
+      expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+      assertNoBannedEverydayCopy(twelveView.container);
+
+      const liveThirteenth = makeFinishedGroup(13, '2026-12-27T00:55:00Z');
+      twelveView.rerender(
+        <TeamScreen
+          client={client}
+          groups={[...twelveToday, liveThirteenth, yesterdayInJakarta]}
+          loading={false}
+          loadError={null}
+          ownerTimezone="Asia/Jakarta"
+          onSelectTask={noop}
+          onClearSelectedTask={noop}
+          onOpenChat={noop}
+          onStartChat={noop}
+          onOpenPersonas={noop}
+          onReload={noop}
+        />,
+      );
+      const afterLiveCollapsed = Array.from(
+        screen.getByTestId('team-section-finished').querySelectorAll('[data-testid^="team-work-card-"]'),
+      ).map((el) => el.getAttribute('data-testid'));
+      expect(afterLiveCollapsed).toEqual([
+        'team-work-card-sg-fin-13',
+        'team-work-card-sg-fin-12',
+        'team-work-card-sg-fin-11',
+        'team-work-card-sg-fin-10',
+        'team-work-card-sg-fin-9',
+      ]);
+      expect(screen.getByTestId('team-finished-toggle')).toHaveTextContent('Show all 13');
+
+      fireEvent.click(screen.getByTestId('team-finished-toggle'));
+      expect(
+        screen.getByTestId('team-section-finished').querySelectorAll('[data-testid^="team-work-card-"]'),
+      ).toHaveLength(13);
+      expect(screen.getByTestId('team-finished-toggle')).toHaveTextContent('Show fewer');
+      expect(screen.getByTestId('team-finished-toggle')).toHaveAttribute('aria-expanded', 'true');
+      assertNoBannedEverydayCopy(twelveView.container);
+
+      const liveFourteenth = makeFinishedGroup(14, '2026-12-27T00:59:00Z');
+      twelveView.rerender(
+        <TeamScreen
+          client={client}
+          groups={[...twelveToday, liveThirteenth, liveFourteenth]}
+          loading={false}
+          loadError={null}
+          ownerTimezone="Asia/Jakarta"
+          onSelectTask={noop}
+          onClearSelectedTask={noop}
+          onOpenChat={noop}
+          onStartChat={noop}
+          onOpenPersonas={noop}
+          onReload={noop}
+        />,
+      );
+      const afterLiveExpanded = Array.from(
+        screen.getByTestId('team-section-finished').querySelectorAll('[data-testid^="team-work-card-"]'),
+      ).map((el) => el.getAttribute('data-testid'));
+      expect(afterLiveExpanded).toHaveLength(14);
+      expect(afterLiveExpanded[0]).toBe('team-work-card-sg-fin-14');
+      expect(screen.getByTestId('team-finished-toggle')).toHaveTextContent('Show fewer');
+
+      fireEvent.click(screen.getByTestId('team-finished-toggle'));
+      expect(
+        screen.getByTestId('team-section-finished').querySelectorAll('[data-testid^="team-work-card-"]'),
+      ).toHaveLength(5);
+      expect(screen.getByTestId('team-finished-toggle')).toHaveTextContent('Show all 14');
+      expect(screen.getByTestId('team-finished-toggle')).toHaveAttribute('aria-expanded', 'false');
+
+      fireEvent.click(screen.getByTestId('team-finished-toggle'));
+      expect(screen.getByTestId('team-finished-toggle')).toHaveAttribute('aria-expanded', 'true');
+      twelveView.unmount();
+
+      const remountedView = render(
+        <TeamScreen
+          client={client}
+          groups={[...twelveToday, liveThirteenth, liveFourteenth]}
+          loading={false}
+          loadError={null}
+          ownerTimezone="Asia/Jakarta"
+          onSelectTask={noop}
+          onClearSelectedTask={noop}
+          onOpenChat={noop}
+          onStartChat={noop}
+          onOpenPersonas={noop}
+          onReload={noop}
+        />,
+      );
+      expect(
+        screen.getByTestId('team-section-finished').querySelectorAll('[data-testid^="team-work-card-"]'),
+      ).toHaveLength(5);
+      expect(screen.getByTestId('team-finished-toggle')).toHaveTextContent('Show all 14');
+      expect(screen.getByTestId('team-finished-toggle')).toHaveAttribute('aria-expanded', 'false');
+      remountedView.unmount();
+
+      const cappedView = render(
+        <TeamScreen
+          client={client}
+          groups={twelveToday}
+          loading={false}
+          loadError={null}
+          ownerTimezone="Asia/Jakarta"
+          recentCapped
+          onSelectTask={noop}
+          onClearSelectedTask={noop}
+          onOpenChat={noop}
+          onStartChat={noop}
+          onOpenPersonas={noop}
+          onReload={noop}
+        />,
+      );
+      expect(screen.getByTestId('team-finished-toggle')).toHaveTextContent(/^Show all$/);
+      expect(screen.getByTestId('team-finished-toggle')).toHaveAttribute('aria-expanded', 'false');
+      assertNoBannedEverydayCopy(cappedView.container);
+      cappedView.unmount();
+
+      const onlyYesterdayView = render(
+        <TeamScreen
+          client={client}
+          groups={[yesterdayInJakarta]}
+          loading={false}
+          loadError={null}
+          ownerTimezone="Asia/Jakarta"
+          onSelectTask={noop}
+          onClearSelectedTask={noop}
+          onOpenChat={noop}
+          onStartChat={noop}
+          onOpenPersonas={noop}
+          onReload={noop}
+        />,
+      );
+      expect(screen.queryByTestId('team-section-finished')).not.toBeInTheDocument();
+      expect(screen.getByTestId('team-empty-state')).toHaveTextContent('Nobody is working right now');
+      onlyYesterdayView.unmount();
+
+      const eightNeedsYou = Array.from({ length: 8 }, (_, i) =>
+        makeGroup({
+          id: `sg-ny-${i + 1}`,
+          title: `Needs you job ${i + 1}`,
+          state: 'paused_limit',
+          needs_you: true,
+          updated_at: `2026-12-20T0${i}:00:00Z`,
+          tasks: [makeTask({ position: 1, state: 'paused', child_id: `ch-ny-${i + 1}` })],
+        }),
+      );
+      const eightWorking = Array.from({ length: 8 }, (_, i) =>
+        makeGroup({
+          id: `sg-wk-${i + 1}`,
+          title: `Working job ${i + 1}`,
+          state: 'working',
+          needs_you: false,
+          updated_at: `2026-12-21T0${i}:00:00Z`,
+          tasks: [makeTask({ position: 1, state: 'running', child_id: `ch-wk-${i + 1}` })],
+        }),
+      );
+      const activeView = render(
+        <TeamScreen
+          client={client}
+          groups={[...eightNeedsYou, ...eightWorking]}
+          loading={false}
+          loadError={null}
+          ownerTimezone="Asia/Jakarta"
+          onSelectTask={noop}
+          onClearSelectedTask={noop}
+          onOpenChat={noop}
+          onStartChat={noop}
+          onOpenPersonas={noop}
+          onReload={noop}
+        />,
+      );
+      expect(
+        screen.getByTestId('team-section-needs-you').querySelectorAll('[data-testid^="team-work-card-"]'),
+      ).toHaveLength(8);
+      expect(
+        screen.getByTestId('team-section-working').querySelectorAll('[data-testid^="team-work-card-"]'),
+      ).toHaveLength(8);
+      expect(screen.queryByTestId('team-section-finished')).not.toBeInTheDocument();
+      assertNoBannedEverydayCopy(activeView.container);
+      activeView.unmount();
+
+      vi.setSystemTime(new Date('2026-12-26T16:59:55Z'));
+      const lateNightJob = makeFinishedGroup(77, '2026-12-26T16:00:00Z');
+      const midnightView = render(
+        <TeamScreen
+          client={client}
+          groups={[lateNightJob]}
+          loading={false}
+          loadError={null}
+          ownerTimezone="Asia/Jakarta"
+          onSelectTask={noop}
+          onClearSelectedTask={noop}
+          onOpenChat={noop}
+          onStartChat={noop}
+          onOpenPersonas={noop}
+          onReload={noop}
+        />,
+      );
+      expect(screen.getByTestId('team-work-card-sg-fin-77')).toBeInTheDocument();
+      act(() => {
+        vi.advanceTimersByTime(10_000);
+      });
+      expect(screen.queryByTestId('team-section-finished')).not.toBeInTheDocument();
+      expect(screen.getByTestId('team-empty-state')).toBeInTheDocument();
+      midnightView.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fetches view=active and view=recent&limit=100 on /team, resolves owner.timezone from config, and omits the count on Show all when 100 recent groups return', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-27T01:00:00Z'));
+      window.history.replaceState({}, '', '/team');
+
+      const seenTeamQueries: string[] = [];
+      const activeGroup = makeGroup({
+        id: 'sg-active-live',
+        title: 'Active research',
+        state: 'working',
+        needs_you: false,
+        updated_at: '2026-12-20T09:00:00Z',
+      });
+      const recentGroups: TeamGroup[] = [];
+      for (let i = 0; i < 90; i += 1) {
+        const hour = 17 + Math.floor((i * 4) / 60);
+        const minute = (i * 4) % 60;
+        const day = hour >= 24 ? '27' : '26';
+        const hh = String(hour % 24).padStart(2, '0');
+        const mm = String(minute).padStart(2, '0');
+        const ts = `2026-12-${day}T${hh}:${mm}:00Z`;
+        recentGroups.push(
+          makeGroup({
+            id: `sg-rec-today-${i + 1}`,
+            title: `Today job ${i + 1}`,
+            state: 'done',
+            needs_you: false,
+            counts: { total: 1, done: 1, failed: 0 },
+            tasks: [makeTask({ position: 1, state: 'done', completed_at: ts })],
+            updated_at: ts,
+            completed_at: ts,
+          }),
+        );
+      }
+      for (let i = 0; i < 10; i += 1) {
+        const ts = `2026-12-26T16:${String(10 + i).padStart(2, '0')}:00Z`;
+        recentGroups.push(
+          makeGroup({
+            id: `sg-rec-yest-${i + 1}`,
+            title: `Yesterday job ${i + 1}`,
+            state: 'done',
+            needs_you: false,
+            counts: { total: 1, done: 1, failed: 0 },
+            tasks: [makeTask({ position: 1, state: 'done', completed_at: ts })],
+            updated_at: ts,
+            completed_at: ts,
+          }),
+        );
+      }
+
+      const bridge = new MockRuntimeBridge(
+        baseAppRoutes((path) => {
+          if (path === '/v1/app/config') {
+            return {
+              active_revision: 1,
+              global_revision: 1,
+              node_local_revision: 0,
+              config_mode: 'ui',
+              safe_mode: false,
+              pending_restart: false,
+              pending_restart_fields: [],
+              etag: '"rev-1"',
+              config: { owner: { timezone: 'Asia/Jakarta' } },
+              provenance: {},
+            };
+          }
+          if (path.startsWith('/v1/app/team/groups?')) {
+            seenTeamQueries.push(path);
+            if (path.includes('view=active')) {
+              return { generated_at: '2026-12-27T01:00:00Z', groups: [activeGroup] };
+            }
+            if (path.includes('view=recent')) {
+              return { generated_at: '2026-12-27T01:00:00Z', groups: recentGroups };
+            }
+          }
+          return undefined;
+        }),
+      );
+
+      const view = render(<App initialClient={new AuraWorkspaceClient(bridge)} />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('team-finished-toggle')).toBeInTheDocument();
+      });
+
+      expect(seenTeamQueries).toContain('/v1/app/team/groups?view=active&limit=100');
+      expect(seenTeamQueries).toContain('/v1/app/team/groups?view=recent&limit=100');
+      expect(screen.getByTestId('team-work-card-sg-active-live')).toBeInTheDocument();
+      expect(
+        screen.getByTestId('team-section-finished').querySelectorAll('[data-testid^="team-work-card-"]'),
+      ).toHaveLength(5);
+      expect(screen.getByTestId('team-finished-toggle')).toHaveTextContent(/^Show all$/);
+      expect(screen.getByTestId('team-finished-toggle')).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.queryByTestId('team-work-card-sg-rec-yest-1')).not.toBeInTheDocument();
+      assertNoBannedEverydayCopy(view.container);
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

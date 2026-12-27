@@ -108,10 +108,13 @@ import {
 import { normalizeSettingsSection } from './features/settings/configDomains';
 import { filterVisibleChatPersonas } from './features/settings/personaUtils';
 import {
+  TEAM_RECENT_SERVER_LIMIT,
+  compareRfc3339,
   computeSessionTeamCounts,
   extractDelegatedGroupId,
   isActiveTeamGroup,
   mergeTeamGroup,
+  mergeTeamGroups,
   reconcileTeamGroups,
 } from './features/team/teamUtils';
 import type { WorkbenchTab } from './features/workbench/CodingWorkbench';
@@ -1347,6 +1350,9 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [teamGroupsLoading, setTeamGroupsLoading] = useState(false);
   const [teamGroupsError, setTeamGroupsError] = useState<string | null>(null);
   const [teamLastUpdatedAt, setTeamLastUpdatedAt] = useState<string | null>(null);
+  const [teamRecentCapped, setTeamRecentCapped] = useState(false);
+  const [ownerTimezone, setOwnerTimezone] = useState<string | null>(null);
+  const ownerTimezoneLoadedRef = useRef(false);
   const [highlightedTeamGroupId, setHighlightedTeamGroupId] = useState<string | null>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fetchedTeamGroupIdsRef = useRef<Set<string>>(new Set());
@@ -1822,21 +1828,61 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     setProjects(res.projects || []);
   }, [client]);
 
+  const teamSurfaceVisible = nav === 'team' || (nav === 'chat' && drawerOpen && drawerTab === 'trace');
+  const teamSurfaceVisibleRef = useRef(teamSurfaceVisible);
+  teamSurfaceVisibleRef.current = teamSurfaceVisible;
+
+  const refreshOwnerTimezone = useCallback(async () => {
+    try {
+      const doc = await client.getConfig();
+      const cfg = doc?.config as { owner?: { timezone?: unknown } } | undefined;
+      const tz = typeof cfg?.owner?.timezone === 'string' ? cfg.owner.timezone.trim() : '';
+      setOwnerTimezone(tz || null);
+      ownerTimezoneLoadedRef.current = true;
+    } catch (err) {
+      if (err instanceof AuraApiError && (err.status === 401 || err.status === 403 || err.status === 404)) {
+        ownerTimezoneLoadedRef.current = true;
+      } else {
+        ownerTimezoneLoadedRef.current = false;
+      }
+    }
+  }, [client]);
+
+  useEffect(() => {
+    if (!me || !teamSurfaceVisible || ownerTimezoneLoadedRef.current) return;
+    ownerTimezoneLoadedRef.current = true;
+    void refreshOwnerTimezone();
+  }, [me, teamSurfaceVisible, refreshOwnerTimezone]);
+
   const loadTeamGroups = useCallback(async () => {
     const reqId = ++teamLoadReqIdRef.current;
     setTeamGroupsLoading(true);
     setTeamGroupsError(null);
+    if (teamSurfaceVisibleRef.current && !ownerTimezoneLoadedRef.current) {
+      ownerTimezoneLoadedRef.current = true;
+      void refreshOwnerTimezone();
+    }
     try {
-      const res = await client.listTeamGroups({ view: 'all', limit: 100 });
+      const [activeRes, recentRes] = await Promise.all([
+        client.listTeamGroups({ view: 'active', limit: TEAM_RECENT_SERVER_LIMIT }),
+        client.listTeamGroups({ view: 'recent', limit: TEAM_RECENT_SERVER_LIMIT }),
+      ]);
       if (reqId !== teamLoadReqIdRef.current) return;
+      const recentGroups = recentRes.groups || [];
+      setTeamRecentCapped(recentGroups.length >= TEAM_RECENT_SERVER_LIMIT);
+      const combined = mergeTeamGroups(activeRes.groups || [], recentGroups);
       const retainedAnchored = new Set<string>();
       for (const item of timelineRef.current) {
         if (item.role === 'team_work' && item.teamGroupId) {
           retainedAnchored.add(item.teamGroupId);
         }
       }
-      setTeamGroups((prev) => reconcileTeamGroups(prev, res.groups || [], retainedAnchored));
-      setTeamLastUpdatedAt(res.generated_at || new Date().toISOString());
+      setTeamGroups((prev) => reconcileTeamGroups(prev, combined, retainedAnchored));
+      const latestGeneratedAt =
+        compareRfc3339(recentRes.generated_at, activeRes.generated_at) >= 0
+          ? recentRes.generated_at || activeRes.generated_at
+          : activeRes.generated_at || recentRes.generated_at;
+      setTeamLastUpdatedAt(latestGeneratedAt || new Date().toISOString());
     } catch (err) {
       if (reqId !== teamLoadReqIdRef.current) return;
       if (err instanceof AuraApiError && err.status === 503) {
@@ -1849,7 +1895,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         setTeamGroupsLoading(false);
       }
     }
-  }, [client]);
+  }, [client, refreshOwnerTimezone]);
 
   useEffect(() => {
     const missingIds: string[] = [];
@@ -2965,6 +3011,11 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           }).catch(() => {});
         } else if (frame.stream === 'system' && frame.type === 'config.updated') {
           setLatestConfigFrame(frame);
+          ownerTimezoneLoadedRef.current = false;
+          if (teamSurfaceVisibleRef.current) {
+            ownerTimezoneLoadedRef.current = true;
+            void refreshOwnerTimezone();
+          }
           void refreshPersonasList();
         } else if (
           frame.stream === 'system' &&
@@ -3219,6 +3270,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     client,
     loadSessionEvents,
     loadTeamGroups,
+    refreshOwnerTimezone,
     navigate,
     openCommandConfirmationModal,
     refreshProjectsList,
@@ -5403,6 +5455,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                     loadError={teamGroupsError}
                     disconnected={wsStatus !== 'connected' && wsStatus !== 'connecting'}
                     lastUpdatedAt={teamLastUpdatedAt}
+                    ownerTimezone={ownerTimezone}
+                    recentCapped={teamRecentCapped}
                     deviceId={me.device_id}
                     approvals={approvals}
                     selectedTask={teamTask}
@@ -5646,6 +5700,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                   loadError={teamGroupsError}
                   disconnected={wsStatus !== 'connected' && wsStatus !== 'connecting'}
                   lastUpdatedAt={teamLastUpdatedAt}
+                  ownerTimezone={ownerTimezone}
+                  recentCapped={teamRecentCapped}
                   deviceId={me.device_id}
                   approvals={approvals}
                   sessionFilterId={activeSessionId}

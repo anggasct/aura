@@ -17,6 +17,7 @@ export interface ButtonProps {
   onClick?: (event: MouseEvent<HTMLButtonElement>) => void | Promise<void>;
   onKeyDown?: (event: KeyboardEvent<HTMLButtonElement>) => void;
   ariaLabel?: string;
+  ariaExpanded?: boolean;
   className?: string;
   testId?: string;
   id?: string;
@@ -49,6 +50,7 @@ export function Button({
   onClick,
   onKeyDown,
   ariaLabel,
+  ariaExpanded,
   className,
   testId,
   id,
@@ -113,6 +115,7 @@ export function Button({
       aria-disabled={isBlocked ? 'true' : undefined}
       aria-describedby={hasDisabledReason ? reasonId : undefined}
       aria-label={ariaLabel}
+      aria-expanded={ariaExpanded}
       title={hasDisabledReason ? trimmedReason : undefined}
       data-testid={testId}
       onClick={handleClick}

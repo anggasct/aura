@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { AuraWorkspaceClient } from '../../api/client';
 import type { ApprovalCard, ApprovalResolveAction, TeamGroup } from '../../api/types';
 import { StopCircleIcon } from '../../components/Icons';
@@ -7,10 +7,17 @@ import { TeamTaskDetail } from './TeamTaskDetail';
 import { WorkCard } from './WorkCard';
 import { stopAllTeamWork } from './teamActions';
 import {
+  TEAM_FINISHED_COLLAPSED_LIMIT,
+  TEAM_RECENT_SERVER_LIMIT,
+  calendarDateKeyInTimeZone,
   formatTeamActionError,
   formatTeamClockTime,
   isActiveTeamGroup,
   isSettledTeamGroup,
+  isTeamGroupFinishedToday,
+  msUntilNextOwnerMidnight,
+  resolveOwnerTimeZone,
+  sortFinishedTeamGroups,
   type FormattedTeamActionError,
 } from './teamUtils';
 
@@ -21,6 +28,8 @@ export interface TeamScreenProps {
   loadError: string | null;
   disconnected?: boolean;
   lastUpdatedAt?: string | null;
+  ownerTimezone?: string | null;
+  recentCapped?: boolean;
   deviceId?: string;
   approvals?: readonly ApprovalCard[];
   selectedTask?: { groupId: string; position: number } | null;
@@ -44,6 +53,8 @@ export function TeamScreen({
   loadError,
   disconnected = false,
   lastUpdatedAt,
+  ownerTimezone,
+  recentCapped = false,
   deviceId,
   approvals = [],
   selectedTask,
@@ -59,6 +70,36 @@ export function TeamScreen({
 }: TeamScreenProps) {
   const [stoppingAll, setStoppingAll] = useState(false);
   const [stopAllError, setStopAllError] = useState<FormattedTeamActionError | null>(null);
+  const [showAllFinished, setShowAllFinished] = useState(false);
+  const effectiveTimezone = useMemo(() => resolveOwnerTimeZone(ownerTimezone), [ownerTimezone]);
+  const [todayDateKey, setTodayDateKey] = useState(() =>
+    calendarDateKeyInTimeZone(Date.now(), effectiveTimezone),
+  );
+
+  useEffect(() => {
+    setShowAllFinished(false);
+  }, [sessionFilterId]);
+
+  useEffect(() => {
+    const syncDateKey = () => {
+      const nextKey = calendarDateKeyInTimeZone(Date.now(), effectiveTimezone);
+      setTodayDateKey((prev) => (prev === nextKey ? prev : nextKey));
+    };
+    syncDateKey();
+    if (typeof window === 'undefined') return undefined;
+    const delayMs = msUntilNextOwnerMidnight(Date.now(), effectiveTimezone);
+    const timer = window.setTimeout(syncDateKey, delayMs);
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        syncDateKey();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [effectiveTimezone, todayDateKey]);
 
   if (selectedTask) {
     return (
@@ -83,11 +124,36 @@ export function TeamScreen({
   const scopedGroups = sessionFilterId
     ? groups.filter((g) => g.session_id === sessionFilterId)
     : groups;
+  const nowMs = Date.now();
   const activeGroups = scopedGroups.filter((g) => isActiveTeamGroup(g));
   const needsYouGroups = scopedGroups.filter((g) => g.needs_you);
   const workingGroups = scopedGroups.filter((g) => isActiveTeamGroup(g) && !g.needs_you);
-  const finishedGroups = scopedGroups.filter((g) => isSettledTeamGroup(g) && !g.needs_you);
-  const lastUpdatedLabel = formatTeamClockTime(lastUpdatedAt || scopedGroups[0]?.updated_at);
+  const finishedTodayGroups = sortFinishedTeamGroups(
+    scopedGroups.filter(
+      (g) =>
+        isSettledTeamGroup(g) &&
+        !g.needs_you &&
+        isTeamGroupFinishedToday(g, effectiveTimezone, nowMs),
+    ),
+  );
+  const visibleGroupCount =
+    needsYouGroups.length + workingGroups.length + finishedTodayGroups.length;
+  const hasMoreFinished = finishedTodayGroups.length > TEAM_FINISHED_COLLAPSED_LIMIT;
+  const visibleFinishedGroups = showAllFinished
+    ? finishedTodayGroups
+    : finishedTodayGroups.slice(0, TEAM_FINISHED_COLLAPSED_LIMIT);
+  const isFinishedCountCapped =
+    (!sessionFilterId && Boolean(recentCapped)) ||
+    finishedTodayGroups.length >= TEAM_RECENT_SERVER_LIMIT;
+  const finishedToggleLabel = showAllFinished
+    ? 'Show fewer'
+    : isFinishedCountCapped
+      ? 'Show all'
+      : `Show all ${finishedTodayGroups.length}`;
+  const lastUpdatedLabel = formatTeamClockTime(
+    lastUpdatedAt || scopedGroups[0]?.updated_at,
+    effectiveTimezone,
+  );
 
   const handleStopEverything = async () => {
     setStoppingAll(true);
@@ -147,7 +213,7 @@ export function TeamScreen({
         </div>
       ) : null}
 
-      {loadError && scopedGroups.length > 0 && !disconnected ? (
+      {loadError && visibleGroupCount > 0 && !disconnected ? (
         <div className="team-reload-banner" role="alert" data-testid="team-reload-error">
           <span>Couldn't refresh the work list.</span>
           <Button variant="line" size="sm" onClick={onReload}>
@@ -168,9 +234,9 @@ export function TeamScreen({
         />
       ) : null}
 
-      {loading && scopedGroups.length === 0 ? (
+      {loading && visibleGroupCount === 0 ? (
         <Skeleton rows={3} label="Loading" testId="team-loading-skeleton" />
-      ) : loadError && scopedGroups.length === 0 ? (
+      ) : loadError && visibleGroupCount === 0 ? (
         <LoadError
           variant="failed"
           title="Couldn't load the work"
@@ -179,7 +245,7 @@ export function TeamScreen({
           onRetry={onReload}
           testId="team-load-error"
         />
-      ) : scopedGroups.length === 0 ? (
+      ) : visibleGroupCount === 0 ? (
         <EmptyState
           title="Nobody is working right now"
           description="Give Aura a big job in any chat. It splits the work, and you can follow it here."
@@ -237,11 +303,11 @@ export function TeamScreen({
             </section>
           ) : null}
 
-          {finishedGroups.length > 0 ? (
-            <section className="team-section" aria-label="Finished" data-testid="team-section-finished">
-              <h2 className="team-section-heading">Finished</h2>
+          {finishedTodayGroups.length > 0 ? (
+            <section className="team-section" aria-label="Finished today" data-testid="team-section-finished">
+              <h2 className="team-section-heading">Finished today</h2>
               <div className="team-card-stack">
-                {finishedGroups.map((group) => (
+                {visibleFinishedGroups.map((group) => (
                   <WorkCard
                     key={group.id}
                     group={group}
@@ -257,6 +323,18 @@ export function TeamScreen({
                   />
                 ))}
               </div>
+              {hasMoreFinished ? (
+                <Button
+                  variant="line"
+                  size="md"
+                  className="team-finished-toggle"
+                  ariaExpanded={showAllFinished}
+                  testId="team-finished-toggle"
+                  onClick={() => setShowAllFinished((prev) => !prev)}
+                >
+                  {finishedToggleLabel}
+                </Button>
+              ) : null}
             </section>
           ) : null}
         </div>
