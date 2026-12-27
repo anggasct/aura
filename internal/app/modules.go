@@ -6676,7 +6676,7 @@ func (b *appMCPBackend) Execute(ctx context.Context, opID string, caller *httpch
 		return nil, fault.New(mcpserver.ErrorCodeInternal, "operation registry is not configured")
 	}
 	if caller.Delegated {
-		ctx = platformdelegation.WithDelegationContext(ctx, platformdelegation.DelegationContext{
+		ctx = platformdelegation.WithDelegationContext(ctx, &platformdelegation.DelegationContext{
 			OwnerID:    caller.ID,
 			GrantID:    caller.GrantID,
 			ActorChain: caller.ActorChain,
@@ -6707,7 +6707,7 @@ func (b *appMCPBackend) Execute(ctx context.Context, opID string, caller *httpch
 
 func (b *appMCPBackend) ReadResource(ctx context.Context, uri string, caller *httpchat.Principal) (json.RawMessage, error) {
 	if caller.Delegated {
-		ctx = platformdelegation.WithDelegationContext(ctx, platformdelegation.DelegationContext{
+		ctx = platformdelegation.WithDelegationContext(ctx, &platformdelegation.DelegationContext{
 			OwnerID:    caller.ID,
 			GrantID:    caller.GrantID,
 			ActorChain: caller.ActorChain,
@@ -7412,6 +7412,10 @@ type appWorkspaceWiring struct {
 	artifactRoot           string
 	requestRestart         func()
 	botsMod                *bots.Module
+	constitutionMod        *constitution.Module
+	federationMod          *federation.Module
+	delegationStore        *platformdelegation.Store
+	a2aServerEnabled       bool
 }
 
 type appPersonaCapabilitiesCatalogProvider struct {
@@ -9082,32 +9086,44 @@ func buildAppChannel(
 				}
 				return nil
 			}()),
-			Commands:             commands.dispatcher,
-			CommandEffects:       commands.effects,
-			Skills:               commands.skills,
-			Operations:           commands.operations,
-			Activity:             activitySvc,
-			Team:                 teamSvc,
-			StaffClarifications:  staffClarifications,
-			Inbox:                inboxSvc,
-			InboxEffects:         inboxEffects,
-			MemoryPage:           memoryPageSvc,
-			ActivityEmitter:      activityEmitter,
-			ConfigControl:        configControl,
-			UsageSummary:         usageSummarySvc,
-			APIKeys:              apiKeyMgr,
-			Diagnostics:          diagnosticsSvc,
-			WebAuthn:             webAuthnSvc,
-			SetupControl:         setupControl,
-			Purchases:            newAppPurchasesServiceAdapter(purchasesSvc),
-			SmartHome:            newAppSmartHomeServiceAdapter(wsWiring.smarthomeMod),
-			AmbientHome:          newAppAmbientHomeServiceAdapter(wsWiring.ambientMod),
-			RuntimeMeta:          runtimeMeta,
-			SystemUpdate:         systemUpdateSvc,
-			Projects:             wsProjects,
-			SecurityPolicy:       wsSecurity,
-			HaltGate:             wsHaltGate,
-			Safety:               wsSafety,
+			Commands:            commands.dispatcher,
+			CommandEffects:      commands.effects,
+			Skills:              commands.skills,
+			Operations:          commands.operations,
+			Activity:            activitySvc,
+			Team:                teamSvc,
+			StaffClarifications: staffClarifications,
+			Inbox:               inboxSvc,
+			InboxEffects:        inboxEffects,
+			MemoryPage:          memoryPageSvc,
+			ActivityEmitter:     activityEmitter,
+			ConfigControl:       configControl,
+			UsageSummary:        usageSummarySvc,
+			APIKeys:             apiKeyMgr,
+			Diagnostics:         diagnosticsSvc,
+			WebAuthn:            webAuthnSvc,
+			SetupControl:        setupControl,
+			Purchases:           newAppPurchasesServiceAdapter(purchasesSvc),
+			SmartHome:           newAppSmartHomeServiceAdapter(wsWiring.smarthomeMod),
+			AmbientHome:         newAppAmbientHomeServiceAdapter(wsWiring.ambientMod),
+			RuntimeMeta:         runtimeMeta,
+			SystemUpdate:        systemUpdateSvc,
+			Projects:            wsProjects,
+			SecurityPolicy:      wsSecurity,
+			HaltGate:            wsHaltGate,
+			Safety:              wsSafety,
+			Limits: func() appchannel.LimitsService {
+				if wsWiring == nil || wsWiring.constitutionMod == nil {
+					return nil
+				}
+				return newAppLimitsServiceAdapter(wsWiring.constitutionMod.Service())
+			}(),
+			Agents: func() appchannel.AgentsService {
+				if wsWiring == nil || (wsWiring.federationMod == nil && wsWiring.delegationStore == nil) {
+					return nil
+				}
+				return newAppAgentsServiceAdapter(wsWiring.federationMod, wsWiring.delegationStore, wsWiring.a2aServerEnabled)
+			}(),
 			ChatOptions:          wsChatOptions,
 			OwnerLocation:        wsOwnerLoc,
 			RemoteWorkspace:      newAppRemoteWorkspaceReader(nodesSvc, secretVault),
@@ -13469,6 +13485,10 @@ func pluginStepDefinitions(ctx context.Context, src *workflowToolsSource) ([]too
 	var out []tools.Definition
 	for _, id := range ids {
 		for _, tool := range approved[id] {
+			actionCat := tool.ActionCategory
+			if actionCat == tools.ActionCategoryNone {
+				actionCat = tools.InferPluginActionCategory(id, tool.Name, tool.Tier == plugin.TierEffect)
+			}
 			out = append(out, tools.Definition{
 				Name:             tools.PluginToolWireName(id, tool.Name),
 				Version:          tools.Version,
@@ -13476,6 +13496,7 @@ func pluginStepDefinitions(ctx context.Context, src *workflowToolsSource) ([]too
 				Display:          slices.Clone(tool.Display),
 				ExactDisplay:     tool.ExactDisplay,
 				NoStandingGrant:  tool.NoStandingGrant,
+				ActionCategory:   actionCat,
 				Effectful:        tool.Tier == plugin.TierEffect,
 				RequiresApproval: tool.Tier == plugin.TierEffect,
 				Validator:        strictJSONObjectValidator,
@@ -20762,6 +20783,7 @@ type reviewerModuleWiring struct {
 	staticCatalog reviewer.TargetCatalog
 	approvers     []approvalAdapter
 	dataDir       string
+	onChange      func(ctx context.Context)
 	clock         durable.Clock
 	logger        *slog.Logger
 }
@@ -20819,6 +20841,7 @@ func buildReviewerModule(w *reviewerModuleWiring) (*reviewer.Module, error) {
 			return configuredToolSecrets(w.cfg.Tools)
 		},
 		SecretVault: secretVault,
+		OnChange:    w.onChange,
 		Clock:       w.clock,
 		Logger:      w.logger,
 	})
@@ -20826,13 +20849,16 @@ func buildReviewerModule(w *reviewerModuleWiring) (*reviewer.Module, error) {
 
 type staticReviewerCatalog struct {
 	entries map[string]reviewer.TargetInfo
+	labels  map[string]string
 }
 
 func newStaticReviewerCatalog() reviewer.TargetCatalog {
 	entries := map[string]reviewer.TargetInfo{}
+	labels := map[string]string{}
 	defs := appconfig.BuiltinToolDefinitions()
 	for i := range defs {
 		entries[defs[i].Name] = reviewer.DefinitionTargetInfo(&defs[i])
+		labels[defs[i].Name] = cmp.Or(strings.TrimSpace(defs[i].Description), defs[i].Name)
 	}
 	for _, cat := range operationCatalogs() {
 		for i := range cat.Descriptors {
@@ -20841,9 +20867,8 @@ func newStaticReviewerCatalog() reviewer.TargetCatalog {
 				desc.Risk != operation.RiskDestructive &&
 				!desc.FreshApproval &&
 				desc.Confirmation != operation.ConfirmPreviewUntilApply &&
-				desc.ActionCategory != tools.ActionCategoryPurchase &&
-				desc.ActionCategory != tools.ActionCategoryOutboundCall &&
-				!strings.HasPrefix(desc.ID, "reviewer.")
+				!tools.IsPermanentL0ActionCategory(desc.ActionCategory) &&
+				!tools.IsPermanentL0Target(desc.ID)
 			info := reviewer.TargetInfo{
 				Found:         true,
 				Eligible:      eligible,
@@ -20851,9 +20876,10 @@ func newStaticReviewerCatalog() reviewer.TargetCatalog {
 			}
 			entries[desc.ID] = info
 			entries[operation.ToolName(desc.ID)] = info
+			labels[desc.ID] = cmp.Or(strings.TrimSpace(desc.Summary), desc.ID)
 		}
 	}
-	return &staticReviewerCatalog{entries: entries}
+	return &staticReviewerCatalog{entries: entries, labels: labels}
 }
 
 func (c *staticReviewerCatalog) LookupTarget(target string) reviewer.TargetInfo {
@@ -20861,6 +20887,29 @@ func (c *staticReviewerCatalog) LookupTarget(target string) reviewer.TargetInfo 
 		return reviewer.TargetInfo{}
 	}
 	return c.entries[target]
+}
+
+func (c *staticReviewerCatalog) ListEligibleTargets() []reviewer.EligibleTarget {
+	if c == nil {
+		return nil
+	}
+	keys := slices.Sorted(maps.Keys(c.entries))
+	out := make([]reviewer.EligibleTarget, 0, len(keys))
+	for _, target := range keys {
+		if strings.HasPrefix(target, "aura_") {
+			continue
+		}
+		info := c.entries[target]
+		if !info.Eligible {
+			continue
+		}
+		out = append(out, reviewer.EligibleTarget{
+			Target:        target,
+			Label:         cmp.Or(c.labels[target], target),
+			HasParameters: info.HasParameters,
+		})
+	}
+	return out
 }
 
 type reviewerModelsAdapter struct {
@@ -20968,6 +21017,39 @@ func (a *reviewerCatalogAdapter) LookupTarget(target string) reviewer.TargetInfo
 		return reviewer.DefinitionTargetInfo(&def)
 	}
 	return reviewer.TargetInfo{}
+}
+
+func (a *reviewerCatalogAdapter) ListEligibleTargets() []reviewer.EligibleTarget {
+	if a == nil || a.broker == nil {
+		return nil
+	}
+	defs := a.broker.Definitions()
+	seen := make(map[string]struct{}, len(defs))
+	out := make([]reviewer.EligibleTarget, 0, len(defs))
+	for i := range defs {
+		def := &defs[i]
+		info := reviewer.DefinitionTargetInfo(def)
+		if !info.Eligible {
+			continue
+		}
+		target := tools.CanonicalOperationClass(def)
+		if target == "" {
+			continue
+		}
+		if _, dup := seen[target]; dup {
+			continue
+		}
+		seen[target] = struct{}{}
+		out = append(out, reviewer.EligibleTarget{
+			Target:        target,
+			Label:         cmp.Or(strings.TrimSpace(def.Description), target),
+			HasParameters: info.HasParameters,
+		})
+	}
+	slices.SortFunc(out, func(a, b reviewer.EligibleTarget) int {
+		return strings.Compare(a.Target, b.Target)
+	})
+	return out
 }
 
 type digestButtonSender interface {
@@ -22185,6 +22267,167 @@ func (a *appReviewerControlAdapter) Resume(ctx context.Context, actor string) (a
 	return appchannel.ReviewerPauseResult{
 		Paused: st.Paused,
 	}, nil
+}
+
+func (a *appReviewerControlAdapter) Overview(ctx context.Context) (json.RawMessage, error) {
+	snap, err := a.mod.Overview(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(snap)
+}
+
+func (a *appReviewerControlAdapter) CreateRule(ctx context.Context, actor string, req *appchannel.ReviewerRuleWriteRequest) (json.RawMessage, error) {
+	if req == nil {
+		return nil, fault.New(appchannel.ErrorCodeInvalidArgument, "rule body is required")
+	}
+	var scope reviewer.RuleScope
+	if len(req.Scope) > 0 {
+		if err := json.Unmarshal(req.Scope, &scope); err != nil {
+			return nil, fault.Wrap(appchannel.ErrorCodeInvalidArgument, "invalid scope JSON", err)
+		}
+	}
+	var limits reviewer.RuleLimits
+	if len(req.Limits) > 0 {
+		if err := json.Unmarshal(req.Limits, &limits); err != nil {
+			return nil, fault.Wrap(appchannel.ErrorCodeInvalidArgument, "invalid limits JSON", err)
+		}
+	}
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	rule := &reviewer.Rule{
+		OwnerID:     actor,
+		Name:        req.Name,
+		Description: req.Description,
+		Effect:      reviewer.RuleEffect(cmp.Or(strings.TrimSpace(req.Effect), string(reviewer.RuleEffectAllow))),
+		Enabled:     enabled,
+		Scope:       scope,
+		Limits:      limits,
+		ExpiresAt:   req.ExpiresAt,
+		Origin:      reviewer.RuleOriginOwner,
+	}
+	created, err := a.mod.AddRule(ctx, rule, actor)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(created)
+}
+
+func (a *appReviewerControlAdapter) buildUpdatedRule(ctx context.Context, ruleID string, req *appchannel.ReviewerRuleWriteRequest) (existing, updated reviewer.Rule, err error) {
+	existing, found, err := a.mod.Store().GetRule(ctx, ruleID)
+	if err != nil {
+		return reviewer.Rule{}, reviewer.Rule{}, err
+	}
+	if !found {
+		return reviewer.Rule{}, reviewer.Rule{}, fault.New(appchannel.ErrorCodeNotFound, "reviewer rule not found")
+	}
+	updated = existing
+	if req != nil {
+		if strings.TrimSpace(req.Name) != "" {
+			updated.Name = req.Name
+		}
+		if req.Description != "" {
+			updated.Description = req.Description
+		}
+		if strings.TrimSpace(req.Effect) != "" {
+			updated.Effect = reviewer.RuleEffect(strings.TrimSpace(req.Effect))
+		}
+		if req.Enabled != nil {
+			updated.Enabled = *req.Enabled
+		}
+		if len(req.Scope) > 0 {
+			var scope reviewer.RuleScope
+			if err := json.Unmarshal(req.Scope, &scope); err != nil {
+				return reviewer.Rule{}, reviewer.Rule{}, fault.Wrap(appchannel.ErrorCodeInvalidArgument, "invalid scope JSON", err)
+			}
+			updated.Scope = scope
+		}
+		if len(req.Limits) > 0 {
+			var limits reviewer.RuleLimits
+			if err := json.Unmarshal(req.Limits, &limits); err != nil {
+				return reviewer.Rule{}, reviewer.Rule{}, fault.Wrap(appchannel.ErrorCodeInvalidArgument, "invalid limits JSON", err)
+			}
+			updated.Limits = limits
+		}
+		if req.ExpiresAt != "" {
+			updated.ExpiresAt = req.ExpiresAt
+		}
+	}
+	return existing, updated, nil
+}
+
+func (a *appReviewerControlAdapter) IsRuleUpdateLoosening(ctx context.Context, ruleID string, req *appchannel.ReviewerRuleWriteRequest) (bool, error) {
+	existing, updated, err := a.buildUpdatedRule(ctx, ruleID, req)
+	if err != nil {
+		return false, err
+	}
+	return reviewer.IsRuleLoosening(&existing, &updated), nil
+}
+
+func (a *appReviewerControlAdapter) UpdateRule(ctx context.Context, ruleID, actor string, req *appchannel.ReviewerRuleWriteRequest) (json.RawMessage, error) {
+	_, updated, err := a.buildUpdatedRule(ctx, ruleID, req)
+	if err != nil {
+		return nil, err
+	}
+	saved, err := a.mod.UpdateRule(ctx, &updated, actor)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(saved)
+}
+
+func (a *appReviewerControlAdapter) DeleteRule(ctx context.Context, ruleID, actor string) (json.RawMessage, error) {
+	deleted, err := a.mod.DeleteRule(ctx, ruleID, actor, "")
+	if err != nil {
+		if fault.HasCode(err, reviewer.ErrorCodeNotFound) {
+			return nil, fault.New(appchannel.ErrorCodeNotFound, "reviewer rule not found")
+		}
+		return nil, err
+	}
+	return json.Marshal(deleted)
+}
+
+func (a *appReviewerControlAdapter) AcceptSuggestion(ctx context.Context, suggestionID, actor string, req *appchannel.ReviewerSuggestionAcceptRequest) (json.RawMessage, error) {
+	var override *reviewer.Rule
+	if req != nil && (strings.TrimSpace(req.Name) != "" || req.Description != "" || strings.TrimSpace(req.Effect) != "" || len(req.Scope) > 0 || len(req.Limits) > 0 || req.ExpiresAt != "") {
+		ov := &reviewer.Rule{
+			Name:        req.Name,
+			Description: req.Description,
+			Effect:      reviewer.RuleEffect(strings.TrimSpace(req.Effect)),
+			ExpiresAt:   req.ExpiresAt,
+		}
+		if len(req.Scope) > 0 {
+			if err := json.Unmarshal(req.Scope, &ov.Scope); err != nil {
+				return nil, fault.Wrap(appchannel.ErrorCodeInvalidArgument, "invalid scope JSON", err)
+			}
+		}
+		if len(req.Limits) > 0 {
+			if err := json.Unmarshal(req.Limits, &ov.Limits); err != nil {
+				return nil, fault.Wrap(appchannel.ErrorCodeInvalidArgument, "invalid limits JSON", err)
+			}
+		}
+		override = ov
+	}
+	created, err := a.mod.AcceptSuggestion(ctx, suggestionID, actor, override)
+	if err != nil {
+		if fault.HasCode(err, reviewer.ErrorCodeNotFound) {
+			return nil, fault.New(appchannel.ErrorCodeNotFound, "reviewer suggestion not found")
+		}
+		return nil, err
+	}
+	return json.Marshal(created)
+}
+
+func (a *appReviewerControlAdapter) DismissSuggestion(ctx context.Context, suggestionID string) error {
+	if err := a.mod.DismissSuggestion(ctx, suggestionID); err != nil {
+		if fault.HasCode(err, reviewer.ErrorCodeNotFound) {
+			return fault.New(appchannel.ErrorCodeNotFound, "reviewer suggestion not found")
+		}
+		return err
+	}
+	return nil
 }
 
 type lateActionReviewer struct {
@@ -25088,15 +25331,24 @@ func buildSetupControlService(
 
 type constitutionModuleWiring struct {
 	cfg            constitution.Config
+	fullCfg        *appconfig.Config
+	liveCfg        *atomic.Pointer[appconfig.Config]
 	dataRoot       string
 	artifactRoot   string
 	db             *sql.DB
 	archiveSvc     *archive.Service
+	purchasesMod   *purchases.Module
+	models         harness.ModelSource
 	broadcaster    *broadcast.Broadcaster
 	broadcastCfg   *broadcast.Config
+	appNotifier    *ownerNotifier
+	inboxUpdates   *inbox.UpdateStore
+	appHub         *turn.SessionHub
+	configCtrlRef  *atomic.Pointer[appconfig.ControlService]
 	durableRuntime durable.Runtime
 	execJobs       *shellexec.JobManager
 	desktopSvc     *desktop.Service
+	onChange       func(ctx context.Context)
 	loc            *time.Location
 	now            func() time.Time
 	logger         *slog.Logger
@@ -25128,6 +25380,44 @@ func buildConstitutionModule(w *constitutionModuleWiring) (*constitution.Module,
 		trustees = notifier
 		challengeNotifier = notifier
 	}
+	var purchaseSpend constitution.PurchaseSpendResolver
+	if w.purchasesMod != nil && w.purchasesMod.Store() != nil {
+		purchaseSpend = &appConstitutionPurchaseSpendResolver{
+			store: w.purchasesMod.Store(),
+			loc:   w.loc,
+			now:   w.now,
+		}
+	}
+	var limitModel constitution.LimitModelPort
+	if w.fullCfg != nil || w.liveCfg != nil {
+		limitModel = &appConstitutionLimitModelAdapter{
+			cfg:     w.fullCfg,
+			liveCfg: w.liveCfg,
+			models:  w.models,
+		}
+	}
+	var limitsNotifier constitution.LimitsAlertNotifier
+	if w.broadcaster != nil || w.appNotifier != nil || w.inboxUpdates != nil || w.appHub != nil {
+		limitsNotifier = &appConstitutionLimitsNotifier{
+			broadcaster:  w.broadcaster,
+			cfg:          w.broadcastCfg,
+			appNotifier:  w.appNotifier,
+			inboxUpdates: w.inboxUpdates,
+			hub:          w.appHub,
+			now:          w.now,
+		}
+	}
+	var onActivate func(ctx context.Context) error
+	if w.configCtrlRef != nil {
+		ctrlRef := w.configCtrlRef
+		onActivate = func(ctx context.Context) error {
+			ctrl := ctrlRef.Load()
+			if ctrl == nil {
+				return nil
+			}
+			return ctrl.PersistConstitutionEnabled(ctx)
+		}
+	}
 	return constitution.New(&constitution.ModuleDeps{
 		Config:   w.cfg,
 		DataRoot: dataRoot,
@@ -25144,6 +25434,11 @@ func buildConstitutionModule(w *constitutionModuleWiring) (*constitution.Module,
 		Trustees:          trustees,
 		ChallengeNotifier: challengeNotifier,
 		Spend:             &appConstitutionDailySpendTracker{db: w.db, loc: w.loc, now: w.now},
+		PurchaseSpend:     purchaseSpend,
+		LimitModel:        limitModel,
+		LimitsNotifier:    limitsNotifier,
+		OnActivate:        onActivate,
+		OnChange:          w.onChange,
 		Now:               w.now,
 		Logger:            w.logger,
 	})
@@ -25264,8 +25559,9 @@ func (l *lateConstitutionHaltGate) IsHalted(ctx context.Context, ownerID string)
 }
 
 type lateConstitutionToolObserver struct {
-	mu  sync.RWMutex
-	svc *constitution.Service
+	mu     sync.RWMutex
+	svc    *constitution.Service
+	broker *toolbroker.Broker
 }
 
 func (l *lateConstitutionToolObserver) Bind(mod *constitution.Module) {
@@ -25281,18 +25577,35 @@ func (l *lateConstitutionToolObserver) Bind(mod *constitution.Module) {
 	l.mu.Unlock()
 }
 
+func (l *lateConstitutionToolObserver) BindBroker(broker *toolbroker.Broker) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.broker = broker
+	l.mu.Unlock()
+}
+
 func (l *lateConstitutionToolObserver) ObserveTool(ctx context.Context, obs *toolbroker.Observation) {
 	if l == nil || obs == nil {
 		return
 	}
 	l.mu.RLock()
 	svc := l.svc
+	broker := l.broker
 	l.mu.RUnlock()
 	if svc == nil {
 		return
 	}
 	opClass := cmp.Or(strings.TrimSpace(obs.OperationID), strings.TrimSpace(obs.ToolName))
-	if opClass == "" || strings.HasPrefix(opClass, "constitution.") || strings.HasPrefix(opClass, "aura_constitution_") {
+	if broker != nil && strings.TrimSpace(obs.ToolName) != "" {
+		if def, ok := broker.Definition(obs.ToolName, tools.Version); ok {
+			if canonical := tools.CanonicalOperationClass(&def); canonical != "" {
+				opClass = canonical
+			}
+		}
+	}
+	if opClass == "" || strings.HasPrefix(opClass, "constitution.") || strings.HasPrefix(opClass, "aura_constitution_") || strings.HasPrefix(opClass, "limits.") {
 		return
 	}
 	violated := obs.Class == toolbroker.ResultPolicyDenied || obs.Class == toolbroker.ResultToolTierDenied || obs.Approval == "denied"
@@ -25301,14 +25614,874 @@ func (l *lateConstitutionToolObserver) ObserveTool(ctx context.Context, obs *too
 	}
 }
 
+type lateConstitutionCeilingPort struct {
+	mu  sync.RWMutex
+	svc *constitution.Service
+}
+
+func (l *lateConstitutionCeilingPort) Bind(mod *constitution.Module) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	if mod != nil {
+		l.svc = mod.Service()
+	} else {
+		l.svc = nil
+	}
+	l.mu.Unlock()
+}
+
+func (l *lateConstitutionCeilingPort) SpendCeiling(ctx context.Context, ownerID string) (purchases.ConstitutionCeiling, error) {
+	if l == nil {
+		return purchases.ConstitutionCeiling{}, fault.New(constitution.ErrorCodeUnavailable, "constitution ceiling port is nil")
+	}
+	l.mu.RLock()
+	svc := l.svc
+	l.mu.RUnlock()
+	if svc == nil {
+		return purchases.ConstitutionCeiling{}, nil
+	}
+	limits, active, err := svc.ActiveSpendLimits(ctx, ownerID)
+	if err != nil || !active {
+		return purchases.ConstitutionCeiling{}, err
+	}
+	return purchases.ConstitutionCeiling{
+		Active:          true,
+		Currency:        limits.EffectiveCurrency(),
+		MaxTxMinor:      limits.EffectiveMaxTxMinor(),
+		MaxDailyMinor:   limits.EffectiveMaxDailyMinor(),
+		MaxMonthlyMinor: limits.EffectiveMaxMonthlyMinor(),
+	}, nil
+}
+
+type appConstitutionPurchaseSpendResolver struct {
+	store *purchases.Store
+	loc   *time.Location
+	now   func() time.Time
+}
+
+func (r *appConstitutionPurchaseSpendResolver) clockNow() time.Time {
+	if r != nil && r.now != nil {
+		return r.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (r *appConstitutionPurchaseSpendResolver) ResolveOrderSpend(ctx context.Context, ownerID, orderID string) (constitution.OrderSpendQuote, error) {
+	if r == nil || r.store == nil {
+		return constitution.OrderSpendQuote{}, fault.New(constitution.ErrorCodeUnavailable, "purchase spend resolver is unavailable")
+	}
+	ord, found, err := r.store.GetOrder(ctx, ownerID, orderID)
+	if err != nil {
+		return constitution.OrderSpendQuote{}, err
+	}
+	if !found {
+		return constitution.OrderSpendQuote{}, fault.New(constitution.ErrorCodeNotFound, "purchase order not found")
+	}
+	return constitution.OrderSpendQuote{
+		OrderID:        ord.ID,
+		MaxChargeMinor: ord.MaxChargeMinor,
+		Currency:       ord.Currency,
+	}, nil
+}
+
+func (r *appConstitutionPurchaseSpendResolver) DailyPurchaseSpendMinor(ctx context.Context, ownerID, currency string) (int64, error) {
+	if r == nil {
+		return 0, fault.New(constitution.ErrorCodeUnavailable, "purchase spend resolver is nil")
+	}
+	if r.store == nil {
+		return 0, nil
+	}
+	daily, _, err := r.store.SumSpendForCurrency(ctx, ownerID, currency, r.clockNow())
+	return daily, err
+}
+
+func (r *appConstitutionPurchaseSpendResolver) MonthlyPurchaseSpendMinor(ctx context.Context, ownerID, currency string) (int64, error) {
+	if r == nil {
+		return 0, fault.New(constitution.ErrorCodeUnavailable, "purchase spend resolver is nil")
+	}
+	if r.store == nil {
+		return 0, nil
+	}
+	_, monthly, err := r.store.SumSpendForCurrency(ctx, ownerID, currency, r.clockNow())
+	return monthly, err
+}
+
+type appConstitutionLimitModelAdapter struct {
+	cfg     *appconfig.Config
+	liveCfg *atomic.Pointer[appconfig.Config]
+	models  harness.ModelSource
+}
+
+func (a *appConstitutionLimitModelAdapter) currentConfig() *appconfig.Config {
+	if a != nil && a.liveCfg != nil {
+		if loaded := a.liveCfg.Load(); loaded != nil {
+			return loaded
+		}
+	}
+	if a == nil {
+		return nil
+	}
+	return a.cfg
+}
+
+func (a *appConstitutionLimitModelAdapter) IsLocalOnlyMode() bool {
+	cfg := a.currentConfig()
+	if cfg == nil {
+		return false
+	}
+	return privacy.ResolveEffectiveMode(cfg.Privacy.EgressScrub, "") == privacy.ModeLocalOnly
+}
+
+func (a *appConstitutionLimitModelAdapter) localModelName() (string, bool) {
+	cfg := a.currentConfig()
+	if cfg == nil || a.models == nil {
+		return "", false
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.Models.Definitions)) {
+		def := cfg.Models.Definitions[name]
+		if def.Capabilities.EffectiveEgressZone() == model.EgressZoneLocal {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+func (a *appConstitutionLimitModelAdapter) HasLocalModel() bool {
+	_, ok := a.localModelName()
+	return ok
+}
+
+func (a *appConstitutionLimitModelAdapter) InvokeZeroTool(ctx context.Context, req *constitution.LimitModelRequest) (constitution.LimitModelResult, error) {
+	cfg := a.currentConfig()
+	if a == nil || a.models == nil || cfg == nil || req == nil {
+		return constitution.LimitModelResult{}, fault.New(constitution.ErrorCodeUnavailable, "limits understanding model is unavailable")
+	}
+	var targetName string
+	isLocal := false
+	if a.IsLocalOnlyMode() {
+		name, ok := a.localModelName()
+		if !ok {
+			return constitution.LimitModelResult{}, fault.New(constitution.ErrorCodeLocalOnlyNoModel, "egress_zone is local_only and no local model is configured")
+		}
+		targetName = name
+		isLocal = true
+	} else if defID, target, ok := model.ResolveDefaultTarget(cfg.Models, cfg.ModelRoutes); ok {
+		targetName = target
+		if def, exists := cfg.Models.Definitions[defID]; exists {
+			isLocal = def.Capabilities.EffectiveEgressZone() == model.EgressZoneLocal
+		}
+	} else {
+		return constitution.LimitModelResult{}, fault.New(constitution.ErrorCodeUnavailable, "no model is configured for limits understanding")
+	}
+	llmModel, err := a.models.LLM(ctx, targetName)
+	if err != nil {
+		return constitution.LimitModelResult{}, err
+	}
+	maxTokens := req.MaxTokens
+	if maxTokens <= 0 || maxTokens > 1024 {
+		maxTokens = 384
+	}
+	var temperature float32
+	genCfg := &aurallm.GenerateContentConfig{
+		Temperature:     &temperature,
+		MaxOutputTokens: int32(maxTokens),
+	}
+	if strings.TrimSpace(req.System) != "" {
+		genCfg.SystemInstruction = aurallm.NewContentFromText(req.System, aurallm.RoleUser)
+	}
+	callCtx := model.EnsureSessionID(ctx, "limits-understand")
+	var out strings.Builder
+	for resp, rerr := range llmModel.GenerateContent(callCtx, &aurallm.LLMRequest{
+		Contents: []*aurallm.Content{{
+			Role:  aurallm.RoleUser,
+			Parts: []*aurallm.Part{{Text: req.Prompt}},
+		}},
+		Config: genCfg,
+	}, false) {
+		if rerr != nil {
+			return constitution.LimitModelResult{}, rerr
+		}
+		if resp == nil || resp.Content == nil {
+			continue
+		}
+		for _, part := range resp.Content.Parts {
+			if part != nil && part.Text != "" {
+				out.WriteString(part.Text)
+			}
+		}
+	}
+	return constitution.LimitModelResult{
+		Text:    strings.TrimSpace(out.String()),
+		IsLocal: isLocal,
+	}, nil
+}
+
+type appConstitutionLimitsNotifier struct {
+	broadcaster  *broadcast.Broadcaster
+	cfg          *broadcast.Config
+	appNotifier  *ownerNotifier
+	inboxUpdates *inbox.UpdateStore
+	hub          *turn.SessionHub
+	now          func() time.Time
+}
+
+func (n *appConstitutionLimitsNotifier) nowUTC() time.Time {
+	if n != nil && n.now != nil {
+		return n.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (n *appConstitutionLimitsNotifier) dispatch(ctx context.Context, ownerID, dedupeKey, refID, title, body string, urgent bool, wsAction string) error {
+	now := n.nowUTC()
+	if n.broadcaster != nil {
+		alias := ""
+		if n.cfg != nil {
+			alias = strings.TrimSpace(n.cfg.OwnerDestination)
+		}
+		priority := broadcast.PriorityWarning
+		if urgent {
+			priority = broadcast.PriorityUrgent
+		}
+		_, _, _ = n.broadcaster.Submit(ctx, &broadcast.Notification{
+			Producer:         "constitution",
+			IdempotencyKey:   dedupeKey,
+			DestinationAlias: alias,
+			Priority:         priority,
+			ContentJSON:      notifyContentJSON(title + "\n" + body),
+			CreatedAt:        now,
+		})
+	}
+	if n.inboxUpdates != nil {
+		_, _, _ = n.inboxUpdates.Record(ctx, &inbox.UpdateRecord{
+			OwnerID:   ownerID,
+			DedupeKey: dedupeKey,
+			Kind:      inbox.UpdateKindNotice,
+			Producer:  "constitution",
+			Title:     title,
+			Text:      body,
+			Ref:       refID,
+			CreatedAt: now,
+		})
+	}
+	if n.appNotifier != nil {
+		pushPriority := appdevice.PushPriorityNormal
+		if urgent {
+			pushPriority = appdevice.PushPriorityUrgent
+		}
+		_ = n.appNotifier.notify(ctx, &appdevice.NotifyRequest{
+			OwnerID:          ownerID,
+			EventType:        appdevice.PushEventProactiveAlert,
+			RefID:            refID,
+			Title:            title,
+			Text:             body,
+			FullTitle:        title,
+			FullText:         body,
+			UpdateKind:       inbox.UpdateKindNotice,
+			Producer:         "constitution",
+			DedupeKey:        dedupeKey,
+			Priority:         pushPriority,
+			CollapseKey:      "limits:" + refID,
+			TTL:              24 * time.Hour,
+			BypassQuietHours: urgent,
+		})
+	}
+	publishSystemChangedEvent(n.hub, ownerID, "limits.changed", wsAction)
+	return nil
+}
+
+func (n *appConstitutionLimitsNotifier) NotifyPendingLoosening(ctx context.Context, ownerID string, rec *constitution.PendingChangeRecord) error {
+	if n == nil {
+		return fault.New(constitution.ErrorCodeUnavailable, "constitution limits notifier is nil")
+	}
+	if rec == nil {
+		return nil
+	}
+	title := "Limit relaxation scheduled (24-hour hold)"
+	body := fmt.Sprintf("Change %s is scheduled to take effect at %s. Open Safety -> Limits to cancel with one tap if you did not request this.", rec.ID, rec.EffectiveAt)
+	return n.dispatch(ctx, ownerID, "limits-pending-"+rec.ID, rec.ID, title, body, true, "pending_queued")
+}
+
+func (n *appConstitutionLimitsNotifier) NotifyPendingPromoted(ctx context.Context, ownerID string, rec *constitution.PendingChangeRecord, version int) error {
+	if n == nil {
+		return fault.New(constitution.ErrorCodeUnavailable, "constitution limits notifier is nil")
+	}
+	if rec == nil {
+		return nil
+	}
+	title := "Scheduled limit change is now active"
+	body := fmt.Sprintf("Limit version %d (from pending change %s) is now active after its 24-hour waiting period.", version, rec.ID)
+	return n.dispatch(ctx, ownerID, "limits-promoted-"+rec.ID, rec.ID, title, body, false, "pending_promoted")
+}
+
+func (n *appConstitutionLimitsNotifier) NotifyImmediateOverride(ctx context.Context, ownerID string, res *constitution.SetResult, summary string) error {
+	if n == nil {
+		return fault.New(constitution.ErrorCodeUnavailable, "constitution limits notifier is nil")
+	}
+	if res == nil {
+		return nil
+	}
+	title := "Limits changed immediately from host terminal"
+	body := fmt.Sprintf("Constitution version %d was applied immediately from the host CLI (%s).", res.Version, cmp.Or(strings.TrimSpace(summary), res.DocumentSHA256))
+	return n.dispatch(ctx, ownerID, fmt.Sprintf("limits-immediate-%d", res.Version), fmt.Sprintf("v%d", res.Version), title, body, true, "immediate_override")
+}
+
+func publishSystemChangedEvent(hub *turn.SessionHub, ownerID, eventType, action string) {
+	if hub == nil {
+		return
+	}
+	raw, err := json.Marshal(struct {
+		Action string `json:"action"`
+	}{Action: action})
+	if err != nil {
+		return
+	}
+	hub.Publish(cmp.Or(strings.TrimSpace(ownerID), principal.OwnerID), &turn.HubFrame{
+		Stream:  turn.HubStreamSystem,
+		Type:    eventType,
+		Payload: raw,
+	})
+}
+
+type appLimitsServiceAdapter struct {
+	svc *constitution.Service
+}
+
+func newAppLimitsServiceAdapter(svc *constitution.Service) appchannel.LimitsService {
+	if svc == nil {
+		return nil
+	}
+	return &appLimitsServiceAdapter{svc: svc}
+}
+
+func (a *appLimitsServiceAdapter) Overview(ctx context.Context, ownerID string) (json.RawMessage, error) {
+	ov, err := a.svc.Overview(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(ov)
+}
+
+func (a *appLimitsServiceAdapter) Understand(ctx context.Context, ownerID string, req *appchannel.LimitsUnderstandRequest) (json.RawMessage, error) {
+	if req == nil {
+		return nil, fault.New(appchannel.ErrorCodeInvalidArgument, "request body is required")
+	}
+	res, err := a.svc.UnderstandLimit(ctx, ownerID, &constitution.UnderstandLimitRequest{
+		Text:     req.Text,
+		Timezone: req.Timezone,
+		Currency: req.Currency,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(res)
+}
+
+func (a *appLimitsServiceAdapter) Apply(ctx context.Context, ownerID string, document json.RawMessage) (appchannel.LimitsApplyOutcome, error) {
+	var doc constitution.OwnerConstitution
+	if err := json.Unmarshal(document, &doc); err != nil {
+		return appchannel.LimitsApplyOutcome{}, fault.Wrap(appchannel.ErrorCodeInvalidArgument, "invalid limits document", err)
+	}
+	res, err := a.svc.ApplyLimits(ctx, ownerID, &constitution.ApplyLimitsRequest{Document: doc})
+	if err != nil {
+		if res.Status == "mixed" {
+			raw, mErr := json.Marshal(map[string]any{
+				"error": map[string]any{
+					"code":    string(constitution.ErrorCodeMixedChangeSplitRequired),
+					"message": err.Error(),
+				},
+				"status": "mixed",
+				"split":  res.Split,
+			})
+			if mErr == nil {
+				return appchannel.LimitsApplyOutcome{Status: "mixed", RawJSON: raw}, err
+			}
+		}
+		return appchannel.LimitsApplyOutcome{}, err
+	}
+	raw, err := json.Marshal(res)
+	if err != nil {
+		return appchannel.LimitsApplyOutcome{}, err
+	}
+	return appchannel.LimitsApplyOutcome{Status: res.Status, RawJSON: raw}, nil
+}
+
+func (a *appLimitsServiceAdapter) CancelPending(ctx context.Context, ownerID, pendingID, actor string) (json.RawMessage, error) {
+	rec, err := a.svc.CancelPendingChange(ctx, ownerID, pendingID, actor)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(rec)
+}
+
+func (a *appLimitsServiceAdapter) PromoteTrust(ctx context.Context, ownerID, opClass, targetLevel string, replayPassed bool) (json.RawMessage, error) {
+	res, err := a.svc.TrustPromoteWithVerifiedOwnerProof(ctx, ownerID, &constitution.TrustPromoteRequest{
+		OperationClass: opClass,
+		TargetLevel:    targetLevel,
+		ReplayPassed:   replayPassed,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(res)
+}
+
+func (a *appLimitsServiceAdapter) DemoteTrust(ctx context.Context, ownerID, opClass, actor string) (json.RawMessage, error) {
+	rec, err := a.svc.TrustDemote(ctx, ownerID, opClass, actor)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(rec)
+}
+
+type appAgentsServiceAdapter struct {
+	fed              *federation.Module
+	del              *platformdelegation.Store
+	a2aServerEnabled bool
+}
+
+func newAppAgentsServiceAdapter(fed *federation.Module, del *platformdelegation.Store, a2aServerEnabled bool) appchannel.AgentsService {
+	if fed == nil && del == nil {
+		return nil
+	}
+	return &appAgentsServiceAdapter{
+		fed:              fed,
+		del:              del,
+		a2aServerEnabled: a2aServerEnabled,
+	}
+}
+
+func (a *appAgentsServiceAdapter) Overview(ctx context.Context, ownerID string) (json.RawMessage, error) {
+	type peerWithGrants struct {
+		federation.Peer
+		Grants []federation.PeerGrant `json:"grants"`
+	}
+	var outPeers []peerWithGrants
+	if a.fed != nil && a.fed.Store() != nil {
+		peers, err := a.fed.Store().ListPeers(ctx, ownerID)
+		if err != nil {
+			return nil, err
+		}
+		grants, err := a.fed.Store().ListPeerGrants(ctx, ownerID, "")
+		if err != nil {
+			return nil, err
+		}
+		byPeer := make(map[string][]federation.PeerGrant)
+		for i := range grants {
+			byPeer[grants[i].PeerID] = append(byPeer[grants[i].PeerID], grants[i])
+		}
+		for i := range peers {
+			pg := byPeer[peers[i].ID]
+			if pg == nil {
+				pg = []federation.PeerGrant{}
+			}
+			outPeers = append(outPeers, peerWithGrants{
+				Peer:   peers[i],
+				Grants: pg,
+			})
+		}
+	}
+	if outPeers == nil {
+		outPeers = []peerWithGrants{}
+	}
+	return json.Marshal(struct {
+		A2AServerEnabled bool             `json:"a2a_server_enabled"`
+		Peers            []peerWithGrants `json:"peers"`
+	}{
+		A2AServerEnabled: a.a2aServerEnabled,
+		Peers:            outPeers,
+	})
+}
+
+func (a *appAgentsServiceAdapter) AddPeer(ctx context.Context, ownerID string, req *appchannel.AddAgentPeerRequest) (json.RawMessage, error) {
+	if a.fed == nil || a.fed.Grants() == nil {
+		return nil, fault.New(appchannel.ErrorCodeUnavailable, "federation service is unavailable")
+	}
+	if req == nil {
+		return nil, fault.New(appchannel.ErrorCodeInvalidArgument, "peer body is required")
+	}
+	peer, err := a.fed.Grants().AddPeer(ctx, ownerID, &federation.AddPeerRequest{
+		Name:            req.Name,
+		CardURL:         req.CardURL,
+		PinnedPubKeyAlg: req.PinnedPubKeyAlg,
+		PinnedPubKeyB64: req.PinnedPubKeyB64,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(peer)
+}
+
+func (a *appAgentsServiceAdapter) RevokePeer(ctx context.Context, ownerID, peerID, actor string) (json.RawMessage, error) {
+	if a.fed == nil || a.fed.Grants() == nil {
+		return nil, fault.New(appchannel.ErrorCodeUnavailable, "federation service is unavailable")
+	}
+	peer, err := a.fed.Grants().RevokePeer(ctx, ownerID, peerID, actor)
+	if err != nil {
+		if fault.HasCode(err, federation.ErrorCodeNotFound) {
+			return nil, fault.New(appchannel.ErrorCodeNotFound, "external agent not found")
+		}
+		return nil, err
+	}
+	return json.Marshal(peer)
+}
+
+func (a *appAgentsServiceAdapter) CreatePeerGrant(ctx context.Context, ownerID, peerID string, req *appchannel.CreateAgentRightsRequest) (json.RawMessage, error) {
+	if a.fed == nil || a.fed.Grants() == nil {
+		return nil, fault.New(appchannel.ErrorCodeUnavailable, "federation service is unavailable")
+	}
+	if req == nil {
+		return nil, fault.New(appchannel.ErrorCodeInvalidArgument, "rights body is required")
+	}
+	grant, err := a.fed.Grants().CreateGrant(ctx, ownerID, &federation.CreatePeerGrantRequest{
+		PeerID:   peerID,
+		Scopes:   req.Scopes,
+		TTLHours: req.TTLHours,
+	})
+	if err != nil {
+		if fault.HasCode(err, federation.ErrorCodeNotFound) {
+			return nil, fault.New(appchannel.ErrorCodeNotFound, "external agent not found")
+		}
+		return nil, err
+	}
+	return json.Marshal(grant)
+}
+
+func (a *appAgentsServiceAdapter) RevokePeerGrant(ctx context.Context, ownerID, grantID, actor string) (json.RawMessage, error) {
+	if a.fed == nil || a.fed.Grants() == nil {
+		return nil, fault.New(appchannel.ErrorCodeUnavailable, "federation service is unavailable")
+	}
+	grant, err := a.fed.Grants().RevokeGrant(ctx, ownerID, grantID, actor)
+	if err != nil {
+		if fault.HasCode(err, federation.ErrorCodeNotFound) {
+			return nil, fault.New(appchannel.ErrorCodeNotFound, "external agent right not found")
+		}
+		return nil, err
+	}
+	return json.Marshal(grant)
+}
+
+func (a *appAgentsServiceAdapter) ListReceipts(ctx context.Context, ownerID string, limit int) (json.RawMessage, error) {
+	if a.del == nil {
+		return json.Marshal(struct {
+			Receipts []any `json:"receipts"`
+		}{Receipts: []any{}})
+	}
+	receipts, err := a.del.ListReceipts(ctx, platformdelegation.ListReceiptsFilter{
+		OwnerID: ownerID,
+		Limit:   limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	type receiptRow struct {
+		platformdelegation.ActionReceipt
+		Sentence string `json:"sentence"`
+	}
+	rows := make([]receiptRow, 0, len(receipts))
+	for i := range receipts {
+		r := receipts[i]
+		actor := "Aura"
+		if len(r.ActorChain) > 0 {
+			actor = strings.Join(r.ActorChain, " -> ")
+		}
+		sentence := fmt.Sprintf("Action %s by %s settled (%s) on %s.", r.EffectIntentID, actor, r.Outcome, r.SettledAt.UTC().Format("2006-01-02 15:04 UTC"))
+		rows = append(rows, receiptRow{
+			ActionReceipt: r,
+			Sentence:      sentence,
+		})
+	}
+	return json.Marshal(struct {
+		Receipts []receiptRow `json:"receipts"`
+	}{Receipts: rows})
+}
+
+func (a *appAgentsServiceAdapter) VerifyReceipt(ctx context.Context, ownerID string, req *appchannel.VerifyReceiptRequest) (json.RawMessage, error) {
+	if a.del == nil {
+		return nil, fault.New(appchannel.ErrorCodeUnavailable, "delegation receipt store is unavailable")
+	}
+	if req == nil {
+		return nil, fault.New(appchannel.ErrorCodeInvalidArgument, "receipt_id or receipt payload is required")
+	}
+	var receipt platformdelegation.ActionReceipt
+	switch {
+	case strings.TrimSpace(req.ReceiptID) != "":
+		loaded, err := a.del.GetReceipt(ctx, strings.TrimSpace(req.ReceiptID))
+		if err != nil {
+			if fault.HasCode(err, platformdelegation.ErrorCodeNotFound) {
+				return nil, fault.New(appchannel.ErrorCodeNotFound, "action receipt not found")
+			}
+			return nil, err
+		}
+		if loaded.OwnerID != ownerID {
+			return nil, fault.New(appchannel.ErrorCodeNotFound, "action receipt not found")
+		}
+		receipt = loaded
+	case len(req.Receipt) > 0:
+		if err := json.Unmarshal(req.Receipt, &receipt); err != nil {
+			return nil, fault.Wrap(appchannel.ErrorCodeInvalidArgument, "invalid receipt JSON", err)
+		}
+	default:
+		return nil, fault.New(appchannel.ErrorCodeInvalidArgument, "receipt_id or receipt payload is required")
+	}
+	ring := a.del.Signer().ExportKeyRing()
+	verifyErr := platformdelegation.VerifyReceiptOffline(&receipt, ring)
+	errMsg := ""
+	if verifyErr != nil {
+		errMsg = verifyErr.Error()
+	}
+	return json.Marshal(struct {
+		Verified       bool   `json:"verified"`
+		ReceiptID      string `json:"receipt_id"`
+		EffectIntentID string `json:"effect_intent_id"`
+		SignerKeyID    string `json:"signer_key_id"`
+		SigAlg         string `json:"sig_alg"`
+		Error          string `json:"error,omitempty"`
+	}{
+		Verified:       verifyErr == nil,
+		ReceiptID:      receipt.ID,
+		EffectIntentID: receipt.EffectIntentID,
+		SignerKeyID:    receipt.SignerKeyID,
+		SigAlg:         receipt.SigAlg,
+		Error:          errMsg,
+	})
+}
+
+type appFederationDelegationAdapter struct {
+	store *platformdelegation.Store
+}
+
+func (a *appFederationDelegationAdapter) IssueAndMintPeerToken(ctx context.Context, req *federation.PeerTokenMintRequest) (federation.PeerMintedToken, error) {
+	if a == nil || a.store == nil {
+		return federation.PeerMintedToken{}, fault.New(federation.ErrorCodePeerCallFailed, "delegation store is unavailable")
+	}
+	if req == nil {
+		return federation.PeerMintedToken{}, fault.New(federation.ErrorCodeInvalidArgument, "peer token mint request is required")
+	}
+	ttl := req.TTL
+	if ttl <= 0 || ttl > federation.MaxExchangedTokenTTL {
+		ttl = federation.MaxExchangedTokenTTL
+	}
+	grant, err := a.store.IssueGrant(ctx, &platformdelegation.IssueGrantRequest{
+		OwnerID:     req.OwnerID,
+		ActorID:     "peer:" + req.PeerID,
+		Audience:    cmp.Or(strings.TrimSpace(req.Audience), federation.PeerTokenAudience),
+		Scopes:      req.Scopes,
+		TaskID:      "peer_grant:" + req.PeerGrantID,
+		Tainted:     true,
+		TaintSource: "a2a_inbound",
+		TTL:         ttl,
+	})
+	if err != nil {
+		return federation.PeerMintedToken{}, err
+	}
+	maxUses := req.MaxUses
+	if maxUses <= 0 {
+		maxUses = 100
+	}
+	minted, err := a.store.MintToken(ctx, &platformdelegation.MintTokenRequest{
+		GrantID:  grant.ID,
+		Audience: grant.Audience,
+		Scopes:   grant.Scopes,
+		MaxUses:  maxUses,
+		TTL:      ttl,
+	})
+	if err != nil {
+		return federation.PeerMintedToken{}, err
+	}
+	return federation.PeerMintedToken{
+		Token:     minted.Token,
+		JTI:       minted.JTI,
+		GrantID:   minted.GrantID,
+		Audience:  minted.Audience,
+		Scopes:    minted.Scopes,
+		ExpiresAt: minted.ExpiresAt,
+	}, nil
+}
+
+func (a *appFederationDelegationAdapter) RevokeByPeerGrant(ctx context.Context, ownerID, peerGrantID string) error {
+	if a == nil {
+		return fault.New(federation.ErrorCodePeerCallFailed, "federation delegation adapter is nil")
+	}
+	if a.store == nil {
+		return nil
+	}
+	_, err := a.store.RevokeGrantsByTaskID(ctx, ownerID, "peer_grant:"+peerGrantID)
+	return err
+}
+
+func (a *appFederationDelegationAdapter) RevokeByPeer(ctx context.Context, ownerID, peerID string) error {
+	if a == nil {
+		return fault.New(federation.ErrorCodePeerCallFailed, "federation delegation adapter is nil")
+	}
+	if a.store == nil {
+		return nil
+	}
+	_, err := a.store.RevokeGrantsByActorID(ctx, ownerID, "peer:"+peerID)
+	return err
+}
+
+type lateDelegationCancelHook struct {
+	mu   sync.RWMutex
+	hook platformdelegation.RevocationCancelHook
+}
+
+func (l *lateDelegationCancelHook) Bind(hook platformdelegation.RevocationCancelHook) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.hook = hook
+	l.mu.Unlock()
+}
+
+func (l *lateDelegationCancelHook) OnGrantsRevoked(ctx context.Context, grantIDs []string) error {
+	if l == nil {
+		return fault.New(federation.ErrorCodePeerCallFailed, "delegation cancel hook is nil")
+	}
+	l.mu.RLock()
+	hook := l.hook
+	l.mu.RUnlock()
+	if hook == nil {
+		return nil
+	}
+	return hook.OnGrantsRevoked(ctx, grantIDs)
+}
+
+type appA2ATokenExchangerAdapter struct {
+	grants *federation.PeerGrantService
+}
+
+func (a *appA2ATokenExchangerAdapter) ExchangePeerAssertion(ctx context.Context, req *httpchat.A2ATokenExchangeRequest) (httpchat.A2ATokenExchangeResponse, error) {
+	if a == nil || a.grants == nil {
+		return httpchat.A2ATokenExchangeResponse{}, fault.New(federation.ErrorCodePeerCallFailed, "peer grant service is unavailable")
+	}
+	minted, err := a.grants.ExchangePeerAssertion(ctx, &federation.PeerTokenExchangeRequest{
+		Assertion:  req.Assertion,
+		GrantID:    req.GrantID,
+		Scopes:     req.Scopes,
+		TTLSeconds: req.TTLSeconds,
+	})
+	if err != nil {
+		return httpchat.A2ATokenExchangeResponse{}, err
+	}
+	return httpchat.A2ATokenExchangeResponse{
+		Token:     minted.Token,
+		JTI:       minted.JTI,
+		GrantID:   minted.GrantID,
+		Audience:  minted.Audience,
+		Scopes:    minted.Scopes,
+		ExpiresAt: minted.ExpiresAt,
+	}, nil
+}
+
+type appA2AScopedDataAdapter struct {
+	projects     *workspace.ProjectStore
+	canvasSvc    *canvas.Service
+	inboxUpdates *inbox.UpdateStore
+	appNotifier  *ownerNotifier
+	hub          *turn.SessionHub
+	now          func() time.Time
+}
+
+func (a *appA2AScopedDataAdapter) ReadProject(ctx context.Context, ownerID, projectID string) (httpchat.A2AProjectSummary, bool, error) {
+	if a == nil {
+		return httpchat.A2AProjectSummary{}, false, fault.New(workspace.ErrorCodeProjectNotFound, "a2a scoped data adapter is nil")
+	}
+	if a.projects == nil {
+		return httpchat.A2AProjectSummary{}, false, nil
+	}
+	proj, err := a.projects.GetProject(ctx, ownerID, projectID)
+	if err != nil {
+		proj, err = a.projects.GetProjectBySlug(ctx, ownerID, projectID)
+		if err != nil {
+			if fault.HasCode(err, workspace.ErrorCodeProjectNotFound) {
+				return httpchat.A2AProjectSummary{}, false, nil
+			}
+			return httpchat.A2AProjectSummary{}, false, err
+		}
+	}
+	status := "active"
+	if proj.Archived {
+		status = "archived"
+	}
+	return httpchat.A2AProjectSummary{
+		ID:          proj.ID,
+		Name:        proj.Name,
+		Description: proj.Instructions,
+		Status:      status,
+	}, true, nil
+}
+
+func (a *appA2AScopedDataAdapter) ReadView(ctx context.Context, ownerID, viewID string) (httpchat.A2AViewSummary, bool, error) {
+	if a == nil {
+		return httpchat.A2AViewSummary{}, false, fault.New(canvas.ErrorCodeNotFound, "a2a scoped data adapter is nil")
+	}
+	if a.canvasSvc == nil {
+		return httpchat.A2AViewSummary{}, false, nil
+	}
+	panel, err := a.canvasSvc.Get(ctx, ownerID, viewID)
+	if err != nil {
+		if fault.HasCode(err, canvas.ErrorCodeNotFound) {
+			return httpchat.A2AViewSummary{}, false, nil
+		}
+		return httpchat.A2AViewSummary{}, false, err
+	}
+	return httpchat.A2AViewSummary{
+		ID:        panel.ID,
+		Title:     panel.Title,
+		Kind:      string(panel.Kind),
+		BodyText:  panel.Subtitle,
+		UpdatedAt: panel.UpdatedAt.UTC().Format(time.RFC3339),
+	}, true, nil
+}
+
+func (a *appA2AScopedDataAdapter) CalendarFreeBusy(_ context.Context, _ string, _, _ time.Time) ([]httpchat.A2AFreeBusySlot, error) {
+	return []httpchat.A2AFreeBusySlot{}, nil
+}
+
+func (a *appA2AScopedDataAdapter) LeaveInboxMessage(ctx context.Context, req *httpchat.A2ALeaveMessageRequest) (string, error) {
+	if a == nil || a.inboxUpdates == nil {
+		return "", fault.New(inbox.ErrorCodeUnavailable, "inbox store is unavailable")
+	}
+	if req == nil {
+		return "", fault.New(inbox.ErrorCodeInvalidArgument, "leave message request is required")
+	}
+	now := time.Now().UTC()
+	if a.now != nil {
+		now = a.now().UTC()
+	}
+	from := cmp.Or(strings.TrimSpace(req.FromLabel), strings.TrimSpace(req.PeerID), "External agent")
+	title := "Message from " + from
+	if strings.TrimSpace(req.Subject) != "" {
+		title = fmt.Sprintf("%s: %s", from, strings.TrimSpace(req.Subject))
+	}
+	rec, _, err := a.inboxUpdates.Record(ctx, &inbox.UpdateRecord{
+		OwnerID:   cmp.Or(strings.TrimSpace(req.OwnerID), principal.OwnerID),
+		DedupeKey: "a2a_msg:" + strings.ToLower(rand.Text()),
+		Kind:      inbox.UpdateKindNotice,
+		Producer:  "a2a:" + cmp.Or(strings.TrimSpace(req.PeerID), "external"),
+		Title:     title,
+		Text:      req.Body,
+		Ref:       "a2a:" + strings.TrimSpace(req.PeerID) + ":" + strings.TrimSpace(req.GrantID),
+		Outside:   true,
+		CreatedAt: now,
+	})
+	if err != nil {
+		return "", err
+	}
+	publishSystemChangedEvent(a.hub, req.OwnerID, "inbox.changed", "external_message")
+	return rec.ID, nil
+}
+
 type appConstitutionArchiveAdapter struct {
 	svc      *archive.Service
 	db       *sql.DB
 	dataRoot string
 }
 
-// ExportPreserveCircles writes a strictly filtered preserve-circles estate
-// bundle containing ONLY resources explicitly bound to preserve_circles.
 func (a *appConstitutionArchiveAdapter) ExportPreserveCircles(ctx context.Context, ownerID, outputPath string, preserveCircles []string, preserveBindings []constitution.ResourceBindingRecord) (string, error) {
 	if a == nil {
 		return "", fault.New(constitution.ErrorCodeUnavailable, "constitution archive adapter is not initialized")
@@ -27404,6 +28577,8 @@ type purchasesModuleWiring struct {
 	delegationStore *platformdelegation.Store
 	effects         *effect.Executor
 	vault           *secret.Vault
+	ceiling         purchases.ConstitutionSpendCeilingPort
+	onChange        func(ctx context.Context)
 	clock           purchases.Clock
 	logger          *slog.Logger
 }
@@ -27456,6 +28631,8 @@ func buildPurchasesModule(w *purchasesModuleWiring) (*purchases.Module, error) {
 		ReceiptEmitter:   receiptEmitter,
 		EffectReconciler: effectReconciler,
 		Notifier:         notifier,
+		Ceiling:          w.ceiling,
+		OnChange:         w.onChange,
 		Clock:            w.clock,
 		Logger:           w.logger,
 	})
@@ -27771,6 +28948,67 @@ func (a *appPurchasesServiceAdapter) ReconcileOrder(ctx context.Context, ownerID
 		return nil, err
 	}
 	return raw, nil
+}
+
+func (a *appPurchasesServiceAdapter) GetPolicyLimits(ctx context.Context, ownerID string) (json.RawMessage, error) {
+	res, err := a.svc.GetPolicyWithUsage(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(res)
+}
+
+func (a *appPurchasesServiceAdapter) IsPolicyUpdateLoosening(ctx context.Context, ownerID string, req *appchannel.PurchasesLimitsUpdateRequest) (bool, error) {
+	if req == nil {
+		return false, nil
+	}
+	cur, err := a.svc.GetPolicyWithUsage(ctx, ownerID)
+	if err != nil {
+		return false, err
+	}
+	return purchases.IsPolicyLoosening(&cur.Policy, &purchases.SetPolicyRequest{
+		BaseCurrency:          req.BaseCurrency,
+		PerPurchaseLimitMinor: req.PerPurchaseLimitMinor,
+		DailyLimitMinor:       req.DailyLimitMinor,
+		MonthlyLimitMinor:     req.MonthlyLimitMinor,
+		DefaultToleranceBps:   req.DefaultToleranceBps,
+		AllowedCurrencies:     req.AllowedCurrencies,
+		BlockedMerchants:      req.BlockedMerchants,
+		BlockedMCCs:           req.BlockedMCCs,
+		Timezone:              req.Timezone,
+	}), nil
+}
+
+func (a *appPurchasesServiceAdapter) SetPolicyLimits(ctx context.Context, ownerID string, req *appchannel.PurchasesLimitsUpdateRequest) (json.RawMessage, error) {
+	if req == nil {
+		return nil, fault.New(appchannel.ErrorCodeInvalidArgument, "policy limits body is required")
+	}
+	if _, err := a.svc.SetPolicy(ctx, ownerID, false, &purchases.SetPolicyRequest{
+		BaseCurrency:          req.BaseCurrency,
+		PerPurchaseLimitMinor: req.PerPurchaseLimitMinor,
+		DailyLimitMinor:       req.DailyLimitMinor,
+		MonthlyLimitMinor:     req.MonthlyLimitMinor,
+		DefaultToleranceBps:   req.DefaultToleranceBps,
+		AllowedCurrencies:     req.AllowedCurrencies,
+		BlockedMerchants:      req.BlockedMerchants,
+		BlockedMCCs:           req.BlockedMCCs,
+		Timezone:              req.Timezone,
+	}); err != nil {
+		return nil, err
+	}
+	res, err := a.svc.GetPolicyWithUsage(ctx, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(res)
+}
+
+func (a *appPurchasesServiceAdapter) AcknowledgeAnomaly(ctx context.Context, ownerID, orderID string) (json.RawMessage, error) {
+	ord, err := a.svc.AcknowledgeAnomaly(ctx, ownerID, orderID)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(ord)
 }
 
 type appDesktopTalkBridge struct {

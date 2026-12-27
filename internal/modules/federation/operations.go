@@ -17,12 +17,14 @@ import (
 type OperationDeps struct {
 	Store  *Store
 	Client *Client
+	Grants *PeerGrantService
 	Now    func() time.Time
 }
 
 type Operations struct {
 	store  *Store
 	client *Client
+	grants *PeerGrantService
 	now    func() time.Time
 }
 
@@ -37,6 +39,7 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 	return &Operations{
 		store:  deps.Store,
 		client: deps.Client,
+		grants: deps.Grants,
 		now:    now,
 	}, nil
 }
@@ -74,8 +77,12 @@ func (o *Operations) peersAdd(ctx context.Context, call *operation.Call) (operat
 	if o.client == nil {
 		return operation.Result{}, moduleFailure(errInvalidArgument("federation client is not configured"))
 	}
-	_, rawCard, digest, err := o.client.FetchCard(ctx, in.CardURL)
+	card, rawCard, digest, err := o.client.FetchCard(ctx, in.CardURL)
 	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	alg, pubB64 := card.PinnedPublicKey()
+	if err := ValidatePeerPublicKey(alg, pubB64); err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
 	now := o.now().UTC()
@@ -90,6 +97,9 @@ func (o *Operations) peersAdd(ctx context.Context, call *operation.Call) (operat
 		AllowedScopes:   []string{},
 		AuthType:        AuthTypeNone,
 		MaxCallsPerHour: 30,
+		VerifiedOrigin:  ExtractVerifiedOrigin(in.CardURL),
+		PinnedPubKeyAlg: alg,
+		PinnedPubKeyB64: pubB64,
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
@@ -177,7 +187,11 @@ func (o *Operations) peersRevoke(ctx context.Context, call *operation.Call) (ope
 		return operation.Result{}, moduleFailure(err)
 	}
 	committed, err := call.Commit(ctx, func(ctx context.Context) (operation.Result, error) {
-		if err := o.store.UpdatePeerStatus(ctx, peer.ID, PeerStatusRevoked, o.now().UTC()); err != nil {
+		now := o.now().UTC()
+		if err := o.store.UpdatePeerStatus(ctx, peer.ID, PeerStatusRevoked, now); err != nil {
+			return operation.Result{}, err
+		}
+		if err := o.store.RevokeAllPeerGrants(ctx, peer.ID, ownerFor(call), now); err != nil {
 			return operation.Result{}, err
 		}
 		return operation.JSONResult(map[string]any{
@@ -188,6 +202,9 @@ func (o *Operations) peersRevoke(ctx context.Context, call *operation.Call) (ope
 	})
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
+	}
+	if o.grants != nil && o.grants.delegation != nil {
+		_ = o.grants.delegation.RevokeByPeer(ctx, ownerFor(call), peer.ID)
 	}
 	return committed, nil
 }

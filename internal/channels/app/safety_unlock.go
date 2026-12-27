@@ -13,19 +13,58 @@ import (
 )
 
 const (
-	SafetySessionSecurityOp = "safety.session.security"
-	SafetyProjectSecurityOp = "safety.project.security"
-	SafetyResumeOp          = "safety.resume"
-	SafetyExceptionDeleteOp = "safety.exception.delete"
+	SafetySessionSecurityOp    = "safety.session.security"
+	SafetyProjectSecurityOp    = "safety.project.security"
+	SafetyResumeOp             = "safety.resume"
+	SafetyExceptionDeleteOp    = "safety.exception.delete"
+	ReviewerRuleCreateOp       = "reviewer.rule.create"
+	ReviewerRuleUpdateOp       = "reviewer.rule.update"
+	ReviewerSuggestionAcceptOp = "reviewer.suggestion.accept"
+	LimitsApplyOp              = "limits.apply"
+	LimitsTrustPromoteOp       = "limits.trust.promote"
+	PurchasesLimitsSetOp       = "purchases.limits.set"
+	AgentsRightsGrantOp        = "agents.rights.grant"
 )
 
 func isCustomSafetyChallengeOp(opID string) bool {
 	switch opID {
-	case SafetySessionSecurityOp, SafetyProjectSecurityOp, SafetyResumeOp, SafetyExceptionDeleteOp:
+	case SafetySessionSecurityOp,
+		SafetyProjectSecurityOp,
+		SafetyResumeOp,
+		SafetyExceptionDeleteOp,
+		ReviewerRuleCreateOp,
+		ReviewerRuleUpdateOp,
+		ReviewerSuggestionAcceptOp,
+		LimitsApplyOp,
+		LimitsTrustPromoteOp,
+		PurchasesLimitsSetOp,
+		AgentsRightsGrantOp:
 		return true
 	default:
 		return false
 	}
+}
+
+func requireAnyCap(w http.ResponseWriter, dev *appdevice.Device, caps ...string) bool {
+	if dev == nil {
+		writeAppError(w, http.StatusUnauthorized, ErrorCodeUnauthorized, "authentication required")
+		return false
+	}
+	for _, c := range caps {
+		if dev.HasCapability(c) {
+			return true
+		}
+	}
+	writeAppError(w, http.StatusForbidden, ErrorCodeCapabilityDenied, "device lacks required capability")
+	return false
+}
+
+func ComputeJSONActionPayloadSHA256(action, ownerID string, payload any) (string, error) {
+	return configcontrol.CanonicalSHA256(map[string]any{
+		"action":   strings.TrimSpace(action),
+		"owner_id": strings.TrimSpace(ownerID),
+		"payload":  payload,
+	})
 }
 
 func ComputeSessionSecurityPayloadSHA256(

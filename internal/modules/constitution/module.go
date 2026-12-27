@@ -1,6 +1,7 @@
 package constitution
 
 import (
+	"context"
 	"database/sql"
 	"log/slog"
 	"path/filepath"
@@ -20,6 +21,12 @@ type ModuleDeps struct {
 	Trustees          TrusteeNotifier
 	ChallengeNotifier EstateChallengeNotifier
 	Spend             DailySpendTracker
+	PurchaseSpend     PurchaseSpendResolver
+	LimitModel        LimitModelPort
+	LimitsNotifier    LimitsAlertNotifier
+	OnActivate        func(ctx context.Context) error
+	OnChange          func(ctx context.Context)
+	TimelockDelay     time.Duration
 	Now               func() time.Time
 	Logger            *slog.Logger
 }
@@ -77,6 +84,12 @@ func New(deps *ModuleDeps) (*Module, error) {
 		Trustees:          deps.Trustees,
 		ChallengeNotifier: deps.ChallengeNotifier,
 		Spend:             deps.Spend,
+		PurchaseSpend:     deps.PurchaseSpend,
+		LimitModel:        deps.LimitModel,
+		LimitsNotifier:    deps.LimitsNotifier,
+		OnActivate:        deps.OnActivate,
+		OnChange:          deps.OnChange,
+		TimelockDelay:     deps.TimelockDelay,
 		Now:               deps.Now,
 		Logger:            deps.Logger,
 	})
@@ -123,4 +136,11 @@ func (m *Module) Bindings() []operation.Binding {
 		return nil
 	}
 	return m.operations.Bindings()
+}
+
+func (m *Module) LimitsBindings() []operation.Binding {
+	if m == nil || m.operations == nil {
+		return nil
+	}
+	return m.operations.LimitsBindings()
 }

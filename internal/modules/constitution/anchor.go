@@ -16,6 +16,8 @@ type OwnerAnchor struct {
 	LatestHaltEventID   string   `json:"latest_halt_event_id"`
 	LatestHaltSeq       int64    `json:"latest_halt_seq"`
 	LatestHaltKind      string   `json:"latest_halt_kind"`
+	PendingChangeID     string   `json:"pending_change_id,omitempty"`
+	PendingEffectiveAt  string   `json:"pending_effective_at,omitempty"`
 	TrustedSignerKeyIDs []string `json:"trusted_signer_key_ids"`
 	UpdatedAt           string   `json:"updated_at"`
 }
@@ -124,6 +126,96 @@ func (a *TrustAnchor) UpdateHaltHead(ownerID, eventID string, seq int64, kind, s
 	oa.LatestHaltEventID = eventID
 	oa.LatestHaltSeq = seq
 	oa.LatestHaltKind = kind
+	if signerKeyID != "" && !slices.Contains(oa.TrustedSignerKeyIDs, signerKeyID) {
+		oa.TrustedSignerKeyIDs = append(oa.TrustedSignerKeyIDs, signerKeyID)
+		slices.Sort(oa.TrustedSignerKeyIDs)
+	}
+	oa.UpdatedAt = a.now().UTC().Format(time.RFC3339Nano)
+	af.Owners[ownerID] = oa
+	return a.writeLocked(af)
+}
+
+func (a *TrustAnchor) SetPendingChange(ownerID, pendingID, effectiveAt, signerKeyID string) error {
+	if a == nil {
+		return errorf(ErrorCodeUnavailable, "constitution trust anchor is not initialized")
+	}
+	if a.path == "" {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	af, _, err := a.readLocked()
+	if err != nil {
+		return err
+	}
+	if af.Owners == nil {
+		af.Owners = make(map[string]OwnerAnchor)
+	}
+	oa := af.Owners[ownerID]
+	oa.OwnerID = ownerID
+	oa.PendingChangeID = strings.TrimSpace(pendingID)
+	oa.PendingEffectiveAt = strings.TrimSpace(effectiveAt)
+	if signerKeyID != "" && !slices.Contains(oa.TrustedSignerKeyIDs, signerKeyID) {
+		oa.TrustedSignerKeyIDs = append(oa.TrustedSignerKeyIDs, signerKeyID)
+		slices.Sort(oa.TrustedSignerKeyIDs)
+	}
+	oa.UpdatedAt = a.now().UTC().Format(time.RFC3339Nano)
+	af.Owners[ownerID] = oa
+	return a.writeLocked(af)
+}
+
+func (a *TrustAnchor) ClearPendingChange(ownerID string) error {
+	if a == nil {
+		return errorf(ErrorCodeUnavailable, "constitution trust anchor is not initialized")
+	}
+	if a.path == "" {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	af, _, err := a.readLocked()
+	if err != nil {
+		return err
+	}
+	if af.Owners == nil {
+		return nil
+	}
+	oa, ok := af.Owners[ownerID]
+	if !ok || (oa.PendingChangeID == "" && oa.PendingEffectiveAt == "") {
+		return nil
+	}
+	oa.PendingChangeID = ""
+	oa.PendingEffectiveAt = ""
+	oa.UpdatedAt = a.now().UTC().Format(time.RFC3339Nano)
+	af.Owners[ownerID] = oa
+	return a.writeLocked(af)
+}
+
+func (a *TrustAnchor) PromoteConstitutionHead(ownerID string, version int, sha256Hex, signerKeyID string) error {
+	if a == nil {
+		return errorf(ErrorCodeUnavailable, "constitution trust anchor is not initialized")
+	}
+	if a.path == "" {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	af, _, err := a.readLocked()
+	if err != nil {
+		return err
+	}
+	if af.Owners == nil {
+		af.Owners = make(map[string]OwnerAnchor)
+	}
+	oa := af.Owners[ownerID]
+	if oa.HeadVersion > version {
+		return errorf(ErrorCodeRollbackDetected, "cannot regress anchor version from %d to %d", oa.HeadVersion, version)
+	}
+	oa.OwnerID = ownerID
+	oa.HeadVersion = version
+	oa.HeadSHA256 = sha256Hex
+	oa.PendingChangeID = ""
+	oa.PendingEffectiveAt = ""
 	if signerKeyID != "" && !slices.Contains(oa.TrustedSignerKeyIDs, signerKeyID) {
 		oa.TrustedSignerKeyIDs = append(oa.TrustedSignerKeyIDs, signerKeyID)
 		slices.Sort(oa.TrustedSignerKeyIDs)

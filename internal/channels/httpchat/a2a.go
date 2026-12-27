@@ -20,6 +20,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/delegation"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/turn"
 	runtimeingress "github.com/anggasct/aura/internal/platform/turn/ingress"
 	platformusage "github.com/anggasct/aura/internal/platform/usage"
@@ -28,15 +29,143 @@ import (
 const (
 	routeA2AAgentCard = "/.well-known/agent-card.json"
 	routeA2ARPC       = "/v1/a2a"
+	routeA2AExchange  = "/v1/a2a/token"
 
-	A2AScopeInvoke = "a2a:invoke"
+	A2AScopeInvoke          = "a2a:invoke"
+	A2AScopeProjectReadPref = "a2a:project:read:"
+	A2AScopeViewReadPref    = "a2a:view:read:"
+	A2AScopeCalendarFree    = "a2a:calendar:freebusy"
+	A2AScopeMessageLeave    = "a2a:message:leave"
 
 	defaultA2ACardRPM       = 60
 	defaultA2ARPCMaxPayload = int64(131072)
 	defaultA2AMaxConcurrent = 4
 	defaultA2ARPCPerMinute  = 60
 	maxTrackedA2ATasks      = 1024
+	maxLeaveMessageBody     = 8192
+	maxLeaveMessageSubject  = 200
 )
+
+type A2ATokenExchangeRequest struct {
+	Assertion  string   `json:"assertion"`
+	GrantID    string   `json:"grant_id,omitempty"`
+	Scopes     []string `json:"scopes,omitempty"`
+	TTLSeconds int      `json:"ttl_seconds,omitempty"`
+}
+
+type A2ATokenExchangeResponse struct {
+	Token     string    `json:"token"`
+	JTI       string    `json:"jti"`
+	GrantID   string    `json:"grant_id"`
+	Audience  string    `json:"audience"`
+	Scopes    []string  `json:"scopes"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+type A2ATokenExchanger interface {
+	ExchangePeerAssertion(ctx context.Context, req *A2ATokenExchangeRequest) (A2ATokenExchangeResponse, error)
+}
+
+type A2AProjectSummary struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Status      string `json:"status,omitempty"`
+}
+
+type A2AViewSummary struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Kind      string `json:"kind,omitempty"`
+	BodyText  string `json:"body_text,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+}
+
+type A2AFreeBusySlot struct {
+	Start  string `json:"start"`
+	End    string `json:"end"`
+	Status string `json:"status"`
+}
+
+type A2ALeaveMessageRequest struct {
+	OwnerID   string
+	PeerID    string
+	GrantID   string
+	FromLabel string
+	Subject   string
+	Body      string
+}
+
+type A2AScopedDataPort interface {
+	ReadProject(ctx context.Context, ownerID, projectID string) (A2AProjectSummary, bool, error)
+	ReadView(ctx context.Context, ownerID, viewID string) (A2AViewSummary, bool, error)
+	CalendarFreeBusy(ctx context.Context, ownerID string, from, to time.Time) ([]A2AFreeBusySlot, error)
+	LeaveInboxMessage(ctx context.Context, req *A2ALeaveMessageRequest) (string, error)
+}
+
+func isValidScopedA2AScope(scope string) bool {
+	if scope == A2AScopeCalendarFree || scope == A2AScopeMessageLeave {
+		return true
+	}
+	if strings.HasPrefix(scope, A2AScopeProjectReadPref) && len(scope) > len(A2AScopeProjectReadPref) {
+		return true
+	}
+	if strings.HasPrefix(scope, A2AScopeViewReadPref) && len(scope) > len(A2AScopeViewReadPref) {
+		return true
+	}
+	return false
+}
+
+func hasAnyValidA2AScope(scopes []string) bool {
+	for _, s := range scopes {
+		if s == A2AScopeInvoke || isValidScopedA2AScope(s) {
+			return true
+		}
+	}
+	return false
+}
+
+func serveA2ATokenExchange(w http.ResponseWriter, r *http.Request, exchanger A2ATokenExchanger, limiter *rateLimiter, maxBody int64) {
+	ip := clientIP(r.RemoteAddr)
+	if allowed, wait := limiter.allow(ip, time.Now()); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(max(int(wait/time.Second), 1)))
+		writeError(w, &errRateLimited)
+		return
+	}
+	if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != contentTypeJSON {
+		writeError(w, &errUnsupportedMediaType)
+		return
+	}
+	if maxBody <= 0 {
+		maxBody = defaultA2ARPCMaxPayload
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, &errRequestTooLarge)
+			return
+		}
+		writeError(w, &errInvalidRequest)
+		return
+	}
+	var req A2ATokenExchangeRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		writeError(w, &errBodyNotJSON)
+		return
+	}
+	resp, err := exchanger.ExchangePeerAssertion(r.Context(), &req)
+	if err != nil {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSONStatus(w, http.StatusUnauthorized, map[string]any{
+			"error": map[string]any{"code": "a2a_token_exchange_failed", "message": err.Error()},
+		})
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	writeJSONStatus(w, http.StatusOK, resp)
+}
 
 type A2AHandler interface {
 	ServeAgentCard(w http.ResponseWriter, r *http.Request)
@@ -62,6 +191,7 @@ type A2ATransportOptions struct {
 	Bots            access.BotGate
 	Evals           access.EvalGate
 	Ledger          A2ATaskLedger
+	ScopedData      A2AScopedDataPort
 	Location        *time.Location
 	AnswerTexts     func(events []turn.Event) []string
 	MaxPayloadBytes int64
@@ -78,6 +208,7 @@ type A2ATransport struct {
 	bots            access.BotGate
 	evals           access.EvalGate
 	ledger          A2ATaskLedger
+	scopedData      A2AScopedDataPort
 	location        *time.Location
 	answerTexts     func(events []turn.Event) []string
 	maxPayloadBytes int64
@@ -89,6 +220,11 @@ type A2ATransport struct {
 	perKeyLimiters map[string]*rateLimiter
 	tasks          map[string]*a2aTaskRecord
 	taskOrder      []string
+
+	activeMu      sync.Mutex
+	activeSeq     uint64
+	activeByGrant map[string]map[uint64]context.CancelFunc
+	activeByActor map[string]map[uint64]context.CancelFunc
 }
 
 type a2aTaskRecord struct {
@@ -100,7 +236,10 @@ type a2aTaskRecord struct {
 	Tainted   bool            `json:"tainted"`
 }
 
-var _ A2AHandler = (*A2ATransport)(nil)
+var (
+	_ A2AHandler                      = (*A2ATransport)(nil)
+	_ delegation.RevocationCancelHook = (*A2ATransport)(nil)
+)
 
 func NewA2ATransport(opts *A2ATransportOptions) (*A2ATransport, error) {
 	if opts == nil || opts.Personas == nil {
@@ -131,6 +270,7 @@ func NewA2ATransport(opts *A2ATransportOptions) (*A2ATransport, error) {
 		bots:            opts.Bots,
 		evals:           opts.Evals,
 		ledger:          opts.Ledger,
+		scopedData:      opts.ScopedData,
 		location:        loc,
 		answerTexts:     opts.AnswerTexts,
 		maxPayloadBytes: maxPayload,
@@ -139,7 +279,92 @@ func NewA2ATransport(opts *A2ATransportOptions) (*A2ATransport, error) {
 		rpcSlots:        newSlotTable(maxConc),
 		perKeyLimiters:  make(map[string]*rateLimiter),
 		tasks:           make(map[string]*a2aTaskRecord),
+		activeByGrant:   make(map[string]map[uint64]context.CancelFunc),
+		activeByActor:   make(map[string]map[uint64]context.CancelFunc),
 	}, nil
+}
+
+func (t *A2ATransport) registerActiveRequest(ctx context.Context, grantID string, actorChain []string) (reqCtx context.Context, cleanup func()) {
+	reqCtx, cancel := context.WithCancel(ctx)
+	t.activeMu.Lock()
+	t.activeSeq++
+	id := t.activeSeq
+	if grantID != "" {
+		if t.activeByGrant[grantID] == nil {
+			t.activeByGrant[grantID] = make(map[uint64]context.CancelFunc)
+		}
+		t.activeByGrant[grantID][id] = cancel
+	}
+	for _, actor := range actorChain {
+		if actor == "" {
+			continue
+		}
+		if t.activeByActor[actor] == nil {
+			t.activeByActor[actor] = make(map[uint64]context.CancelFunc)
+		}
+		t.activeByActor[actor][id] = cancel
+	}
+	t.activeMu.Unlock()
+	cleanup = func() {
+		cancel()
+		t.activeMu.Lock()
+		if grantID != "" {
+			if m := t.activeByGrant[grantID]; m != nil {
+				delete(m, id)
+				if len(m) == 0 {
+					delete(t.activeByGrant, grantID)
+				}
+			}
+		}
+		for _, actor := range actorChain {
+			if m := t.activeByActor[actor]; m != nil {
+				delete(m, id)
+				if len(m) == 0 {
+					delete(t.activeByActor, actor)
+				}
+			}
+		}
+		t.activeMu.Unlock()
+	}
+	return reqCtx, cleanup
+}
+
+func (t *A2ATransport) OnGrantsRevoked(_ context.Context, grantIDs []string) error {
+	if t == nil {
+		return fault.New(ErrorCodeInvalidArgument, "a2a transport is nil")
+	}
+	if len(grantIDs) == 0 {
+		return nil
+	}
+	var cancels []context.CancelFunc
+	t.activeMu.Lock()
+	for _, gid := range grantIDs {
+		for _, fn := range t.activeByGrant[gid] {
+			cancels = append(cancels, fn)
+		}
+		delete(t.activeByGrant, gid)
+	}
+	t.activeMu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
+	return nil
+}
+
+func (t *A2ATransport) CancelActor(actorID string) {
+	if t == nil || strings.TrimSpace(actorID) == "" {
+		return
+	}
+	var cancels []context.CancelFunc
+	t.activeMu.Lock()
+	for _, fn := range t.activeByActor[actorID] {
+		cancels = append(cancels, fn)
+	}
+	delete(t.activeByActor, actorID)
+	t.activeMu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
 }
 
 func (t *A2ATransport) ServeAgentCard(w http.ResponseWriter, r *http.Request) {
@@ -189,7 +414,7 @@ func (t *A2ATransport) ServeA2A(w http.ResponseWriter, r *http.Request, caller *
 		writeError(w, &errInvalidAPIKey)
 		return
 	}
-	if !caller.HasScope(A2AScopeInvoke) {
+	if !hasAnyValidA2AScope(caller.Scopes) {
 		writeScopeDenied(w, "a2a:invoke scope required")
 		return
 	}
@@ -199,7 +424,68 @@ func (t *A2ATransport) ServeA2A(w http.ResponseWriter, r *http.Request, caller *
 		})
 		return
 	}
-	persona, botVersionID, ok, fromServing, lErr := lookupServingPersona(r.Context(), t.personas, caller.PersonaID, caller.Class)
+	a2aPrincipalID := "a2a:" + caller.KeyID
+	if !t.rpcSlots.acquire(a2aPrincipalID) {
+		w.Header().Set("Retry-After", overloadRetryAfter)
+		writeError(w, &errRuntimeOverloaded)
+		return
+	}
+	defer t.rpcSlots.release(a2aPrincipalID)
+
+	if allowed, wait := t.rpcLimiter.allow(a2aPrincipalID, time.Now()); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(max(int(wait/time.Second), 1)))
+		writeError(w, &errRateLimited)
+		return
+	}
+	if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != contentTypeJSON {
+		writeError(w, &errUnsupportedMediaType)
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, t.maxPayloadBytes))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, &errRequestTooLarge)
+			return
+		}
+		writeError(w, &errInvalidRequest)
+		return
+	}
+	var rpcReq struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id,omitempty"`
+		Method  string          `json:"method"`
+		Params  json.RawMessage `json:"params,omitempty"`
+	}
+	if err := json.Unmarshal(body, &rpcReq); err != nil || rpcReq.JSONRPC != "2.0" || rpcReq.Method == "" {
+		writeError(w, &errBodyNotJSON)
+		return
+	}
+
+	reqCtx, cleanup := t.registerActiveRequest(r.Context(), caller.GrantID, caller.ActorChain)
+	defer cleanup()
+	r = r.WithContext(reqCtx)
+
+	switch rpcReq.Method {
+	case "projects/read":
+		t.handleScopedProjectRead(w, r, caller, rpcReq.ID, rpcReq.Params)
+		return
+	case "views/read":
+		t.handleScopedViewRead(w, r, caller, rpcReq.ID, rpcReq.Params)
+		return
+	case "calendar/freebusy":
+		t.handleScopedCalendarFreeBusy(w, r, caller, rpcReq.ID, rpcReq.Params)
+		return
+	case "messages/leave":
+		t.handleScopedMessageLeave(w, r, caller, rpcReq.ID, rpcReq.Params)
+		return
+	}
+
+	if !caller.HasScope(A2AScopeInvoke) {
+		writeScopeDenied(w, "a2a:invoke scope required")
+		return
+	}
+	persona, botVersionID, ok, fromServing, lErr := lookupServingPersona(reqCtx, t.personas, caller.PersonaID, caller.Class)
 	if lErr != nil {
 		writeError(w, &errInternal)
 		return
@@ -225,11 +511,10 @@ func (t *A2ATransport) ServeA2A(w http.ResponseWriter, r *http.Request, caller *
 		return
 	}
 
-	a2aPrincipalID := "a2a:" + caller.KeyID
 	if t.bots != nil && caller.Class != principal.ClassOwner {
-		blocked, bErr := t.bots.IsBlocked(r.Context(), persona.ID, a2aPrincipalID)
+		blocked, bErr := t.bots.IsBlocked(reqCtx, persona.ID, a2aPrincipalID)
 		if bErr == nil && !blocked && caller.ID != "" && caller.ID != a2aPrincipalID {
-			blocked, bErr = t.bots.IsBlocked(r.Context(), persona.ID, caller.ID)
+			blocked, bErr = t.bots.IsBlocked(reqCtx, persona.ID, caller.ID)
 		}
 		if bErr != nil {
 			writeError(w, &errInternal)
@@ -240,22 +525,10 @@ func (t *A2ATransport) ServeA2A(w http.ResponseWriter, r *http.Request, caller *
 			return
 		}
 	}
-	if !t.rpcSlots.acquire(a2aPrincipalID) {
-		w.Header().Set("Retry-After", overloadRetryAfter)
-		writeError(w, &errRuntimeOverloaded)
-		return
-	}
-	defer t.rpcSlots.release(a2aPrincipalID)
-
-	if allowed, wait := t.rpcLimiter.allow(a2aPrincipalID, time.Now()); !allowed {
-		w.Header().Set("Retry-After", strconv.Itoa(max(int(wait/time.Second), 1)))
-		writeError(w, &errRateLimited)
-		return
-	}
 	effectiveRPM := caller.MaxRequestsPerMinute
 	if caller.Class != principal.ClassOwner && effectiveRPM == 0 && (t.bots != nil || persona.IsBot()) {
 		if t.bots != nil {
-			res, pErr := t.bots.CheckPaceOnly(r.Context(), persona.ID, a2aPrincipalID, agent.DefaultBotPacePerMinute)
+			res, pErr := t.bots.CheckPaceOnly(reqCtx, persona.ID, a2aPrincipalID, agent.DefaultBotPacePerMinute)
 			if pErr != nil {
 				writeError(w, &errInternal)
 				return
@@ -295,7 +568,7 @@ func (t *A2ATransport) ServeA2A(w http.ResponseWriter, r *http.Request, caller *
 		}
 	}
 	if caller.DailyBudgetMicros > 0 && t.keyBudgets != nil {
-		allowed, err := t.keyBudgets.AllowDailyBudget(r.Context(), caller.KeyID, caller.DailyBudgetMicros)
+		allowed, err := t.keyBudgets.AllowDailyBudget(reqCtx, caller.KeyID, caller.DailyBudgetMicros)
 		if err != nil {
 			writeError(w, &errInternal)
 			return
@@ -304,31 +577,6 @@ func (t *A2ATransport) ServeA2A(w http.ResponseWriter, r *http.Request, caller *
 			writeError(w, &errBudgetExhausted)
 			return
 		}
-	}
-
-	if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != contentTypeJSON {
-		writeError(w, &errUnsupportedMediaType)
-		return
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, t.maxPayloadBytes))
-	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			writeError(w, &errRequestTooLarge)
-			return
-		}
-		writeError(w, &errInvalidRequest)
-		return
-	}
-	var rpcReq struct {
-		JSONRPC string          `json:"jsonrpc"`
-		ID      json.RawMessage `json:"id,omitempty"`
-		Method  string          `json:"method"`
-		Params  json.RawMessage `json:"params,omitempty"`
-	}
-	if err := json.Unmarshal(body, &rpcReq); err != nil || rpcReq.JSONRPC != "2.0" || rpcReq.Method == "" {
-		writeError(w, &errBodyNotJSON)
-		return
 	}
 
 	switch rpcReq.Method {
@@ -345,6 +593,211 @@ func (t *A2ATransport) ServeA2A(w http.ResponseWriter, r *http.Request, caller *
 			"error":   map[string]any{"code": -32601, "message": "method not found"},
 		})
 	}
+}
+
+func (t *A2ATransport) handleScopedProjectRead(w http.ResponseWriter, r *http.Request, caller *Principal, rpcID, rawParams json.RawMessage) {
+	var params struct {
+		ProjectID string `json:"project_id"`
+	}
+	if err := json.Unmarshal(rawParams, &params); err != nil || strings.TrimSpace(params.ProjectID) == "" {
+		writeError(w, &errInvalidRequest)
+		return
+	}
+	pid := strings.TrimSpace(params.ProjectID)
+	if !caller.HasScope(A2AScopeProjectReadPref + pid) {
+		writeScopeDenied(w, "scope "+A2AScopeProjectReadPref+pid+" required")
+		return
+	}
+	if t.scopedData == nil {
+		writeJSONStatus(w, http.StatusServiceUnavailable, map[string]any{
+			"error": map[string]any{"code": "unavailable", "message": "project data store is unavailable"},
+		})
+		return
+	}
+	ownerID := cmp.Or(strings.TrimSpace(caller.ID), principal.OwnerID)
+	proj, found, err := t.scopedData.ReadProject(r.Context(), ownerID, pid)
+	if err != nil {
+		writeError(w, &errInternal)
+		return
+	}
+	if !found {
+		writeJSONStatus(w, http.StatusOK, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      rpcID,
+			"error":   map[string]any{"code": -32004, "message": "project not found"},
+		})
+		return
+	}
+	writeJSONStatus(w, http.StatusOK, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      rpcID,
+		"result":  proj,
+	})
+}
+
+func (t *A2ATransport) handleScopedViewRead(w http.ResponseWriter, r *http.Request, caller *Principal, rpcID, rawParams json.RawMessage) {
+	var params struct {
+		ViewID string `json:"view_id"`
+	}
+	if err := json.Unmarshal(rawParams, &params); err != nil || strings.TrimSpace(params.ViewID) == "" {
+		writeError(w, &errInvalidRequest)
+		return
+	}
+	vid := strings.TrimSpace(params.ViewID)
+	if !caller.HasScope(A2AScopeViewReadPref + vid) {
+		writeScopeDenied(w, "scope "+A2AScopeViewReadPref+vid+" required")
+		return
+	}
+	if t.scopedData == nil {
+		writeJSONStatus(w, http.StatusServiceUnavailable, map[string]any{
+			"error": map[string]any{"code": "unavailable", "message": "view data store is unavailable"},
+		})
+		return
+	}
+	ownerID := cmp.Or(strings.TrimSpace(caller.ID), principal.OwnerID)
+	view, found, err := t.scopedData.ReadView(r.Context(), ownerID, vid)
+	if err != nil {
+		writeError(w, &errInternal)
+		return
+	}
+	if !found {
+		writeJSONStatus(w, http.StatusOK, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      rpcID,
+			"error":   map[string]any{"code": -32004, "message": "view not found"},
+		})
+		return
+	}
+	writeJSONStatus(w, http.StatusOK, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      rpcID,
+		"result":  view,
+	})
+}
+
+func (t *A2ATransport) handleScopedCalendarFreeBusy(w http.ResponseWriter, r *http.Request, caller *Principal, rpcID, rawParams json.RawMessage) {
+	if !caller.HasScope(A2AScopeCalendarFree) {
+		writeScopeDenied(w, "scope "+A2AScopeCalendarFree+" required")
+		return
+	}
+	var params struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+	}
+	if len(rawParams) > 0 {
+		if err := json.Unmarshal(rawParams, &params); err != nil {
+			writeError(w, &errInvalidRequest)
+			return
+		}
+	}
+	now := time.Now().UTC()
+	from := now
+	if strings.TrimSpace(params.From) != "" {
+		parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(params.From))
+		if err != nil {
+			writeError(w, &errInvalidRequest)
+			return
+		}
+		from = parsed.UTC()
+	}
+	to := from.Add(7 * 24 * time.Hour)
+	if strings.TrimSpace(params.To) != "" {
+		parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(params.To))
+		if err != nil {
+			writeError(w, &errInvalidRequest)
+			return
+		}
+		to = parsed.UTC()
+	}
+	if !to.After(from) || to.Sub(from) > 31*24*time.Hour {
+		writeError(w, &errInvalidRequest)
+		return
+	}
+	if t.scopedData == nil {
+		writeJSONStatus(w, http.StatusServiceUnavailable, map[string]any{
+			"error": map[string]any{"code": "unavailable", "message": "calendar free/busy source is unavailable"},
+		})
+		return
+	}
+	ownerID := cmp.Or(strings.TrimSpace(caller.ID), principal.OwnerID)
+	slots, err := t.scopedData.CalendarFreeBusy(r.Context(), ownerID, from, to)
+	if err != nil {
+		writeError(w, &errInternal)
+		return
+	}
+	if slots == nil {
+		slots = []A2AFreeBusySlot{}
+	}
+	writeJSONStatus(w, http.StatusOK, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      rpcID,
+		"result": map[string]any{
+			"from":  from.Format(time.RFC3339),
+			"to":    to.Format(time.RFC3339),
+			"slots": slots,
+		},
+	})
+}
+
+func (t *A2ATransport) handleScopedMessageLeave(w http.ResponseWriter, r *http.Request, caller *Principal, rpcID, rawParams json.RawMessage) {
+	if !caller.HasScope(A2AScopeMessageLeave) {
+		writeScopeDenied(w, "scope "+A2AScopeMessageLeave+" required")
+		return
+	}
+	var params struct {
+		From    string `json:"from,omitempty"`
+		Subject string `json:"subject,omitempty"`
+		Body    string `json:"body"`
+	}
+	if err := json.Unmarshal(rawParams, &params); err != nil {
+		writeError(w, &errInvalidRequest)
+		return
+	}
+	body := strings.TrimSpace(params.Body)
+	if body == "" || len(body) > maxLeaveMessageBody {
+		writeError(w, &errInvalidRequest)
+		return
+	}
+	subject := strings.TrimSpace(params.Subject)
+	if len(subject) > maxLeaveMessageSubject {
+		subject = subject[:maxLeaveMessageSubject]
+	}
+	if t.scopedData == nil {
+		writeJSONStatus(w, http.StatusServiceUnavailable, map[string]any{
+			"error": map[string]any{"code": "unavailable", "message": "inbox message receiver is unavailable"},
+		})
+		return
+	}
+	peerID := ""
+	if len(caller.ActorChain) > 0 {
+		peerID = caller.ActorChain[len(caller.ActorChain)-1]
+	}
+	fromLabel := strings.TrimSpace(params.From)
+	if fromLabel == "" {
+		fromLabel = cmp.Or(peerID, caller.KeyID, "external-agent")
+	}
+	ownerID := cmp.Or(strings.TrimSpace(caller.ID), principal.OwnerID)
+	msgID, err := t.scopedData.LeaveInboxMessage(r.Context(), &A2ALeaveMessageRequest{
+		OwnerID:   ownerID,
+		PeerID:    peerID,
+		GrantID:   caller.GrantID,
+		FromLabel: fromLabel,
+		Subject:   subject,
+		Body:      body,
+	})
+	if err != nil {
+		writeError(w, &errInternal)
+		return
+	}
+	writeJSONStatus(w, http.StatusOK, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      rpcID,
+		"result": map[string]any{
+			"message_id": msgID,
+			"status":     "queued",
+			"tainted":    true,
+		},
+	})
 }
 
 func (t *A2ATransport) handleTasksSend(w http.ResponseWriter, r *http.Request, caller *Principal, a2aPrincipalID string, persona *agent.Definition, botVersionID string, rpcID, rawParams json.RawMessage) {
@@ -459,11 +912,13 @@ func (t *A2ATransport) handleTasksSend(w http.ResponseWriter, r *http.Request, c
 	}
 	runCtx := ctx
 	if caller.Delegated {
-		runCtx = delegation.WithDelegationContext(ctx, delegation.DelegationContext{
+		runCtx = delegation.WithDelegationContext(ctx, &delegation.DelegationContext{
 			OwnerID:    caller.ID,
 			GrantID:    caller.GrantID,
 			ActorChain: caller.ActorChain,
+			Scopes:     caller.Scopes,
 		})
+		runCtx = toolbroker.WithDelegatedScopes(runCtx, caller.Scopes)
 	}
 	var events []turn.Event
 	var runErr error

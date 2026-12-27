@@ -17,6 +17,15 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 )
 
+type ConstitutionSpendCeilingPort interface {
+	SpendCeiling(ctx context.Context, ownerID string) (ConstitutionCeiling, error)
+}
+
+const (
+	postSettlementSweepInterval = 4 * time.Hour
+	postSettlementSweepWindow   = 14 * 24 * time.Hour
+)
+
 type ServiceDeps struct {
 	Config           Config
 	Store            *Store
@@ -27,6 +36,8 @@ type ServiceDeps struct {
 	EffectReconciler EffectReconcilerPort
 	Notifier         OwnerNotifierPort
 	DisputeSubmitter DisputeSubmitPort
+	Ceiling          ConstitutionSpendCeilingPort
+	OnChange         func(ctx context.Context)
 	Clock            Clock
 	Logger           *slog.Logger
 }
@@ -41,6 +52,8 @@ type Service struct {
 	effectReconciler EffectReconcilerPort
 	notifier         OwnerNotifierPort
 	disputeSubmitter DisputeSubmitPort
+	ceiling          ConstitutionSpendCeilingPort
+	onChange         func(ctx context.Context)
 	clock            Clock
 	logger           *slog.Logger
 }
@@ -83,6 +96,8 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		effectReconciler: deps.EffectReconciler,
 		notifier:         deps.Notifier,
 		disputeSubmitter: deps.DisputeSubmitter,
+		ceiling:          deps.Ceiling,
+		onChange:         deps.OnChange,
 		clock:            clk,
 		logger:           logger,
 	}, nil
@@ -156,7 +171,7 @@ func (s *Service) PrepareOrder(ctx context.Context, ownerID, sessionID string, t
 	if err != nil {
 		return Order{}, err
 	}
-	if err := s.preCheckSpendLimits(ctx, ownerID, &policy, maxCharge, now); err != nil {
+	if err := s.preCheckSpendLimits(ctx, ownerID, &policy, currency, maxCharge, now); err != nil {
 		return Order{}, err
 	}
 
@@ -336,8 +351,16 @@ func (s *Service) Checkout(ctx context.Context, ownerID string, req *CheckoutReq
 	if err := validateOrderAgainstPolicy(&policy, order.MerchantDomain, order.MerchantMCC, order.Currency); err != nil {
 		return CheckoutResult{}, err
 	}
+	ceilingVal, hasCeiling, err := s.loadConstitutionCeiling(ctx, ownerID)
+	if err != nil {
+		return CheckoutResult{}, err
+	}
+	var ceiling *ConstitutionCeiling
+	if hasCeiling {
+		ceiling = &ceilingVal
+	}
 
-	if _, err := s.store.ReserveSpendAtomic(ctx, newID("led"), ownerID, order.ID, order.Currency, order.MaxChargeMinor, now); err != nil {
+	if _, err := s.store.ReserveSpendAtomicWithCeiling(ctx, newID("led"), ownerID, order.ID, order.Currency, order.MaxChargeMinor, ceiling, now); err != nil {
 		return CheckoutResult{}, err
 	}
 	spendSettled := false
@@ -646,89 +669,33 @@ func (s *Service) ReconcileOrder(ctx context.Context, ownerID, orderID string) (
 	var totalCharged int64
 	for i := range txs {
 		tx := &txs[i]
-		if tx.Status == TxStatusAuthorized || tx.Status == TxStatusCaptured {
+		if isActiveChargeTxStatus(tx.Status) {
 			activeTxs = append(activeTxs, *tx)
 			totalCharged += tx.AmountMinor
 		}
 	}
 
 	now := s.clock.Now().UTC()
+	nowStr := now.Format(time.RFC3339Nano)
 	if len(activeTxs) > 1 || totalCharged > order.MaxChargeMinor {
-		if order.DisputeStatus == DisputeStatusAnomalyDetected {
-			disputes, _ := s.store.ListDisputesByOrder(ctx, order.ID)
-			var existing *Dispute
-			if len(disputes) > 0 {
-				existing = &disputes[0]
-			}
-			return ReconcileResult{
-				Order:           order,
-				Dispute:         existing,
-				Transactions:    len(activeTxs),
-				TotalChargedMin: totalCharged,
-				SettledState:    DisputeStatusAnomalyDetected,
-			}, nil
-		}
-		kind := DisputeKindOvercharge
-		reason := fmt.Sprintf("issuer reported charge %d exceeding approved cap %d", totalCharged, order.MaxChargeMinor)
-		if len(activeTxs) > 1 {
-			kind = DisputeKindDoubleCharge
-			reason = fmt.Sprintf("issuer reported %d charges totaling %d on single-use virtual card", len(activeTxs), totalCharged)
-		}
-		evidence, encErr := json.Marshal(struct {
-			OrderID        string            `json:"order_id"`
-			ExternalCardID string            `json:"external_card_id"`
-			MaxChargeMinor int64             `json:"max_charge_minor"`
-			TotalCharged   int64             `json:"total_charged_minor"`
-			Transactions   []CardTransaction `json:"transactions"`
-		}{
-			OrderID:        order.ID,
-			ExternalCardID: card.ExternalCardID,
-			MaxChargeMinor: order.MaxChargeMinor,
-			TotalCharged:   totalCharged,
-			Transactions:   activeTxs,
-		})
-		if encErr != nil {
-			return ReconcileResult{}, fmt.Errorf("encode anomaly evidence: %w", encErr)
-		}
-		dispute := Dispute{
-			ID:           newID("dsp"),
-			OrderID:      order.ID,
-			Kind:         kind,
-			Status:       DisputeRecordDraft,
-			Reason:       reason,
-			EvidenceJSON: evidence,
-			CreatedAt:    now,
-			UpdatedAt:    now,
-		}
-		if err := s.store.CreateDispute(ctx, &dispute); err != nil {
-			return ReconcileResult{}, err
-		}
-		if err := s.store.UpdateOrderDisputeStatus(ctx, order.ID, DisputeStatusAnomalyDetected, now); err != nil {
-			return ReconcileResult{}, err
-		}
+		return s.flagOrderAnomaly(ctx, &order, &card, activeTxs, totalCharged, AnomalySeverityUrgent, now, nowStr)
+	}
+	if len(activeTxs) == 1 && totalCharged > order.TotalMinor {
 		if order.Status == OrderStatusReconciling {
-			_ = s.store.SettleSpend(ctx, order.ID, totalCharged, now)
-			_ = s.store.UpdateOrderState(ctx, order.ID, OrderStatusPaid, string(ErrorCodeAnomalyDetected), "", "", "", now)
+			tx := activeTxs[0]
+			if err := s.store.SettleSpend(ctx, order.ID, tx.AmountMinor, now); err != nil {
+				return ReconcileResult{}, err
+			}
+			receipt, _, err := s.recordPaidSettlement(ctx, &order, order.ApprovalTokenID, order.EffectIntentID, order.MerchantOrderRef, tx.ExternalTxID, tx.AmountMinor, cmp.Or(tx.Currency, order.Currency), tx.MerchantDescriptor, "settled via issuer reconciliation", now)
+			if err != nil {
+				return ReconcileResult{}, err
+			}
+			if s.effectReconciler != nil && order.EffectIntentID != "" {
+				_ = s.effectReconciler.ResolveEffect(ctx, order.EffectIntentID, true, receipt.ReceiptJSON, "")
+			}
 			order.Status = OrderStatusPaid
 		}
-		order.DisputeStatus = DisputeStatusAnomalyDetected
-		if s.notifier != nil {
-			_ = s.notifier.NotifyOwner(ctx, &OwnerNotification{
-				IdempotencyKey: "purchase:anomaly:" + order.ID,
-				Priority:       "urgent",
-				Title:          "Purchase charge anomaly detected for " + order.MerchantName,
-				Body:           reason,
-				OrderID:        order.ID,
-				Kind:           DisputeStatusAnomalyDetected,
-			})
-		}
-		return ReconcileResult{
-			Order:           order,
-			Dispute:         &dispute,
-			Transactions:    len(activeTxs),
-			TotalChargedMin: totalCharged,
-			SettledState:    DisputeStatusAnomalyDetected,
-		}, nil
+		return s.flagOrderAnomaly(ctx, &order, &card, activeTxs, totalCharged, AnomalySeverityWarning, now, nowStr)
 	}
 
 	if len(activeTxs) == 1 {
@@ -743,7 +710,9 @@ func (s *Service) ReconcileOrder(ctx context.Context, ownerID, orderID string) (
 		if s.effectReconciler != nil && order.EffectIntentID != "" {
 			_ = s.effectReconciler.ResolveEffect(ctx, order.EffectIntentID, true, receipt.ReceiptJSON, "")
 		}
+		_ = s.store.MarkOrderAnomalyChecked(ctx, order.ID, nowStr)
 		order.Status = OrderStatusPaid
+		order.AnomalyCheckedAt = nowStr
 		return ReconcileResult{
 			Order:           order,
 			Receipt:         &receipt,
@@ -816,8 +785,328 @@ func (s *Service) ReconcileAndSweep(ctx context.Context) error {
 				)
 			}
 		}
+		if _, sErr := s.RunPostSettlementAnomalySweep(ctx); sErr != nil {
+			s.logger.WarnContext(ctx, "post-settlement anomaly sweep failed",
+				"component", "purchases",
+				"error", sErr.Error(),
+			)
+		}
 	}
 	return nil
+}
+
+func (s *Service) flagOrderAnomaly(
+	ctx context.Context,
+	order *Order,
+	card *VirtualCard,
+	activeTxs []CardTransaction,
+	totalCharged int64,
+	severity string,
+	now time.Time,
+	nowStr string,
+) (ReconcileResult, error) {
+	if order.DisputeStatus == DisputeStatusAnomalyDetected && order.AnomalySeverity == severity {
+		_ = s.store.MarkOrderAnomalyChecked(ctx, order.ID, nowStr)
+		order.AnomalyCheckedAt = nowStr
+		disputes, _ := s.store.ListDisputesByOrder(ctx, order.ID)
+		var existing *Dispute
+		if len(disputes) > 0 {
+			existing = &disputes[0]
+		}
+		return ReconcileResult{
+			Order:           *order,
+			Dispute:         existing,
+			Transactions:    len(activeTxs),
+			TotalChargedMin: totalCharged,
+			SettledState:    DisputeStatusAnomalyDetected,
+		}, nil
+	}
+	kind := DisputeKindOvercharge
+	reason := fmt.Sprintf("issuer reported charge %d exceeding approved total %d", totalCharged, order.TotalMinor)
+	if severity == AnomalySeverityUrgent {
+		reason = fmt.Sprintf("issuer reported charge %d exceeding approved cap %d", totalCharged, order.MaxChargeMinor)
+		if len(activeTxs) > 1 {
+			kind = DisputeKindDoubleCharge
+			reason = fmt.Sprintf("issuer reported %d charges totaling %d on single-use virtual card", len(activeTxs), totalCharged)
+		}
+	}
+	evidence, encErr := json.Marshal(struct {
+		OrderID        string            `json:"order_id"`
+		ExternalCardID string            `json:"external_card_id"`
+		TotalMinor     int64             `json:"total_minor"`
+		MaxChargeMinor int64             `json:"max_charge_minor"`
+		TotalCharged   int64             `json:"total_charged_minor"`
+		Severity       string            `json:"severity"`
+		Transactions   []CardTransaction `json:"transactions"`
+	}{
+		OrderID:        order.ID,
+		ExternalCardID: card.ExternalCardID,
+		TotalMinor:     order.TotalMinor,
+		MaxChargeMinor: order.MaxChargeMinor,
+		TotalCharged:   totalCharged,
+		Severity:       severity,
+		Transactions:   activeTxs,
+	})
+	if encErr != nil {
+		return ReconcileResult{}, fmt.Errorf("encode anomaly evidence: %w", encErr)
+	}
+	disputes, _ := s.store.ListDisputesByOrder(ctx, order.ID)
+	var dispute Dispute
+	reused := false
+	for i := range disputes {
+		if disputes[i].Status == DisputeRecordDraft && disputes[i].Kind == kind {
+			dispute = disputes[i]
+			reused = true
+			break
+		}
+	}
+	if !reused {
+		dispute = Dispute{
+			ID:           newID("dsp"),
+			OrderID:      order.ID,
+			Kind:         kind,
+			Status:       DisputeRecordDraft,
+			Reason:       reason,
+			EvidenceJSON: evidence,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		}
+		if err := s.store.CreateDispute(ctx, &dispute); err != nil {
+			return ReconcileResult{}, err
+		}
+	}
+	if err := s.store.UpdateOrderAnomaly(ctx, order.ID, DisputeStatusAnomalyDetected, severity, nowStr, now); err != nil {
+		return ReconcileResult{}, err
+	}
+	if order.Status == OrderStatusReconciling {
+		_ = s.store.SettleSpend(ctx, order.ID, totalCharged, now)
+		_ = s.store.UpdateOrderState(ctx, order.ID, OrderStatusPaid, string(ErrorCodeAnomalyDetected), "", "", "", now)
+		order.Status = OrderStatusPaid
+	}
+	order.DisputeStatus = DisputeStatusAnomalyDetected
+	order.AnomalySeverity = severity
+	order.AnomalyCheckedAt = nowStr
+	if s.notifier != nil {
+		priority := "warning"
+		title := "Settled charge slightly above estimate for " + order.MerchantName
+		if severity == AnomalySeverityUrgent {
+			priority = "urgent"
+			title = "Purchase charge anomaly detected for " + order.MerchantName
+		}
+		_ = s.notifier.NotifyOwner(ctx, &OwnerNotification{
+			IdempotencyKey: "purchase:anomaly:" + order.ID + ":" + severity,
+			Priority:       priority,
+			Title:          title,
+			Body:           reason,
+			OrderID:        order.ID,
+			Kind:           DisputeStatusAnomalyDetected,
+		})
+	}
+	s.notifyChange(ctx)
+	return ReconcileResult{
+		Order:           *order,
+		Dispute:         &dispute,
+		Transactions:    len(activeTxs),
+		TotalChargedMin: totalCharged,
+		SettledState:    DisputeStatusAnomalyDetected,
+	}, nil
+}
+
+func (s *Service) RunPostSettlementAnomalySweep(ctx context.Context) (int, error) {
+	if s.issuer == nil {
+		return 0, nil
+	}
+	now := s.clock.Now().UTC()
+	minCreated := now.Add(-postSettlementSweepWindow)
+	checkedBefore := now.Add(-postSettlementSweepInterval)
+	orders, err := s.store.ListPaidOrdersForAnomalySweep(ctx, minCreated, checkedBefore, 100)
+	if err != nil {
+		return 0, err
+	}
+	flagged := 0
+	for i := range orders {
+		o := orders[i]
+		card, hasCard, cErr := s.store.GetVirtualCardByOrder(ctx, o.ID)
+		if cErr != nil || !hasCard {
+			continue
+		}
+		txs, tErr := s.issuer.ListCardTransactions(ctx, card.ExternalCardID)
+		if tErr != nil {
+			s.logger.WarnContext(ctx, "post-settlement issuer lookup failed", "component", "purchases", "order_id", o.ID, "error", tErr.Error())
+			continue
+		}
+		var activeTxs []CardTransaction
+		var totalCharged int64
+		for j := range txs {
+			tx := &txs[j]
+			if isActiveChargeTxStatus(tx.Status) {
+				activeTxs = append(activeTxs, *tx)
+				totalCharged += tx.AmountMinor
+			}
+		}
+		nowStr := now.Format(time.RFC3339Nano)
+		switch {
+		case len(activeTxs) > 1 || totalCharged > o.MaxChargeMinor:
+			alreadyFlagged := o.DisputeStatus == DisputeStatusAnomalyDetected && o.AnomalySeverity == AnomalySeverityUrgent
+			if _, fErr := s.flagOrderAnomaly(ctx, &o, &card, activeTxs, totalCharged, AnomalySeverityUrgent, now, nowStr); fErr == nil && !alreadyFlagged {
+				flagged++
+			}
+		case len(activeTxs) == 1 && totalCharged > o.TotalMinor:
+			alreadyFlagged := o.DisputeStatus == DisputeStatusAnomalyDetected && o.AnomalySeverity == AnomalySeverityWarning
+			if _, fErr := s.flagOrderAnomaly(ctx, &o, &card, activeTxs, totalCharged, AnomalySeverityWarning, now, nowStr); fErr == nil && !alreadyFlagged {
+				flagged++
+			}
+		default:
+			_ = s.store.MarkOrderAnomalyChecked(ctx, o.ID, nowStr)
+		}
+	}
+	return flagged, nil
+}
+
+func (s *Service) AcknowledgeAnomaly(ctx context.Context, ownerID, orderID string) (Order, error) {
+	ownerID = cmp.Or(strings.TrimSpace(ownerID), "owner")
+	orderID = strings.TrimSpace(orderID)
+	if orderID == "" {
+		return Order{}, errorf(ErrorCodeInvalidArgument, "order_id is required")
+	}
+	order, found, err := s.store.GetOrder(ctx, ownerID, orderID)
+	if err != nil {
+		return Order{}, err
+	}
+	if !found {
+		return Order{}, errorf(ErrorCodeOrderNotFound, "purchase order not found")
+	}
+	now := s.clock.Now().UTC()
+	ackAt := now.Format(time.RFC3339Nano)
+	if err := s.store.AckOrderAnomaly(ctx, order.ID, ackAt, now); err != nil {
+		return Order{}, err
+	}
+	order.DisputeStatus = DisputeStatusResolved
+	order.AnomalyAckAt = ackAt
+	order.UpdatedAt = now
+	s.notifyChange(ctx)
+	return order, nil
+}
+
+func (s *Service) notifyChange(ctx context.Context) {
+	if s != nil && s.onChange != nil {
+		s.onChange(ctx)
+	}
+}
+
+func isActiveChargeTxStatus(status string) bool {
+	return status == TxStatusAuthorized || status == TxStatusCaptured || status == TxStatusSettled
+}
+
+func (s *Service) loadConstitutionCeiling(ctx context.Context, ownerID string) (ConstitutionCeiling, bool, error) {
+	if s == nil {
+		return ConstitutionCeiling{}, false, errorf(ErrorCodeInvalidArgument, "purchases service is nil")
+	}
+	if s.ceiling == nil {
+		return ConstitutionCeiling{}, false, nil
+	}
+	c, err := s.ceiling.SpendCeiling(ctx, ownerID)
+	if err != nil {
+		return ConstitutionCeiling{}, false, wrapError(ErrorCodeConstitutionCeilingExceeded, "failed to verify signed constitution spend ceiling", err)
+	}
+	if !c.Active {
+		return ConstitutionCeiling{}, false, nil
+	}
+	return c, true, nil
+}
+
+func checkPolicyAgainstConstitutionCeiling(ceiling *ConstitutionCeiling, policy *Policy) error {
+	if ceiling == nil || !ceiling.Active {
+		return nil
+	}
+	if ceiling.Currency != "" && !strings.EqualFold(policy.BaseCurrency, ceiling.Currency) {
+		return errorf(ErrorCodeConstitutionCeilingExceeded, "purchase base currency %s does not match signed limit currency %s", policy.BaseCurrency, ceiling.Currency)
+	}
+	if ceiling.MaxTxMinor > 0 && policy.PerPurchaseLimitMinor > ceiling.MaxTxMinor {
+		return errorf(ErrorCodeConstitutionCeilingExceeded, "per-purchase limit %d exceeds signed constitution ceiling %d", policy.PerPurchaseLimitMinor, ceiling.MaxTxMinor)
+	}
+	if ceiling.MaxDailyMinor > 0 && policy.DailyLimitMinor > ceiling.MaxDailyMinor {
+		return errorf(ErrorCodeConstitutionCeilingExceeded, "daily limit %d exceeds signed constitution ceiling %d", policy.DailyLimitMinor, ceiling.MaxDailyMinor)
+	}
+	if ceiling.MaxMonthlyMinor > 0 && policy.MonthlyLimitMinor > ceiling.MaxMonthlyMinor {
+		return errorf(ErrorCodeConstitutionCeilingExceeded, "monthly limit %d exceeds signed constitution ceiling %d", policy.MonthlyLimitMinor, ceiling.MaxMonthlyMinor)
+	}
+	return nil
+}
+
+func checkOrderAgainstConstitutionCeiling(ceiling *ConstitutionCeiling, currency string, maxChargeMinor, dailyUsed, monthlyUsed int64) error {
+	if ceiling == nil || !ceiling.Active {
+		return nil
+	}
+	if ceiling.Currency != "" && !strings.EqualFold(strings.TrimSpace(currency), ceiling.Currency) {
+		return errorf(ErrorCodeConstitutionCeilingExceeded, "order currency %s does not match signed limit currency %s", currency, ceiling.Currency)
+	}
+	if ceiling.MaxTxMinor > 0 && maxChargeMinor > ceiling.MaxTxMinor {
+		return errorf(ErrorCodeConstitutionCeilingExceeded, "order max charge %d exceeds signed constitution per-purchase ceiling %d", maxChargeMinor, ceiling.MaxTxMinor)
+	}
+	if ceiling.MaxDailyMinor > 0 && (math.MaxInt64-dailyUsed < maxChargeMinor || dailyUsed+maxChargeMinor > ceiling.MaxDailyMinor) {
+		return errorf(ErrorCodeConstitutionCeilingExceeded, "order max charge %d exceeds signed constitution daily ceiling %d", maxChargeMinor, ceiling.MaxDailyMinor)
+	}
+	if ceiling.MaxMonthlyMinor > 0 && (math.MaxInt64-monthlyUsed < maxChargeMinor || monthlyUsed+maxChargeMinor > ceiling.MaxMonthlyMinor) {
+		return errorf(ErrorCodeConstitutionCeilingExceeded, "order max charge %d exceeds signed constitution monthly ceiling %d", maxChargeMinor, ceiling.MaxMonthlyMinor)
+	}
+	return nil
+}
+
+func IsPolicyLoosening(existing *Policy, req *SetPolicyRequest) bool {
+	if existing == nil || req == nil {
+		return true
+	}
+	if req.PerPurchaseLimitMinor != nil && *req.PerPurchaseLimitMinor > existing.PerPurchaseLimitMinor {
+		return true
+	}
+	if req.DailyLimitMinor != nil && *req.DailyLimitMinor > existing.DailyLimitMinor {
+		return true
+	}
+	if req.MonthlyLimitMinor != nil && *req.MonthlyLimitMinor > existing.MonthlyLimitMinor {
+		return true
+	}
+	if req.DefaultToleranceBps != nil && *req.DefaultToleranceBps > existing.DefaultToleranceBps {
+		return true
+	}
+	if req.BaseCurrency != "" && !strings.EqualFold(strings.TrimSpace(req.BaseCurrency), existing.BaseCurrency) {
+		return true
+	}
+	if req.AllowedCurrencies != nil {
+		for _, c := range req.AllowedCurrencies {
+			norm := strings.ToUpper(strings.TrimSpace(c))
+			if norm != "" && !slices.Contains(existing.AllowedCurrencies, norm) {
+				return true
+			}
+		}
+	}
+	if req.BlockedMerchants != nil {
+		next := make([]string, 0, len(req.BlockedMerchants))
+		for _, m := range req.BlockedMerchants {
+			if norm := strings.ToLower(strings.TrimSpace(m)); norm != "" {
+				next = append(next, norm)
+			}
+		}
+		for _, old := range existing.BlockedMerchants {
+			if !slices.Contains(next, strings.ToLower(strings.TrimSpace(old))) {
+				return true
+			}
+		}
+	}
+	if req.BlockedMCCs != nil {
+		next := make([]string, 0, len(req.BlockedMCCs))
+		for _, mcc := range req.BlockedMCCs {
+			if norm := strings.TrimSpace(mcc); norm != "" {
+				next = append(next, norm)
+			}
+		}
+		for _, old := range existing.BlockedMCCs {
+			if !slices.Contains(next, strings.TrimSpace(old)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *Service) ListOrders(ctx context.Context, ownerID string, filter ListOrdersFilter) ([]Order, error) {
@@ -858,7 +1147,11 @@ func (s *Service) GetPolicyWithUsage(ctx context.Context, ownerID string) (Polic
 	if err != nil {
 		return PolicyWithUsage{}, err
 	}
-	return PolicyWithUsage{Policy: policy, Usage: usage}, nil
+	var ceiling *ConstitutionCeiling
+	if c, ok, cErr := s.loadConstitutionCeiling(ctx, ownerID); cErr == nil && ok {
+		ceiling = &c
+	}
+	return PolicyWithUsage{Policy: policy, Usage: usage, Ceiling: ceiling}, nil
 }
 
 func (s *Service) SetPolicy(ctx context.Context, ownerID string, tainted bool, req *SetPolicyRequest) (Policy, error) {
@@ -946,10 +1239,18 @@ func (s *Service) SetPolicy(ctx context.Context, ownerID string, tainted bool, r
 		}
 		policy.Timezone = tz
 	}
+	if ceilingVal, hasCeiling, err := s.loadConstitutionCeiling(ctx, ownerID); err != nil {
+		return Policy{}, err
+	} else if hasCeiling {
+		if err := checkPolicyAgainstConstitutionCeiling(&ceilingVal, &policy); err != nil {
+			return Policy{}, err
+		}
+	}
 	policy.UpdatedAt = now
 	if err := s.store.UpsertPolicy(ctx, &policy); err != nil {
 		return Policy{}, err
 	}
+	s.notifyChange(ctx)
 	return policy, nil
 }
 
@@ -1128,7 +1429,7 @@ func (s *Service) findConnector(merchantDomain, connectorID string) MerchantChec
 	return nil
 }
 
-func (s *Service) preCheckSpendLimits(ctx context.Context, ownerID string, policy *Policy, maxChargeMinor int64, now time.Time) error {
+func (s *Service) preCheckSpendLimits(ctx context.Context, ownerID string, policy *Policy, currency string, maxChargeMinor int64, now time.Time) error {
 	if policy.PerPurchaseLimitMinor <= 0 || policy.DailyLimitMinor <= 0 || policy.MonthlyLimitMinor <= 0 {
 		return errorf(ErrorCodeLimitExceeded, "purchase spend limits are not configured")
 	}
@@ -1144,6 +1445,13 @@ func (s *Service) preCheckSpendLimits(ctx context.Context, ownerID string, polic
 	}
 	if maxChargeMinor > usage.MonthlyRemainingMinor {
 		return errorf(ErrorCodeLimitExceeded, "order max charge %d exceeds remaining monthly limit %d", maxChargeMinor, usage.MonthlyRemainingMinor)
+	}
+	if ceilingVal, hasCeiling, err := s.loadConstitutionCeiling(ctx, ownerID); err != nil {
+		return err
+	} else if hasCeiling {
+		if err := checkOrderAgainstConstitutionCeiling(&ceilingVal, currency, maxChargeMinor, usage.DailyUsedMinor, usage.MonthlyUsedMinor); err != nil {
+			return err
+		}
 	}
 	return nil
 }

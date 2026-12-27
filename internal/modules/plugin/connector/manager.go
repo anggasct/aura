@@ -238,6 +238,10 @@ func (m *Manager) register(runner *host, cfg *Config, exposed []describedTool) (
 		if len(schema) == 0 {
 			schema = json.RawMessage(defaultSchema)
 		}
+		actionCat := approved.ActionCategory
+		if actionCat == tools.ActionCategoryNone {
+			actionCat = tools.InferPluginActionCategory(cfg.ID, approved.Name, approved.Effect)
+		}
 		definition := tools.Definition{
 			Name:                 wire,
 			Version:              toolVersion,
@@ -249,6 +253,7 @@ func (m *Manager) register(runner *host, cfg *Config, exposed []describedTool) (
 			RequiredCapabilities: slices.Clone(cfg.Capabilities),
 			RequiresApproval:     approved.Effect,
 			Effectful:            approved.Effect,
+			ActionCategory:       actionCat,
 			SafetyGroup:          tools.SafetyGroupAppTool,
 			Validator:            m.validator(schema, cfg.MaxMessageBytes),
 		}

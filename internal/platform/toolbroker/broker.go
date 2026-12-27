@@ -1122,6 +1122,12 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		}
 	}
 	scheduleAskParked := restriction != nil && restriction.AccessAsk && !restriction.AccessLook && canonical.Origin == turn.OriginSchedule
+	if scopes, hasScopes := DelegatedScopesFrom(ctx); hasScopes && len(scopes) > 0 {
+		if scopeErr := enforceDelegatedA2AScopes(scopes, definition, canonical.Arguments); scopeErr != nil {
+			policyOutcome = PolicyOutcomeDeny
+			return ToolResult{}, scopeErr
+		}
+	}
 	class := requestClass(&canonical)
 	alwaysAskException := false
 	if b.exceptions != nil && class == principal.ClassOwner {

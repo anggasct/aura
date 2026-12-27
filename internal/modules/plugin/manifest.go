@@ -96,14 +96,15 @@ type Manifest struct {
 }
 
 type Tool struct {
-	Name            string   `yaml:"name" json:"name"`
-	Description     string   `yaml:"description" json:"description"`
-	Tier            string   `yaml:"tier" json:"tier"`
-	Display         []string `yaml:"display" json:"display,omitempty"`
-	ExactDisplay    bool     `yaml:"exact_display" json:"exact_display,omitempty"`
-	NoStandingGrant bool     `yaml:"no_standing_grant" json:"no_standing_grant,omitempty"`
-	Needs           []string `yaml:"needs" json:"needs,omitempty"`
-	Scopes          []string `yaml:"scopes" json:"scopes,omitempty"`
+	Name            string               `yaml:"name" json:"name"`
+	Description     string               `yaml:"description" json:"description"`
+	Tier            string               `yaml:"tier" json:"tier"`
+	ActionCategory  tools.ActionCategory `yaml:"action_category,omitempty" json:"action_category,omitempty"`
+	Display         []string             `yaml:"display" json:"display,omitempty"`
+	ExactDisplay    bool                 `yaml:"exact_display" json:"exact_display,omitempty"`
+	NoStandingGrant bool                 `yaml:"no_standing_grant" json:"no_standing_grant,omitempty"`
+	Needs           []string             `yaml:"needs" json:"needs,omitempty"`
+	Scopes          []string             `yaml:"scopes" json:"scopes,omitempty"`
 }
 
 type Secret struct {
@@ -330,6 +331,9 @@ func (m *Manifest) validateTools(found *problems) {
 		}
 		if tool.Tier != TierRead && tool.Tier != TierEffect {
 			found.add("%s.tier must be %s or %s", field, TierRead, TierEffect)
+		}
+		if !tool.ActionCategory.Valid() {
+			found.add("%s.action_category %q is not recognized", field, string(tool.ActionCategory))
 		}
 		if err := tools.ValidateDisplayNames(tool.Display); err != nil {
 			found.add("%s.display must list at most %d unique argument names matching [A-Za-z_][A-Za-z0-9_-]{0,63}", field, tools.MaxDisplayFields)

@@ -34,6 +34,10 @@ const (
 	DisputeStatusSubmitted       = "submitted"
 	DisputeStatusResolved        = "resolved"
 
+	AnomalySeverityNone    = ""
+	AnomalySeverityWarning = "warning"
+	AnomalySeverityUrgent  = "urgent"
+
 	CardStatusActive  = "active"
 	CardStatusUsed    = "used"
 	CardStatusClosed  = "closed"
@@ -59,6 +63,7 @@ const (
 
 	TxStatusAuthorized = "authorized"
 	TxStatusCaptured   = "captured"
+	TxStatusSettled    = "settled"
 	TxStatusDeclined   = "declined"
 	TxStatusReversed   = "reversed"
 	TxStatusRefunded   = "refunded"
@@ -98,9 +103,18 @@ type SpendUsage struct {
 	MonthlyRemainingMinor int64  `json:"monthly_remaining_minor"`
 }
 
+type ConstitutionCeiling struct {
+	Active          bool   `json:"active"`
+	Currency        string `json:"currency,omitempty"`
+	MaxTxMinor      int64  `json:"max_tx_minor,omitempty"`
+	MaxDailyMinor   int64  `json:"max_daily_minor,omitempty"`
+	MaxMonthlyMinor int64  `json:"max_monthly_minor,omitempty"`
+}
+
 type PolicyWithUsage struct {
-	Policy Policy     `json:"policy"`
-	Usage  SpendUsage `json:"usage"`
+	Policy  Policy               `json:"policy"`
+	Usage   SpendUsage           `json:"usage"`
+	Ceiling *ConstitutionCeiling `json:"constitution_ceiling,omitempty"`
 }
 
 type Order struct {
@@ -138,6 +152,9 @@ type Order struct {
 	TrackingNumber         string     `json:"tracking_number,omitempty"`
 	TrackingCarrier        string     `json:"tracking_carrier,omitempty"`
 	DisputeStatus          string     `json:"dispute_status"`
+	AnomalySeverity        string     `json:"anomaly_severity,omitempty"`
+	AnomalyCheckedAt       string     `json:"anomaly_checked_at,omitempty"`
+	AnomalyAckAt           string     `json:"anomaly_ack_at,omitempty"`
 	FailureCode            string     `json:"failure_code,omitempty"`
 	ExpiresAt              time.Time  `json:"expires_at"`
 	CreatedAt              time.Time  `json:"created_at"`

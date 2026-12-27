@@ -121,12 +121,10 @@ func TestConstitutionSignedChainRollbackAndGate(t *testing.T) {
 	svc := mod.Service()
 	ctx := t.Context()
 
-	// Required constitution fails closed when not configured.
 	if err := svc.VerifyBoot(ctx, principal.OwnerID); !constitution.IsCode(err, constitution.ErrorCodeRollbackDetected) {
 		t.Fatalf("VerifyBoot without constitution = %v, want constitution_rollback_detected", err)
 	}
 
-	// 1. Version 1 signed with ed25519.
 	edKey, err := svc.Keys().GenerateKey("owner-ed25519", constitution.SigAlgEd25519)
 	if err != nil {
 		t.Fatalf("GenerateKey ed25519: %v", err)
@@ -154,7 +152,6 @@ func TestConstitutionSignedChainRollbackAndGate(t *testing.T) {
 		t.Fatalf("res1 = %+v, want v1 with empty prev hash", res1)
 	}
 
-	// Verify 0600 anchor file permissions.
 	info, err := os.Stat(svc.Anchor().Path())
 	if err != nil {
 		t.Fatalf("stat anchor: %v", err)
@@ -163,7 +160,6 @@ func TestConstitutionSignedChainRollbackAndGate(t *testing.T) {
 		t.Fatalf("anchor permissions = %o, want 0600", perm)
 	}
 
-	// 2. Version 2 signed externally with hardware-style ecdsa_p256 (raw 64-byte r||s signature).
 	p256Priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("ecdsa.GenerateKey: %v", err)
@@ -213,10 +209,8 @@ func TestConstitutionSignedChainRollbackAndGate(t *testing.T) {
 		t.Fatalf("res2 = %+v, want v2 chained to v1", res2)
 	}
 
-	// 3. Evaluate gate invariants & ToolBrokerPreGate.
 	preGate := constitution.NewToolBrokerPreGate(svc, principal.OwnerID)
 
-	// Spend limit exceeded -> deny.
 	dec, err := preGate.EvaluatePreGate(ctx, &toolbroker.ToolRequest{
 		PrincipalID: principal.OwnerID,
 		Arguments:   json.RawMessage(`{"amount_usd":120}`),
@@ -225,7 +219,6 @@ func TestConstitutionSignedChainRollbackAndGate(t *testing.T) {
 		t.Fatalf("spend limit decision = %+v, %v; want deny/spend_limit_exceeded", dec, err)
 	}
 
-	// Forbidden domain -> deny.
 	dec, err = preGate.EvaluatePreGate(ctx, &toolbroker.ToolRequest{
 		PrincipalID: principal.OwnerID,
 		Arguments:   json.RawMessage(`{"url":"https://sub.evil.example/api"}`),
@@ -234,7 +227,6 @@ func TestConstitutionSignedChainRollbackAndGate(t *testing.T) {
 		t.Fatalf("forbidden domain decision = %+v, %v; want deny/forbidden_domain", dec, err)
 	}
 
-	// Destructive / trust_grant / tainted external sink -> ALWAYS pinned at L0 + RequireOwner.
 	for _, tc := range []struct {
 		name string
 		req  *toolbroker.ToolRequest
@@ -250,7 +242,6 @@ func TestConstitutionSignedChainRollbackAndGate(t *testing.T) {
 		}
 	}
 
-	// Quiet window active at 23:00 UTC -> external sink denied.
 	clock.now = time.Date(2026, 12, 19, 23, 0, 0, 0, time.UTC)
 	dec, err = preGate.EvaluatePreGate(ctx, &toolbroker.ToolRequest{PrincipalID: principal.OwnerID}, &tools.Definition{Name: "email", Risk: tools.RiskChange, ExternalSink: true})
 	if err != nil || dec.Outcome != toolbroker.PreGateDeny || dec.ReasonCode != "quiet_window_active" {
@@ -258,19 +249,17 @@ func TestConstitutionSignedChainRollbackAndGate(t *testing.T) {
 	}
 	clock.now = time.Date(2026, 12, 19, 14, 0, 0, 0, time.UTC)
 
-	// 4. Rollback attack: delete v2 row -> fails closed with constitution_rollback_detected.
 	if _, err := db.ExecContext(ctx, `DELETE FROM constitution_version WHERE owner_id = ? AND version = 2`, principal.OwnerID); err != nil {
 		t.Fatalf("delete v2: %v", err)
 	}
 	if err := svc.VerifyBoot(ctx, principal.OwnerID); !constitution.IsCode(err, constitution.ErrorCodeRollbackDetected) {
 		t.Fatalf("VerifyBoot after deleting v2 = %v, want constitution_rollback_detected", err)
 	}
-	v, err := svc.Evaluate(ctx, constitution.ActionContext{OwnerID: principal.OwnerID, OperationID: "read", Risk: "read"})
+	v, err := svc.Evaluate(ctx, &constitution.ActionContext{OwnerID: principal.OwnerID, OperationID: "read", Risk: "read"})
 	if err == nil || v.Allowed || v.ReasonCode != string(constitution.ErrorCodeRollbackDetected) {
 		t.Fatalf("Evaluate after rollback = %+v, %v; want denied/constitution_rollback_detected", v, err)
 	}
 
-	// 5. Table truncation attack -> still fails closed with constitution_rollback_detected.
 	if _, err := db.ExecContext(ctx, `DELETE FROM constitution_version WHERE owner_id = ?`, principal.OwnerID); err != nil {
 		t.Fatalf("truncate constitution_version: %v", err)
 	}
@@ -300,7 +289,6 @@ func TestConstitutionHaltLedgerResumeAndInFlightCancel(t *testing.T) {
 		t.Fatalf("GenerateKey: %v", err)
 	}
 
-	// Activate emergency halt.
 	haltRes, err := svc.Halt(ctx, principal.OwnerID, &constitution.HaltRequest{Reason: "panic_button"})
 	if err != nil {
 		t.Fatalf("Halt: %v", err)
@@ -309,14 +297,12 @@ func TestConstitutionHaltLedgerResumeAndInFlightCancel(t *testing.T) {
 		t.Fatalf("in-flight cancel result = %+v (calls=%d)", haltRes, canceller.calls)
 	}
 
-	// 1. ToolBrokerPreGate blocks.
 	preGate := constitution.NewToolBrokerPreGate(svc, principal.OwnerID)
 	dec, err := preGate.EvaluatePreGate(ctx, &toolbroker.ToolRequest{PrincipalID: principal.OwnerID}, &tools.Definition{Name: "read_file", Risk: tools.RiskRead})
 	if err != nil || dec.Outcome != toolbroker.PreGateDeny || dec.ReasonCode != string(constitution.ErrorCodeHalted) {
 		t.Fatalf("toolbroker pregate while halted = %+v, %v", dec, err)
 	}
 
-	// 2. delegation.Store blocks.
 	delStore, err := delegation.NewStore(&delegation.StoreOptions{
 		DB:       db,
 		Config:   delegation.Default(),
@@ -334,7 +320,6 @@ func TestConstitutionHaltLedgerResumeAndInFlightCancel(t *testing.T) {
 		t.Fatal("delegation.Store.IssueGrant succeeded while halted")
 	}
 
-	// 3. Direct SQLite deletion of halt row fails closed via anchor.
 	if _, err := db.ExecContext(ctx, `DELETE FROM constitution_halt_event WHERE id = ?`, haltRes.EventID); err != nil {
 		t.Fatalf("delete halt row: %v", err)
 	}
@@ -342,7 +327,6 @@ func TestConstitutionHaltLedgerResumeAndInFlightCancel(t *testing.T) {
 		t.Fatalf("IsHalted after DB delete = (%v, %v), want (true, constitution_rollback_detected)", halted, err)
 	}
 
-	// Restore halt row to test forged resume row & valid biometric resume.
 	if _, err := db.ExecContext(ctx, `
 		INSERT INTO constitution_halt_event (id, owner_id, seq, event_kind, halt_event_id, challenge_nonce, reason, created_at)
 		VALUES (?, ?, ?, 'halt', ?, ?, 'panic_button', ?)
@@ -350,7 +334,6 @@ func TestConstitutionHaltLedgerResumeAndInFlightCancel(t *testing.T) {
 		t.Fatalf("restore halt row: %v", err)
 	}
 
-	// Unsigned / wrong-nonce resume rejected.
 	if _, err := svc.Resume(ctx, principal.OwnerID, &constitution.ResumeRequest{
 		HaltEventID:    haltRes.EventID,
 		ChallengeNonce: "wrong-nonce",
@@ -361,7 +344,6 @@ func TestConstitutionHaltLedgerResumeAndInFlightCancel(t *testing.T) {
 		t.Fatalf("Resume with wrong nonce = %v, want signature_invalid", err)
 	}
 
-	// Valid owner biometric signature over (owner_id, halt_event_id, challenge_nonce) succeeds!
 	resumePayload, err := constitution.ResumeSigningPayload(principal.OwnerID, haltRes.EventID, haltRes.ChallengeNonce)
 	if err != nil {
 		t.Fatalf("ResumeSigningPayload: %v", err)
@@ -386,7 +368,6 @@ func TestConstitutionHaltLedgerResumeAndInFlightCancel(t *testing.T) {
 		t.Fatalf("IsHalted after valid resume = (%v, %v), want (false, nil)", halted, err)
 	}
 
-	// 7. Replay attack: trigger a 2nd halt, then replay the 1st halt's signed resume row at seq 4 -> must fail closed!
 	halt2, err := svc.Halt(ctx, principal.OwnerID, &constitution.HaltRequest{Reason: "second_halt"})
 	if err != nil {
 		t.Fatalf("second Halt: %v", err)
@@ -435,7 +416,6 @@ func TestConstitutionTrustLadderSignedPromotionAndAutoDemote(t *testing.T) {
 		t.Fatalf("SetConstitution: %v", err)
 	}
 
-	// Permanent L0 pin for destructive / trust_grant / tainted_external_sink.
 	for _, pinned := range []string{"destructive", "trust_grant", "tainted_external_sink"} {
 		if _, err := svc.TrustPromote(ctx, principal.OwnerID, &constitution.TrustPromoteRequest{
 			OperationClass: pinned,
@@ -446,7 +426,6 @@ func TestConstitutionTrustLadderSignedPromotionAndAutoDemote(t *testing.T) {
 		}
 	}
 
-	// Record 2 clean runs -> below L1 threshold (3).
 	for range 2 {
 		if _, err := svc.RecordRunOutcome(ctx, principal.OwnerID, "memory.read", false); err != nil {
 			t.Fatalf("RecordRunOutcome: %v", err)
@@ -468,11 +447,9 @@ func TestConstitutionTrustLadderSignedPromotionAndAutoDemote(t *testing.T) {
 		t.Fatalf("promote below threshold = %v, want conflict", err)
 	}
 
-	// 3rd clean run meets L1 threshold.
 	if _, err := svc.RecordRunOutcome(ctx, principal.OwnerID, "memory.read", false); err != nil {
 		t.Fatalf("RecordRunOutcome 3: %v", err)
 	}
-	// Missing signature fails.
 	if _, err := svc.TrustPromote(ctx, principal.OwnerID, &constitution.TrustPromoteRequest{
 		OperationClass: "memory.read",
 		TargetLevel:    constitution.TrustLevelL1,
@@ -484,7 +461,6 @@ func TestConstitutionTrustLadderSignedPromotionAndAutoDemote(t *testing.T) {
 		t.Fatalf("promote without signature = %v, want signature_invalid", err)
 	}
 
-	// Signed promotion to L1 succeeds.
 	if _, err := svc.TrustPromote(ctx, principal.OwnerID, &constitution.TrustPromoteRequest{
 		OperationClass: "memory.read",
 		TargetLevel:    constitution.TrustLevelL1,
@@ -501,7 +477,6 @@ func TestConstitutionTrustLadderSignedPromotionAndAutoDemote(t *testing.T) {
 		t.Fatalf("EffectiveTrustLevel = %q, %v; want L1", lvl, err)
 	}
 
-	// Direct SQLite tampering: set level='L2' without valid signature -> fails closed to L0!
 	if _, err := db.ExecContext(ctx, `UPDATE trust_ladder_state SET level = 'L2' WHERE owner_id = ? AND operation_class = 'memory.read'`, principal.OwnerID); err != nil {
 		t.Fatalf("tamper SQLite level: %v", err)
 	}
@@ -510,7 +485,6 @@ func TestConstitutionTrustLadderSignedPromotionAndAutoDemote(t *testing.T) {
 		t.Fatalf("EffectiveTrustLevel after SQLite tamper = %q, %v; want L0", lvl, err)
 	}
 
-	// Restore valid L1 and trigger policy breach -> auto-demotes to L0.
 	if _, err := db.ExecContext(ctx, `UPDATE trust_ladder_state SET level = 'L1' WHERE owner_id = ? AND operation_class = 'memory.read'`, principal.OwnerID); err != nil {
 		t.Fatalf("restore L1: %v", err)
 	}
@@ -556,7 +530,6 @@ func TestConstitutionCirclesBindingAndShamirEstateRecovery(t *testing.T) {
 		t.Fatalf("SetConstitution: %v", err)
 	}
 
-	// 1. Untagged resources default to private_self and cross-circle reads fail closed.
 	circle, err := svc.ResolveResourceCircle(ctx, principal.OwnerID, constitution.ResourceKindMemoryDoc, "doc-untagged")
 	if err != nil || circle != constitution.CirclePrivateSelf {
 		t.Fatalf("untagged circle = %q, %v; want private_self", circle, err)
@@ -566,7 +539,6 @@ func TestConstitutionCirclesBindingAndShamirEstateRecovery(t *testing.T) {
 		t.Fatalf("spouse read untagged private_self = %v, %v; want false", canRead, err)
 	}
 
-	// Bind family doc to spouse_family and private diary to private_self.
 	if err := svc.BindResourceCircle(ctx, principal.OwnerID, constitution.ResourceKindMemoryDoc, "doc-family", constitution.CircleSpouseFamily); err != nil {
 		t.Fatalf("BindResourceCircle family: %v", err)
 	}
@@ -580,7 +552,6 @@ func TestConstitutionCirclesBindingAndShamirEstateRecovery(t *testing.T) {
 		t.Fatalf("outsider read spouse_family = %v, %v; want false", canRead, err)
 	}
 
-	// 2. Configure 2-of-3 estate policy with 14-day dead-man window.
 	estRes, err := svc.ConfigureEstate(ctx, principal.OwnerID, &constitution.EstateConfigureRequest{
 		ThresholdK:        2,
 		TotalN:            3,
@@ -595,7 +566,6 @@ func TestConstitutionCirclesBindingAndShamirEstateRecovery(t *testing.T) {
 		t.Fatalf("estRes = %+v", estRes)
 	}
 
-	// 3. Direct SQLite tampering of estate_policy fails signature verification!
 	if _, err := db.ExecContext(ctx, `UPDATE estate_policy SET post_mortem_simulation = 'archive_only' WHERE owner_id = ?`, principal.OwnerID); err != nil {
 		t.Fatalf("tamper estate_policy: %v", err)
 	}
@@ -606,7 +576,6 @@ func TestConstitutionCirclesBindingAndShamirEstateRecovery(t *testing.T) {
 		t.Fatalf("restore estate_policy: %v", err)
 	}
 
-	// 4. Dead-man switch state machine: 14d -> challenge_pending; +72h -> halted_awaiting_quorum (ZERO auto-shred!).
 	clock.Advance(14 * 24 * time.Hour)
 	dm1, err := svc.EvaluateDeadManSwitch(ctx, principal.OwnerID)
 	if err != nil || dm1.State != constitution.DeadManStateChallengePending {
@@ -624,7 +593,6 @@ func TestConstitutionCirclesBindingAndShamirEstateRecovery(t *testing.T) {
 		t.Fatalf("dead-man expiry executed side effects: exports=%v forgets=%v", archPort.exports, archPort.forgets)
 	}
 
-	// 5. Verify estate_preserve_kek CANNOT unwrap shred_circles DEKs.
 	raw1, err := constitution.DecodeAndVerifyShareEnvelope(&estRes.Shares[0], estRes.PolicySHA256, 2, 3)
 	if err != nil {
 		t.Fatalf("decode share 1: %v", err)
@@ -647,7 +615,6 @@ func TestConstitutionCirclesBindingAndShamirEstateRecovery(t *testing.T) {
 	}
 	clear(preservedDEK)
 
-	// 6. k-1 shares or corrupted share fails BEFORE any export/shred.
 	if _, err := svc.EstateRecover(ctx, principal.OwnerID, &constitution.EstateRecoverRequest{
 		Shares: []constitution.ShareEnvelope{estRes.Shares[0]},
 	}); !constitution.IsCode(err, constitution.ErrorCodeEstateQuorumError) {
@@ -666,7 +633,6 @@ func TestConstitutionCirclesBindingAndShamirEstateRecovery(t *testing.T) {
 		t.Fatalf("failed recovery executed side effects: exports=%v forgets=%v", archPort.exports, archPort.forgets)
 	}
 
-	// 7. Verified k-of-n recovery executes preserve export, shred DEK destruction, tombstones, and halt.
 	recRes, err := svc.EstateRecover(ctx, principal.OwnerID, &constitution.EstateRecoverRequest{
 		Shares:     []constitution.ShareEnvelope{estRes.Shares[0], estRes.Shares[2]},
 		ExportPath: "/tmp/family-legacy.aura",
@@ -686,17 +652,14 @@ func TestConstitutionCirclesBindingAndShamirEstateRecovery(t *testing.T) {
 	if halted, err := svc.IsHalted(ctx, principal.OwnerID); err != nil || !halted {
 		t.Fatalf("IsHalted after estate recovery = (%v, %v), want (true, nil)", halted, err)
 	}
-	// Verify shred/forget executed BEFORE preserve export.
 	if len(archPort.events) < 2 || archPort.events[0] != "forget" || archPort.events[1] != "export" {
 		t.Fatalf("estate recovery order = %v, want [forget export]", archPort.events)
 	}
-	// Verify re-entry is rejected after activation.
 	if _, err := svc.EstateRecover(ctx, principal.OwnerID, &constitution.EstateRecoverRequest{
 		Shares: []constitution.ShareEnvelope{estRes.Shares[0], estRes.Shares[2]},
 	}); !constitution.IsCode(err, constitution.ErrorCodeConflict) {
 		t.Fatalf("re-entrant EstateRecover = %v, want conflict", err)
 	}
-	// Verify RFC 8785 JCS preserves <, >, & unescaped.
 	jcs, err := constitution.CanonicalJSON(map[string]any{"expr": "a < b && c > d", "big": int64(9007199254740993)})
 	if err != nil {
 		t.Fatalf("CanonicalJSON: %v", err)
@@ -710,7 +673,6 @@ func TestConstitutionSchemaMigrationAndCatalogGolden(t *testing.T) {
 	db := openConstitutionDB(t)
 	ctx := t.Context()
 
-	// Verify CHECK constraints on estate_policy (dead_man_window_days = 7 rejected, threshold_k = 1 rejected).
 	if _, err := db.ExecContext(ctx, `
 		INSERT INTO estate_policy (
 			owner_id, constitution_version, threshold_k, total_n, dead_man_window_days,

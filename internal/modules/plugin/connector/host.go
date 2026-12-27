@@ -47,6 +47,7 @@ type Tool struct {
 	Name            string
 	Description     string
 	Effect          bool
+	ActionCategory  tools.ActionCategory
 	Display         []string
 	ExactDisplay    bool
 	NoStandingGrant bool

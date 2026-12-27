@@ -23,6 +23,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/resilience"
 	"github.com/anggasct/aura/internal/platform/sandbox"
 	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/workspace"
 )
 
@@ -294,10 +295,15 @@ func connectorConfigFromActive(active *Active) connector.Config {
 		AuthHosts:       slices.Clone(active.AuthHosts),
 	}
 	for _, tool := range active.Tools {
+		actionCat := tool.ActionCategory
+		if actionCat == tools.ActionCategoryNone {
+			actionCat = tools.InferPluginActionCategory(active.ID, tool.Name, tool.Tier == TierEffect)
+		}
 		cfg.Tools = append(cfg.Tools, connector.Tool{
 			Name:            tool.Name,
 			Description:     tool.Description,
 			Effect:          tool.Tier == TierEffect,
+			ActionCategory:  actionCat,
 			Display:         slices.Clone(tool.Display),
 			ExactDisplay:    tool.ExactDisplay,
 			NoStandingGrant: tool.NoStandingGrant,

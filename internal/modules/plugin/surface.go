@@ -103,6 +103,9 @@ func ToolFingerprint(tool *Tool) string {
 	if tool.NoStandingGrant {
 		parts = append(parts, "no_standing_grant", "true")
 	}
+	if tool.ActionCategory != tools.ActionCategoryNone {
+		parts = append(parts, "action_category", string(tool.ActionCategory))
+	}
 	if len(tool.Needs) > 0 {
 		parts = append(parts, "needs", strings.Join(sortedCopy(tool.Needs), ","))
 	}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/tools"
 )
 
 const (
@@ -205,6 +206,7 @@ func Catalog() operation.Catalog {
 				Summary:         "Actuate a security-critical or irreversible node actuator with fresh owner approval",
 				Exposure:        operation.ExposureAgent,
 				Risk:            operation.RiskDestructive,
+				ActionCategory:  tools.ActionCategoryPhysicalSecurity,
 				Commit:          operation.CommitExternal,
 				FreshApproval:   true,
 				Preview:         true,

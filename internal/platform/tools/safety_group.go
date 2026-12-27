@@ -101,6 +101,7 @@ func SafetyGroupFor(def *Definition) SafetyGroup {
 	}
 	if def.Channel != "" ||
 		def.ActionCategory == ActionCategoryOutboundCall ||
+		def.ActionCategory == ActionCategoryMessage ||
 		name == "email_send" ||
 		name == HandoffToolName ||
 		strings.HasPrefix(op, "broadcast.") ||
@@ -112,7 +113,8 @@ func SafetyGroupFor(def *Definition) SafetyGroup {
 		op == "nodes.message" {
 		return SafetyGroupMessaging
 	}
-	if strings.HasPrefix(op, "home.") ||
+	if def.ActionCategory == ActionCategoryPhysicalSecurity ||
+		strings.HasPrefix(op, "home.") ||
 		strings.HasPrefix(op, "nodes.") ||
 		strings.HasPrefix(op, "desktop.") ||
 		strings.HasPrefix(op, "ambient.") ||
@@ -159,6 +161,7 @@ func SafetyGroupFor(def *Definition) SafetyGroup {
 		strings.HasPrefix(op, "security.") ||
 		strings.HasPrefix(op, "safety.") ||
 		strings.HasPrefix(op, "constitution.") ||
+		strings.HasPrefix(op, "limits.") ||
 		strings.HasPrefix(op, "hooks.") ||
 		strings.HasPrefix(op, "reviewer.") ||
 		strings.HasPrefix(op, "delegation.") ||

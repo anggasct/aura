@@ -86,6 +86,7 @@ type Rule struct {
 	ExpiresAt      string     `json:"expires_at,omitempty"`
 	RevokedAt      string     `json:"revoked_at,omitempty"`
 	RevokedReason  string     `json:"revoked_reason,omitempty"`
+	Sentence       string     `json:"sentence,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
 	UpdatedAt      time.Time  `json:"updated_at"`
 }
@@ -138,14 +139,188 @@ func isStaticL0Target(target string) bool {
 	if trimmed == "" {
 		return true
 	}
-	switch trimmed {
-	case "exec", "code_execute",
-		"home.security-actuate", "aura_home_security_actuate",
-		"ambient.actuate-critical", "aura_ambient_actuate_critical":
+	return tools.IsPermanentL0Target(trimmed)
+}
+
+func RenderRuleSentence(r *Rule) string {
+	if r == nil {
+		return ""
+	}
+	var verb string
+	switch r.Effect {
+	case RuleEffectAllow:
+		verb = "Auto-approve"
+	case RuleEffectEscalate:
+		verb = "Always ask me before"
+	case RuleEffectDeny:
+		verb = "Never allow"
+	default:
+		verb = "Handle"
+	}
+	targets := "matching actions"
+	if len(r.Scope.Targets) > 0 {
+		targets = strings.Join(r.Scope.Targets, ", ")
+	}
+	parts := []string{fmt.Sprintf("%s %s", verb, targets)}
+	if len(r.Scope.ArgumentConstraints) > 0 {
+		cParts := make([]string, 0, len(r.Scope.ArgumentConstraints))
+		for i := range r.Scope.ArgumentConstraints {
+			c := &r.Scope.ArgumentConstraints[i]
+			switch c.Op {
+			case constraintOpEquals:
+				cParts = append(cParts, fmt.Sprintf("%s is %q", c.Field, c.Value))
+			case constraintOpIn:
+				cParts = append(cParts, fmt.Sprintf("%s in [%s]", c.Field, strings.Join(c.Values, ", ")))
+			case constraintOpPrefix:
+				cParts = append(cParts, fmt.Sprintf("%s starts with %q", c.Field, c.Value))
+			case constraintOpNotCont:
+				cParts = append(cParts, fmt.Sprintf("%s does not contain %q", c.Field, c.Value))
+			case constraintOpRegex:
+				cParts = append(cParts, fmt.Sprintf("%s matches %q", c.Field, c.Value))
+			case constraintOpMaxLength:
+				if c.Number != nil {
+					cParts = append(cParts, fmt.Sprintf("%s length <= %.0f", c.Field, *c.Number))
+				}
+			case constraintOpMaxNum:
+				if c.Number != nil {
+					cParts = append(cParts, fmt.Sprintf("%s <= %g", c.Field, *c.Number))
+				}
+			}
+		}
+		if len(cParts) > 0 {
+			parts = append(parts, "when "+strings.Join(cParts, " and "))
+		}
+	}
+	if r.Effect == RuleEffectAllow {
+		if r.Limits.MaxApprovalsPerDay > 0 {
+			parts = append(parts, fmt.Sprintf("up to %d/day", r.Limits.MaxApprovalsPerDay))
+		}
+		if r.Limits.MaxApprovalsPerSession > 0 {
+			parts = append(parts, fmt.Sprintf("up to %d/session", r.Limits.MaxApprovalsPerSession))
+		}
+	}
+	exp := strings.TrimSpace(r.ExpiresAt)
+	if exp == "" {
+		exp = strings.TrimSpace(r.Limits.ExpiresAt)
+	}
+	if exp != "" {
+		parts = append(parts, "until "+exp)
+	}
+	return strings.Join(parts, ", ") + "."
+}
+
+func ruleEffectStrictness(e RuleEffect) int {
+	switch e {
+	case RuleEffectDeny:
+		return 3
+	case RuleEffectEscalate:
+		return 2
+	case RuleEffectAllow:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func effectiveRuleExpiry(r *Rule) string {
+	if r == nil {
+		return ""
+	}
+	if s := strings.TrimSpace(r.ExpiresAt); s != "" {
+		return s
+	}
+	return strings.TrimSpace(r.Limits.ExpiresAt)
+}
+
+func constraintEqual(a, b *ArgumentConstraint) bool {
+	if a.Field != b.Field || a.Op != b.Op || a.Value != b.Value || !slices.Equal(a.Values, b.Values) {
+		return false
+	}
+	if (a.Number == nil) != (b.Number == nil) {
+		return false
+	}
+	if a.Number != nil && *a.Number != *b.Number {
+		return false
+	}
+	return true
+}
+
+func IsRuleLoosening(existing, next *Rule) bool {
+	if existing == nil || next == nil {
 		return true
 	}
-	if strings.HasPrefix(trimmed, "reviewer.") || strings.HasPrefix(trimmed, "aura_reviewer_") {
+	if ruleEffectStrictness(next.Effect) < ruleEffectStrictness(existing.Effect) {
 		return true
+	}
+	if !existing.Enabled && next.Enabled {
+		return true
+	}
+	if existing.Effect == RuleEffectAllow && next.Effect == RuleEffectAllow {
+		for _, t := range next.Scope.Targets {
+			if !slices.Contains(existing.Scope.Targets, t) {
+				return true
+			}
+		}
+		for _, o := range next.Limits.AllowedOrigins {
+			if !slices.Contains(existing.Limits.AllowedOrigins, o) {
+				return true
+			}
+		}
+		if next.Limits.MaxApprovalsPerDay > existing.Limits.MaxApprovalsPerDay {
+			return true
+		}
+		if next.Limits.MaxApprovalsPerSession > existing.Limits.MaxApprovalsPerSession {
+			return true
+		}
+		if !existing.Scope.AllowWhenTainted && next.Scope.AllowWhenTainted {
+			return true
+		}
+		for i := range existing.Scope.ArgumentConstraints {
+			found := false
+			for j := range next.Scope.ArgumentConstraints {
+				if constraintEqual(&existing.Scope.ArgumentConstraints[i], &next.Scope.ArgumentConstraints[j]) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return true
+			}
+		}
+		if strings.TrimSpace(existing.Scope.SemanticCondition) != "" &&
+			strings.TrimSpace(existing.Scope.SemanticCondition) != strings.TrimSpace(next.Scope.SemanticCondition) {
+			return true
+		}
+		oldExp := effectiveRuleExpiry(existing)
+		newExp := effectiveRuleExpiry(next)
+		if oldExp != "" {
+			if newExp == "" {
+				return true
+			}
+			oldT, oldErr := time.Parse(time.RFC3339Nano, oldExp)
+			newT, newErr := time.Parse(time.RFC3339Nano, newExp)
+			if oldErr != nil || newErr != nil || newT.After(oldT) {
+				return true
+			}
+		}
+		return false
+	}
+	if existing.Effect != RuleEffectAllow && next.Effect == existing.Effect {
+		if existing.Enabled && !next.Enabled {
+			return true
+		}
+		for _, t := range existing.Scope.Targets {
+			if len(next.Scope.Targets) > 0 && !slices.Contains(next.Scope.Targets, t) {
+				return true
+			}
+		}
+		if len(existing.Scope.Targets) == 0 && len(next.Scope.Targets) > 0 {
+			return true
+		}
+		if len(next.Scope.ArgumentConstraints) > len(existing.Scope.ArgumentConstraints) {
+			return true
+		}
+		return false
 	}
 	return false
 }
@@ -511,14 +686,7 @@ func DefinitionTargetInfo(def *tools.Definition) TargetInfo {
 	if def == nil {
 		return TargetInfo{}
 	}
-	eligible := def.Risk != tools.RiskTrustGrant &&
-		def.Risk != tools.RiskDestructive &&
-		!def.FreshApproval &&
-		!def.PreviewUntilApply &&
-		def.ActionCategory != tools.ActionCategoryPurchase &&
-		def.ActionCategory != tools.ActionCategoryOutboundCall &&
-		!isStaticL0Target(def.Name) &&
-		(def.Operation == "" || !isStaticL0Target(def.Operation))
+	eligible := !tools.IsPermanentL0Definition(def)
 	hasParams := schemaHasParameters(def.Schema)
 	return TargetInfo{
 		Found:         true,

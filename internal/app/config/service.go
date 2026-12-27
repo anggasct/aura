@@ -1905,6 +1905,50 @@ func (s *ControlService) PersistSmartHomeSection(ctx context.Context, enabled bo
 	return err
 }
 
+func (s *ControlService) PersistConstitutionEnabled(ctx context.Context) error {
+	if s == nil || s.store == nil {
+		return fault.New(configcontrol.ErrorCodeUnavailable, "config control service is unavailable")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	eff, active, err := s.currentEffectiveLocked(ctx)
+	if err != nil {
+		return err
+	}
+	patch := map[string]any{"constitution": map[string]any{"enabled": true}}
+	plan, err := ValidateAndClassifyPatch(eff, patch, nil)
+	if err != nil {
+		return err
+	}
+	if !plan.Valid {
+		msgs := make([]string, 0, len(plan.Errors))
+		for _, fe := range plan.Errors {
+			msgs = append(msgs, fe.Path+": "+fe.Message)
+		}
+		return fault.New(configcontrol.ErrorCodeInvalidArgument, strings.Join(msgs, "; "))
+	}
+	patchBytes, err := configcontrol.CanonicalJSON(patch)
+	if err != nil {
+		return err
+	}
+	snapBytes, err := configcontrol.CanonicalJSON(plan.MergedOverlayMap)
+	if err != nil {
+		return err
+	}
+	_, _, err = s.store.CommitRevision(ctx, &configcontrol.CommitRequest{
+		BaseRevision:     active.ActiveRevision,
+		MeshScope:        configcontrol.MeshScopeNodeLocal,
+		PatchJSON:        string(patchBytes),
+		SnapshotJSON:     string(snapBytes),
+		TierApplied:      TierHot,
+		RestartRequired:  false,
+		Reason:           "auto-activate limits on first signed limit",
+		ActorPrincipalID: "owner",
+	})
+	return err
+}
+
 func (s *ControlService) Store() *configcontrol.Store {
 	return s.store
 }

@@ -4,7 +4,16 @@ import (
 	"github.com/anggasct/aura/internal/platform/sqlite"
 )
 
-const schemaStepVersion = 92
+const (
+	schemaStepVersion    = 92
+	schemaStep178Version = 178
+)
+
+const schemaStep178SQL = `
+ALTER TABLE reviewer_state ADD COLUMN unavailable_since TEXT NOT NULL DEFAULT '';
+ALTER TABLE reviewer_state ADD COLUMN unavailable_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE reviewer_rule ADD COLUMN sentence TEXT NOT NULL DEFAULT '';
+`
 
 const schemaStep92SQL = `
 CREATE TABLE reviewer_state (
@@ -117,6 +126,7 @@ func Schema() sqlite.SchemaOwner {
 		Name: "reviewer",
 		Steps: []sqlite.Step{
 			{Version: schemaStepVersion, SQL: schemaStep92SQL},
+			{Version: schemaStep178Version, SQL: schemaStep178SQL},
 		},
 	}
 }

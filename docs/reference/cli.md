@@ -59,8 +59,9 @@ These flags work with any `aura` command:
 | `aura principal` | Inspect and erase chat records for non-owner users |
 | `aura pairing` | `list`, `approve` (`<channel> <code>` or `--id <id>`), `deny <id> [--block]`, `clear-pending`, `revoke` — approve, deny, block, and manage chat DM pairing requests |
 | `aura apikey` | Create and manage scoped API keys for the HTTP API |
-| `aura delegation` | Manage short-lived delegated grants and verify signed action receipts |
-| `aura constitution` | Manage signed owner rules, Emergency Halt, trust levels, and emergency continuity |
+| `aura delegation` | Manage short-lived delegated grants, advanced custom scopes, and offline verification of signed action receipts (`grants-list`, `grant-issue`, `revoke`, `receipts-list`, `receipt-verify`) |
+| `aura constitution` | Manage signed owner rules (`show`, `set` with host-only `--immediate` break-glass override for loosening changes), Emergency Halt (`halt`, `resume`), trust levels (`trust-status`, `trust-promote`), and emergency continuity |
+| `aura limits` | `understand <text>` — translate a plain-language safety limit into a structured checkable clause and deterministic confirmation sentence without modifying active limits |
 
 ## Conversations, Agents & Automation
 
@@ -80,7 +81,7 @@ These flags work with any `aura` command:
 | `aura goals` | Manage long-running personal goals and permission envelopes |
 | `aura workflow` | Validate, start, monitor, approve, and cancel multi-step workflows |
 | `aura skills` | Inspect, review, and approve reusable skills |
-| `aura federation` | Manage connected Agent-to-Agent peers and delegated tasks |
+| `aura federation` | Manage connected Agent-to-Agent peers (`peers-add`, `peers-approve`, `peers-revoke`, `peers-list`), advanced custom scopes, and delegated tasks (`tasks-list`, `tasks-cancel`) |
 
 ## Sync & Connected Devices
 
@@ -116,7 +117,7 @@ These flags work with any `aura` command:
 | `aura telephony` | Manage voice calls, disclosure settings, and live call controls |
 | `aura meetings` | `start`, `pause`, `resume`, `extend`, `stop`, `notes-edit`, `list`, `get`, `transcript`, `search`, `ask`, `followup-apply`, `followup-send`, `erase` — manage consent-first meeting listening, live notes, private Q&A, approved follow-ups, and complete erasure |
 | `aura home` | `connect`, `disconnect`, `status`, `list`, `actuate`, `security-actuate`, `devices-sync`, `devices-allow`, `devices-revoke`, `rules-list`, `rules-upsert`, `rules-delete` — hot-connect Home Assistant, manage device permissions, run unified local rules, and control allowlisted devices |
-| `aura purchases` | Prepare, approve, execute, and review approval-gated purchases |
+| `aura purchases` | Prepare, approve, execute, reconcile, dispute, and manage policy limits for approval-gated purchases (`policy.show`, `policy.set`, `prepare`, `checkout`, `list`, `show`, `reconcile`, `dispute.draft`, `dispute.submit`) |
 
 ## Schedules, Notifications, Usage & Self-Improvement
 

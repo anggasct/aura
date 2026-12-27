@@ -251,6 +251,7 @@ func (m *Module) Review(ctx context.Context, req *toolbroker.ReviewRequest) (too
 	}
 
 	if m.models == nil {
+		m.recordOutage(ctx, "model_error", now)
 		return m.recordFallback(ctx, req, "model_unavailable", "", 0, started, now), nil
 	}
 
@@ -299,7 +300,7 @@ func (m *Module) Review(ctx context.Context, req *toolbroker.ReviewRequest) (too
 
 	rc := m.currentRuntimeConfig()
 	timeout := time.Duration(rc.cfg.Timeout)
-	if timeout <= 0 {
+	if timeout <= 0 || timeout > 5*time.Second {
 		timeout = 5 * time.Second
 	}
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -313,17 +314,26 @@ func (m *Module) Review(ctx context.Context, req *toolbroker.ReviewRequest) (too
 	})
 	if err != nil {
 		fbReason := "model_error"
+		outageReason := "model_error"
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(callCtx.Err(), context.DeadlineExceeded) {
 			fbReason = "timeout"
+			outageReason = "timeout"
 		} else if isBudgetError(err) {
 			fbReason = "usage_budget_exceeded"
+			outageReason = "budget_exhausted"
 		}
+		m.recordOutage(ctx, outageReason, now)
 		return m.recordFallback(ctx, req, fbReason, modelRes.ModelDefinitionID, modelRes.CostMicros, started, now), nil
 	}
 
 	parsed, err := decodeStrictJSON[llmReviewResponse](modelRes.Text)
 	if err != nil {
+		m.recordOutage(ctx, "model_error", now)
 		return m.recordFallback(ctx, req, "malformed_json", modelRes.ModelDefinitionID, modelRes.CostMicros, started, now), nil
+	}
+
+	if state.UnavailableSince != "" && !state.Paused {
+		m.clearOutage(ctx, now)
 	}
 
 	verdict := strings.ToLower(strings.TrimSpace(parsed.Verdict))

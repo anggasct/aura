@@ -296,10 +296,14 @@ type DelegationContext struct {
 	OwnerID    string
 	GrantID    string
 	ActorChain []string
+	Scopes     []string
 }
 
-func WithDelegationContext(ctx context.Context, info DelegationContext) context.Context {
-	return context.WithValue(ctx, delegationContextKey{}, info)
+func WithDelegationContext(ctx context.Context, info *DelegationContext) context.Context {
+	if info == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, delegationContextKey{}, *info)
 }
 
 func DelegationContextFrom(ctx context.Context) (DelegationContext, bool) {

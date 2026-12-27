@@ -914,7 +914,7 @@ func TestDelegationActionReceiptRFC8785AndOfflineVerify(t *testing.T) {
 		t.Fatalf("NewJournal: %v", err)
 	}
 
-	ctx1 := delegation.WithDelegationContext(t.Context(), delegation.DelegationContext{
+	ctx1 := delegation.WithDelegationContext(t.Context(), &delegation.DelegationContext{
 		OwnerID:    principal.OwnerID,
 		GrantID:    "dgr_epoch1",
 		ActorChain: []string{"agent:root", "agent:worker"},

@@ -37,6 +37,12 @@ func (o *Operations) Bindings() []operation.Binding {
 	}
 }
 
+func (o *Operations) LimitsBindings() []operation.Binding {
+	return []operation.Binding{
+		{ID: OperationLimitsUnderstand, Handle: o.limitsUnderstand},
+	}
+}
+
 func moduleFailure(err error) error {
 	return operation.ModuleFailure[ErrorCode](err)
 }
@@ -53,7 +59,13 @@ func isPreEffectCode(code ErrorCode) bool {
 		ErrorCodeDenied,
 		ErrorCodeSignatureInvalid,
 		ErrorCodeEstateQuorumError,
-		ErrorCodeEstateQuorumRequired:
+		ErrorCodeEstateQuorumRequired,
+		ErrorCodeMixedChangeSplitRequired,
+		ErrorCodeLocalOnlyNoModel,
+		ErrorCodeCurrencyMismatch,
+		ErrorCodeRecipientUnverifiable,
+		ErrorCodeGroupUnverifiable,
+		ErrorCodeImmediateHostOnly:
 		return true
 	default:
 		return false
@@ -177,11 +189,67 @@ func (o *Operations) previewSet(ctx context.Context, call *operation.Call) (oper
 	}, nil
 }
 
+func (o *Operations) limitsUnderstand(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in UnderstandLimitRequest
+	ownerID, err := o.ready(call, &in)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	if call.Caller.Tainted || strings.TrimSpace(call.Caller.GrantID) != "" {
+		return operation.Result{}, preEffectFailure(errorf(ErrorCodeForbidden, "limits.understand is restricted to direct non-tainted owner callers"))
+	}
+	res, err := o.service.UnderstandLimit(ctx, ownerID, &in)
+	if err != nil {
+		return operation.Result{}, preEffectFailure(err)
+	}
+	return operation.JSONResult(res)
+}
+
 func (o *Operations) set(ctx context.Context, call *operation.Call) (operation.Result, error) {
 	var in SetRequest
 	ownerID, err := o.ready(call, &in)
 	if err != nil {
 		return operation.Result{}, err
+	}
+	if in.Immediate {
+		if call.Caller.Surface != operation.SurfaceCLI {
+			return operation.Result{}, preEffectFailure(errorf(ErrorCodeImmediateHostOnly, "immediate constitution override is only permitted on the local host terminal CLI"))
+		}
+		out, immErr := o.service.SetConstitutionImmediate(ctx, ownerID, &in)
+		if immErr != nil {
+			return operation.Result{}, preEffectFailure(immErr)
+		}
+		return operation.JSONResult(out)
+	}
+	_, currentDoc, headErr := o.service.loadVerifiedHead(ctx, ownerID)
+	if headErr != nil {
+		return operation.Result{}, preEffectFailure(headErr)
+	}
+	doc := normalizeDocument(&in.Document)
+	diff := ClassifyConstitutionDiff(currentDoc, &doc)
+	if diff.Kind == DiffLoosening || diff.Kind == DiffMixed {
+		applied, appErr := o.service.ApplyLimits(ctx, ownerID, &ApplyLimitsRequest{
+			Document:     doc,
+			SigAlg:       in.SigAlg,
+			SignerKeyID:  in.SignerKeyID,
+			SignatureB64: in.SignatureB64,
+		})
+		if appErr != nil {
+			return operation.Result{}, preEffectFailure(appErr)
+		}
+		out := SetResult{
+			OwnerID:        ownerID,
+			DocumentSHA256: applied.DocumentSHA256,
+			CreatedAt:      applied.CreatedAt,
+			Status:         applied.Status,
+			EffectiveAt:    applied.EffectiveAt,
+		}
+		if applied.Pending != nil {
+			out.PendingChangeID = applied.Pending.ID
+			out.SigAlg = applied.Pending.SigAlg
+			out.SignerKeyID = applied.Pending.SignerKeyID
+		}
+		return operation.JSONResult(out)
 	}
 	var out SetResult
 	applied := false
@@ -203,6 +271,8 @@ func (o *Operations) set(ctx context.Context, call *operation.Call) (operation.R
 	if aErr := o.service.SyncConstitutionAnchor(ownerID, out.Version, out.DocumentSHA256, out.SignerKeyID); aErr != nil {
 		return res, moduleFailure(aErr)
 	}
+	o.service.activateOnFirstSignedLimit(ctx, out.Version)
+	o.service.notifyChange(ctx)
 	return res, nil
 }
 

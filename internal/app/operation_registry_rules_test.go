@@ -1503,6 +1503,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				configBindings(nil, "", capability.Report{}),
 				secretsBindings(nil, "", nil),
 				constitutionMod.Bindings(),
+				constitutionMod.LimitsBindings(),
 				devicesMod.Bindings(),
 				nodeclient.Bindings(),
 				nodesMod.Bindings(),

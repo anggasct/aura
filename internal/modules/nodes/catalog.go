@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/tools"
 )
 
 const (
@@ -422,16 +423,17 @@ func Catalog() operation.Catalog {
 				Output: fieldsOutput(operation.OutputRecord, "device_id", "event_id", "status"),
 			},
 			{
-				ID:            opMessageSend,
-				Summary:       "Send a message through a paired phone with explicit owner approval",
-				Exposure:      operation.ExposureAgent,
-				Risk:          operation.RiskChange,
-				Commit:        operation.CommitExternal,
-				FreshApproval: true,
-				Sink:          true,
-				Preview:       true,
-				Confirmation:  operation.ConfirmPreviewUntilApply,
-				Display:       []string{"device_id", "recipient", "text"},
+				ID:             opMessageSend,
+				Summary:        "Send a message through a paired phone with explicit owner approval",
+				Exposure:       operation.ExposureAgent,
+				Risk:           operation.RiskChange,
+				ActionCategory: tools.ActionCategoryMessage,
+				Commit:         operation.CommitExternal,
+				FreshApproval:  true,
+				Sink:           true,
+				Preview:        true,
+				Confirmation:   operation.ConfirmPreviewUntilApply,
+				Display:        []string{"device_id", "recipient", "text"},
 				Params: []operation.Param{
 					{Name: "recipient", Kind: operation.KindString, Summary: "message recipient", Required: true, Position: 1, MinLength: 1, MaxLength: 128},
 					{Name: "text", Kind: operation.KindString, Summary: "exact message text", Required: true, Position: 2, MinLength: 1, MaxLength: 2000},

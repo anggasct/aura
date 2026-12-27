@@ -34,19 +34,36 @@ const (
 )
 
 type Peer struct {
-	ID              string
-	OwnerID         string
-	Name            string
-	CardURL         string
-	CardDigest      string
-	CardJSON        json.RawMessage
-	Status          string
-	AllowedScopes   []string
-	AuthType        string
-	CredentialRef   string
-	MaxCallsPerHour int
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	ID              string          `json:"id"`
+	OwnerID         string          `json:"owner_id"`
+	Name            string          `json:"name"`
+	CardURL         string          `json:"card_url"`
+	CardDigest      string          `json:"card_digest"`
+	CardJSON        json.RawMessage `json:"card_json,omitempty"`
+	Status          string          `json:"status"`
+	AllowedScopes   []string        `json:"allowed_scopes"`
+	AuthType        string          `json:"auth_type"`
+	CredentialRef   string          `json:"-"`
+	MaxCallsPerHour int             `json:"max_calls_per_hour"`
+	VerifiedOrigin  string          `json:"verified_origin,omitempty"`
+	PinnedPubKeyAlg string          `json:"pinned_pubkey_alg,omitempty"`
+	PinnedPubKeyB64 string          `json:"pinned_pubkey_b64,omitempty"`
+	CreatedAt       time.Time       `json:"created_at"`
+	UpdatedAt       time.Time       `json:"updated_at"`
+}
+
+type PeerGrant struct {
+	ID        string    `json:"id"`
+	OwnerID   string    `json:"owner_id"`
+	PeerID    string    `json:"peer_id"`
+	Scopes    []string  `json:"scopes"`
+	Sentence  string    `json:"sentence"`
+	Depth     int       `json:"depth"`
+	ExpiresAt time.Time `json:"expires_at"`
+	RevokedAt string    `json:"revoked_at,omitempty"`
+	RevokedBy string    `json:"revoked_by,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type Task struct {
@@ -98,10 +115,11 @@ func (s *Store) CreatePeer(ctx context.Context, p *Peer) error {
 		maxCalls = 30
 	}
 	_, err = sqlite.Conn(ctx, s.db).ExecContext(ctx, `
-INSERT INTO a2a_peer (id, owner_id, name, card_url, card_digest, card_json, status, allowed_scopes_json, auth_type, credential_ref, max_calls_per_hour, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+INSERT INTO a2a_peer (id, owner_id, name, card_url, card_digest, card_json, status, allowed_scopes_json, auth_type, credential_ref, max_calls_per_hour, verified_origin, pinned_pubkey_alg, pinned_pubkey_b64, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.ID, p.OwnerID, p.Name, p.CardURL, p.CardDigest, string(p.CardJSON), p.Status,
 		string(scopesJSON), authType, p.CredentialRef, maxCalls,
+		p.VerifiedOrigin, p.PinnedPubKeyAlg, p.PinnedPubKeyB64,
 		sqlite.FormatTime(p.CreatedAt), sqlite.FormatTime(p.UpdatedAt))
 	if err != nil {
 		return classifyStoreErr("create peer", err)
@@ -109,7 +127,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	return nil
 }
 
-const peerColumns = `id, owner_id, name, card_url, card_digest, card_json, status, allowed_scopes_json, auth_type, credential_ref, max_calls_per_hour, created_at, updated_at`
+const peerColumns = `id, owner_id, name, card_url, card_digest, card_json, status, allowed_scopes_json, auth_type, credential_ref, max_calls_per_hour, verified_origin, pinned_pubkey_alg, pinned_pubkey_b64, created_at, updated_at`
 
 func (s *Store) GetPeerByName(ctx context.Context, ownerID, name string) (Peer, error) {
 	row := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `SELECT `+peerColumns+` FROM a2a_peer WHERE owner_id = ? AND name = ?`, ownerID, name)
@@ -329,7 +347,8 @@ func scanPeer(row rowScanner) (Peer, error) {
 	var p Peer
 	var cardRaw, scopesRaw, created, updated string
 	if err := row.Scan(&p.ID, &p.OwnerID, &p.Name, &p.CardURL, &p.CardDigest, &cardRaw, &p.Status,
-		&scopesRaw, &p.AuthType, &p.CredentialRef, &p.MaxCallsPerHour, &created, &updated); err != nil {
+		&scopesRaw, &p.AuthType, &p.CredentialRef, &p.MaxCallsPerHour,
+		&p.VerifiedOrigin, &p.PinnedPubKeyAlg, &p.PinnedPubKeyB64, &created, &updated); err != nil {
 		return Peer{}, err
 	}
 	p.CardJSON = json.RawMessage(cardRaw)
@@ -364,6 +383,119 @@ func scanTask(row rowScanner) (Task, error) {
 		return Task{}, fmt.Errorf("parse task updated_at: %w", err)
 	}
 	return t, nil
+}
+
+func (s *Store) CreatePeerGrant(ctx context.Context, g *PeerGrant) error {
+	if g == nil {
+		return errInvalidArgument("peer grant must not be nil")
+	}
+	scopesJSON, err := json.Marshal(g.Scopes)
+	if err != nil {
+		return fault.Wrap(ErrorCodeInvalidArgument, "marshal peer grant scopes", err)
+	}
+	_, err = sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+INSERT INTO a2a_peer_grant (id, owner_id, peer_id, scopes_json, sentence, depth, expires_at, revoked_at, revoked_by, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, 0, ?, '', '', ?, ?)`,
+		g.ID, g.OwnerID, g.PeerID, string(scopesJSON), g.Sentence,
+		sqlite.FormatTime(g.ExpiresAt), sqlite.FormatTime(g.CreatedAt), sqlite.FormatTime(g.UpdatedAt))
+	if err != nil {
+		return classifyStoreErr("create peer grant", err)
+	}
+	return nil
+}
+
+const peerGrantColumns = `id, owner_id, peer_id, scopes_json, sentence, depth, expires_at, revoked_at, revoked_by, created_at, updated_at`
+
+func scanPeerGrant(row rowScanner) (PeerGrant, error) {
+	var g PeerGrant
+	var scopesRaw, expiresStr, createdStr, updatedStr string
+	if err := row.Scan(&g.ID, &g.OwnerID, &g.PeerID, &scopesRaw, &g.Sentence, &g.Depth,
+		&expiresStr, &g.RevokedAt, &g.RevokedBy, &createdStr, &updatedStr); err != nil {
+		return PeerGrant{}, err
+	}
+	if err := json.Unmarshal([]byte(scopesRaw), &g.Scopes); err != nil {
+		return PeerGrant{}, fmt.Errorf("parse peer grant scopes: %w", err)
+	}
+	var err error
+	if g.ExpiresAt, err = sqlite.ParseTime(expiresStr); err != nil {
+		return PeerGrant{}, fmt.Errorf("parse peer grant expires_at: %w", err)
+	}
+	if g.CreatedAt, err = sqlite.ParseTime(createdStr); err != nil {
+		return PeerGrant{}, fmt.Errorf("parse peer grant created_at: %w", err)
+	}
+	if g.UpdatedAt, err = sqlite.ParseTime(updatedStr); err != nil {
+		return PeerGrant{}, fmt.Errorf("parse peer grant updated_at: %w", err)
+	}
+	return g, nil
+}
+
+func (s *Store) GetPeerGrant(ctx context.Context, grantID string) (PeerGrant, error) {
+	row := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `SELECT `+peerGrantColumns+` FROM a2a_peer_grant WHERE id = ?`, grantID)
+	g, err := scanPeerGrant(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PeerGrant{}, fault.New(ErrorCodeNotFound, "a2a peer grant not found")
+	}
+	if err != nil {
+		return PeerGrant{}, classifyStoreErr("get peer grant", err)
+	}
+	return g, nil
+}
+
+func (s *Store) ListPeerGrants(ctx context.Context, ownerID, peerID string) ([]PeerGrant, error) {
+	query := `SELECT ` + peerGrantColumns + ` FROM a2a_peer_grant WHERE owner_id = ?`
+	args := []any{ownerID}
+	if strings.TrimSpace(peerID) != "" {
+		query += ` AND peer_id = ?`
+		args = append(args, strings.TrimSpace(peerID))
+	}
+	query += ` ORDER BY created_at DESC`
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, classifyStoreErr("list peer grants", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []PeerGrant
+	for rows.Next() {
+		g, scanErr := scanPeerGrant(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("list peer grants: %w", scanErr)
+		}
+		out = append(out, g)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifyStoreErr("list peer grants", err)
+	}
+	return out, nil
+}
+
+func (s *Store) RevokePeerGrant(ctx context.Context, grantID, actor string, at time.Time) (PeerGrant, error) {
+	atStr := sqlite.FormatTime(at)
+	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+UPDATE a2a_peer_grant
+SET revoked_at = CASE WHEN revoked_at = '' THEN ? ELSE revoked_at END,
+    revoked_by = CASE WHEN revoked_by = '' THEN ? ELSE revoked_by END,
+    updated_at = ?
+WHERE id = ?`, atStr, actor, atStr, grantID)
+	if err != nil {
+		return PeerGrant{}, classifyStoreErr("revoke peer grant", err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return PeerGrant{}, fault.New(ErrorCodeNotFound, "a2a peer grant not found")
+	}
+	return s.GetPeerGrant(ctx, grantID)
+}
+
+func (s *Store) RevokeAllPeerGrants(ctx context.Context, peerID, actor string, at time.Time) error {
+	atStr := sqlite.FormatTime(at)
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+UPDATE a2a_peer_grant
+SET revoked_at = ?, revoked_by = ?, updated_at = ?
+WHERE peer_id = ? AND revoked_at = ''`, atStr, actor, atStr, peerID)
+	if err != nil {
+		return classifyStoreErr("revoke all peer grants", err)
+	}
+	return nil
 }
 
 func classifyStoreErr(op string, err error) error {

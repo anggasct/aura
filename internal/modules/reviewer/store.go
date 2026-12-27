@@ -20,11 +20,13 @@ import (
 const defaultSuggestionArgMaxLength = 4096
 
 type State struct {
-	Paused       bool      `json:"paused"`
-	PausedAt     string    `json:"paused_at,omitempty"`
-	PausedBy     string    `json:"paused_by,omitempty"`
-	LastDigestAt string    `json:"last_digest_at,omitempty"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	Paused            bool      `json:"paused"`
+	PausedAt          string    `json:"paused_at,omitempty"`
+	PausedBy          string    `json:"paused_by,omitempty"`
+	LastDigestAt      string    `json:"last_digest_at,omitempty"`
+	UnavailableSince  string    `json:"unavailable_since,omitempty"`
+	UnavailableReason string    `json:"unavailable_reason,omitempty"`
+	UpdatedAt         time.Time `json:"updated_at"`
 }
 
 type DecisionRecord struct {
@@ -117,9 +119,9 @@ func (s *Store) GetState(ctx context.Context) (State, error) {
 	var paused int
 	var updatedAt string
 	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
-		SELECT paused, paused_at, paused_by, last_digest_at, updated_at
+		SELECT paused, paused_at, paused_by, last_digest_at, unavailable_since, unavailable_reason, updated_at
 		FROM reviewer_state WHERE id = 1`,
-	).Scan(&paused, &st.PausedAt, &st.PausedBy, &st.LastDigestAt, &updatedAt)
+	).Scan(&paused, &st.PausedAt, &st.PausedBy, &st.LastDigestAt, &st.UnavailableSince, &st.UnavailableReason, &updatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return State{}, nil
 	}
@@ -137,22 +139,63 @@ func (s *Store) SetPaused(ctx context.Context, paused bool, actor string, now ti
 	nowStr := fmtTime(now)
 	pausedAt := ""
 	pausedBy := ""
+	unavailableSince := ""
+	unavailableReason := ""
 	if paused {
 		pausedAt = nowStr
 		pausedBy = actor
+		unavailableSince = nowStr
+		unavailableReason = "paused"
 	}
 	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
-		INSERT INTO reviewer_state (id, paused, paused_at, paused_by, last_digest_at, updated_at)
-		VALUES (1, ?, ?, ?, '', ?)
+		INSERT INTO reviewer_state (id, paused, paused_at, paused_by, last_digest_at, unavailable_since, unavailable_reason, updated_at)
+		VALUES (1, ?, ?, ?, '', ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			paused = excluded.paused,
 			paused_at = excluded.paused_at,
 			paused_by = excluded.paused_by,
+			unavailable_since = excluded.unavailable_since,
+			unavailable_reason = excluded.unavailable_reason,
 			updated_at = excluded.updated_at`,
-		boolToInt(paused), pausedAt, pausedBy, nowStr,
+		boolToInt(paused), pausedAt, pausedBy, unavailableSince, unavailableReason, nowStr,
 	)
 	if err != nil {
 		return State{}, wrapStorageErr("update reviewer paused state", err)
+	}
+	return s.GetState(ctx)
+}
+
+func (s *Store) SetUnavailable(ctx context.Context, reason string, now time.Time) (State, error) {
+	nowStr := fmtTime(now)
+	trimmed := strings.TrimSpace(reason)
+	if trimmed == "" {
+		trimmed = "model_error"
+	}
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		INSERT INTO reviewer_state (id, paused, paused_at, paused_by, last_digest_at, unavailable_since, unavailable_reason, updated_at)
+		VALUES (1, 0, '', '', '', ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			unavailable_since = CASE WHEN reviewer_state.unavailable_since = '' THEN excluded.unavailable_since ELSE reviewer_state.unavailable_since END,
+			unavailable_reason = excluded.unavailable_reason,
+			updated_at = excluded.updated_at`,
+		nowStr, trimmed, nowStr,
+	)
+	if err != nil {
+		return State{}, wrapStorageErr("update reviewer unavailable state", err)
+	}
+	return s.GetState(ctx)
+}
+
+func (s *Store) ClearUnavailable(ctx context.Context, now time.Time) (State, error) {
+	nowStr := fmtTime(now)
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE reviewer_state
+		SET unavailable_since = '', unavailable_reason = '', updated_at = ?
+		WHERE id = 1 AND paused = 0 AND (unavailable_since <> '' OR unavailable_reason <> '')`,
+		nowStr,
+	)
+	if err != nil {
+		return State{}, wrapStorageErr("clear reviewer unavailable state", err)
 	}
 	return s.GetState(ctx)
 }
@@ -176,7 +219,7 @@ func (s *Store) SetLastDigestAt(ctx context.Context, now time.Time) error {
 const ruleColumns = `
 	id, owner_id, version, name, description, effect, enabled,
 	scope_json, limits_json, rule_sha256, origin, approved_card_id,
-	expires_at, revoked_at, revoked_reason, created_at, updated_at`
+	expires_at, revoked_at, revoked_reason, sentence, created_at, updated_at`
 
 func scanRule(scanner interface{ Scan(dest ...any) error }) (Rule, error) {
 	var r Rule
@@ -185,7 +228,7 @@ func scanRule(scanner interface{ Scan(dest ...any) error }) (Rule, error) {
 	if err := scanner.Scan(
 		&r.ID, &r.OwnerID, &r.Version, &r.Name, &r.Description, &effectStr, &enabled,
 		&scopeJSON, &limitsJSON, &r.RuleSHA256, &originStr, &r.ApprovedCardID,
-		&r.ExpiresAt, &r.RevokedAt, &r.RevokedReason, &createdAt, &updatedAt,
+		&r.ExpiresAt, &r.RevokedAt, &r.RevokedReason, &r.Sentence, &createdAt, &updatedAt,
 	); err != nil {
 		return Rule{}, err
 	}
@@ -204,6 +247,9 @@ func scanRule(scanner interface{ Scan(dest ...any) error }) (Rule, error) {
 	}
 	if r.UpdatedAt, err = parseTime(updatedAt); err != nil {
 		return Rule{}, fmt.Errorf("reviewer: parse rule updated_at: %w", err)
+	}
+	if strings.TrimSpace(r.Sentence) == "" {
+		r.Sentence = RenderRuleSentence(&r)
 	}
 	return r, nil
 }
@@ -232,6 +278,9 @@ func (s *Store) CreateRule(ctx context.Context, rule *Rule, actor string, now ti
 	if rule.ExpiresAt == "" && rule.Limits.ExpiresAt != "" {
 		rule.ExpiresAt = rule.Limits.ExpiresAt
 	}
+	if strings.TrimSpace(rule.Sentence) == "" {
+		rule.Sentence = RenderRuleSentence(rule)
+	}
 	digest, err := ComputeRuleSHA256(rule.Effect, &rule.Scope, &rule.Limits)
 	if err != nil {
 		return Rule{}, err
@@ -259,11 +308,11 @@ func (s *Store) CreateRule(ctx context.Context, rule *Rule, actor string, now ti
 			INSERT INTO reviewer_rule (
 				id, owner_id, version, name, description, effect, enabled,
 				scope_json, limits_json, rule_sha256, origin, approved_card_id,
-				expires_at, revoked_at, revoked_reason, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?)`,
+				expires_at, revoked_at, revoked_reason, sentence, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?)`,
 			rule.ID, rule.OwnerID, rule.Version, strings.TrimSpace(rule.Name), strings.TrimSpace(rule.Description),
 			string(rule.Effect), 1, string(scopeJSON), string(limitsJSON), rule.RuleSHA256,
-			string(rule.Origin), rule.ApprovedCardID, rule.ExpiresAt, fmtTime(rule.CreatedAt), fmtTime(rule.UpdatedAt),
+			string(rule.Origin), rule.ApprovedCardID, rule.ExpiresAt, rule.Sentence, fmtTime(rule.CreatedAt), fmtTime(rule.UpdatedAt),
 		)
 		if execErr != nil {
 			if fault.HasCode(sqlite.Classify(execErr), sqlite.ErrorCodeConstraintUnique) ||
@@ -332,16 +381,20 @@ func (s *Store) UpdateRule(ctx context.Context, rule *Rule, actor string, now ti
 		if expiresAt == "" && rule.Limits.ExpiresAt != "" {
 			expiresAt = rule.Limits.ExpiresAt
 		}
+		sentence := strings.TrimSpace(rule.Sentence)
+		if sentence == "" {
+			sentence = RenderRuleSentence(rule)
+		}
 		nowUTC := now.UTC()
 		_, err = q.ExecContext(ctx, `
 			UPDATE reviewer_rule
 			SET version = ?, name = ?, description = ?, effect = ?, enabled = ?,
 			    scope_json = ?, limits_json = ?, rule_sha256 = ?,
-			    approved_card_id = ?, expires_at = ?, updated_at = ?
+			    approved_card_id = ?, expires_at = ?, sentence = ?, updated_at = ?
 			WHERE id = ?`,
 			nextVersion, strings.TrimSpace(rule.Name), strings.TrimSpace(rule.Description),
 			string(rule.Effect), boolToInt(rule.Enabled), string(scopeJSON), string(limitsJSON),
-			digest, rule.ApprovedCardID, expiresAt, fmtTime(nowUTC), rule.ID,
+			digest, rule.ApprovedCardID, expiresAt, sentence, fmtTime(nowUTC), rule.ID,
 		)
 		if err != nil {
 			return wrapStorageErr("update reviewer rule", err)
@@ -368,6 +421,7 @@ func (s *Store) UpdateRule(ctx context.Context, rule *Rule, actor string, now ti
 		updated.RuleSHA256 = digest
 		updated.ApprovedCardID = rule.ApprovedCardID
 		updated.ExpiresAt = expiresAt
+		updated.Sentence = sentence
 		updated.UpdatedAt = nowUTC
 		return nil
 	})
@@ -867,8 +921,10 @@ func (s *Store) RecordApprovalPattern(ctx context.Context, patternKey, toolName,
 			if existingStatus == "pending" || existingStatus == "accepted" {
 				return nil
 			}
-			if cooldownUntil != "" && cooldownUntil > nowStr {
-				return nil
+			if cooldownUntil != "" {
+				if exp, pErr := parseTime(cooldownUntil); pErr == nil && exp.After(now.UTC()) {
+					return nil
+				}
 			}
 			_, updErr := q.ExecContext(ctx, `
 				UPDATE reviewer_suggestion
@@ -1046,6 +1102,85 @@ func (s *Store) findMatchingPendingSuggestionID(ctx context.Context, rule *Rule)
 		return "", wrapStorageErr("iterate pending reviewer suggestions", err)
 	}
 	return "", nil
+}
+
+func (s *Store) GetSuggestion(ctx context.Context, id string) (Suggestion, bool, error) {
+	if strings.TrimSpace(id) == "" {
+		return Suggestion{}, false, errf(ErrorCodeInvalidArgument, "reviewer: suggestion id must not be empty")
+	}
+	var sug Suggestion
+	var createdAt, updatedAt string
+	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+		SELECT id, pattern_key, status, draft_name, draft_description,
+		       draft_scope_json, draft_limits_json, evidence_count,
+		       cooldown_until, accepted_rule_id, created_at, updated_at
+		FROM reviewer_suggestion WHERE id = ?`, id).Scan(
+		&sug.ID, &sug.PatternKey, &sug.Status, &sug.DraftName, &sug.DraftDescription,
+		&sug.DraftScopeJSON, &sug.DraftLimitsJSON, &sug.EvidenceCount,
+		&sug.CooldownUntil, &sug.AcceptedRuleID, &createdAt, &updatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Suggestion{}, false, nil
+	}
+	if err != nil {
+		return Suggestion{}, false, wrapStorageErr("get reviewer suggestion", err)
+	}
+	if ts, pErr := parseTime(createdAt); pErr == nil {
+		sug.CreatedAt = ts
+	}
+	if ts, pErr := parseTime(updatedAt); pErr == nil {
+		sug.UpdatedAt = ts
+	}
+	return sug, true, nil
+}
+
+func (s *Store) MarkSuggestionAccepted(ctx context.Context, id, ruleID string, now time.Time) error {
+	if strings.TrimSpace(id) == "" || strings.TrimSpace(ruleID) == "" {
+		return errf(ErrorCodeInvalidArgument, "reviewer: suggestion id and rule id are required")
+	}
+	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE reviewer_suggestion
+		SET status = 'accepted', accepted_rule_id = ?, updated_at = ?
+		WHERE id = ? AND status = 'pending'`,
+		ruleID, fmtTime(now), id,
+	)
+	if err != nil {
+		return wrapStorageErr("accept reviewer suggestion", err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return errf(ErrorCodeConflict, "reviewer: suggestion %q is not pending", id)
+	}
+	return nil
+}
+
+func (s *Store) RecentApprovedTargetCounts(ctx context.Context, since time.Time) (map[string]int, error) {
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT tool_name, operation_id, approval_count
+		FROM reviewer_approval_pattern
+		WHERE last_seen_at >= ?`, fmtTime(since))
+	if err != nil {
+		return nil, wrapStorageErr("list recent approval target counts", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string]int{}
+	for rows.Next() {
+		var toolName, opID string
+		var count int
+		if err := rows.Scan(&toolName, &opID, &count); err != nil {
+			return nil, wrapStorageErr("scan recent approval target count", err)
+		}
+		if toolName != "" {
+			out[toolName] += count
+		}
+		if opID != "" && opID != toolName {
+			out[opID] += count
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, wrapStorageErr("iterate recent approval target counts", err)
+	}
+	return out, nil
 }
 
 func (s *Store) DismissSuggestion(ctx context.Context, id string, cooldownDays int, now time.Time) error {

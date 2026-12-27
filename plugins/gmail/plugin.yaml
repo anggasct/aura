@@ -25,6 +25,7 @@ tools:
   - name: send
     description: Send a message from the mailbox, optionally as a reply to an existing message.
     tier: effect
+    action_category: message
     scopes:
       - https://www.googleapis.com/auth/gmail.compose
     display: [to, cc, subject, reply_to_id, body]

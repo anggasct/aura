@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"math"
 	"net/url"
 	"strings"
 
@@ -35,15 +36,27 @@ func (g *ToolBrokerPreGate) EvaluatePreGate(ctx context.Context, req *toolbroker
 			Reason:        "constitution pre-gate is not initialized",
 		}, errorf(ErrorCodeUnavailable, "constitution pre-gate is not initialized")
 	}
-	act := buildActionContext(g.ownerID, req, def)
-	verdict, err := g.service.Evaluate(ctx, act)
+	return g.evaluateFailClosed(ctx, req, def), nil
+}
+
+func (g *ToolBrokerPreGate) evaluateFailClosed(ctx context.Context, req *toolbroker.ToolRequest, def *tools.Definition) toolbroker.PreGateDecision {
+	act, prepErr := g.buildActionContext(ctx, g.ownerID, req, def)
+	if prepErr != nil {
+		return toolbroker.PreGateDecision{
+			Outcome:       toolbroker.PreGateDeny,
+			MaxTrustLevel: toolbroker.TrustLevelL0,
+			ReasonCode:    string(ErrorCodeDenied),
+			Reason:        prepErr.Error(),
+		}
+	}
+	verdict, err := g.service.Evaluate(ctx, &act)
 	if err != nil {
-		return toolbroker.PreGateDecision{ //nolint:nilerr // fail-closed deny decision carries reason
+		return toolbroker.PreGateDecision{
 			Outcome:       toolbroker.PreGateDeny,
 			MaxTrustLevel: toolbroker.TrustLevelL0,
 			ReasonCode:    verdict.ReasonCode,
 			Reason:        err.Error(),
-		}, nil
+		}
 	}
 	if !verdict.Allowed {
 		return toolbroker.PreGateDecision{
@@ -51,7 +64,7 @@ func (g *ToolBrokerPreGate) EvaluatePreGate(ctx context.Context, req *toolbroker
 			MaxTrustLevel: toolbroker.TrustLevelL0,
 			ReasonCode:    verdict.ReasonCode,
 			Reason:        verdict.ReasonCode,
-		}, nil
+		}
 	}
 	if verdict.RequireFreshBiometric {
 		return toolbroker.PreGateDecision{
@@ -59,34 +72,34 @@ func (g *ToolBrokerPreGate) EvaluatePreGate(ctx context.Context, req *toolbroker
 			MaxTrustLevel: toolbroker.TrustLevelL0,
 			ReasonCode:    verdict.ReasonCode,
 			Reason:        verdict.ReasonCode,
-		}, nil
+		}
 	}
 
 	hasConst, err := g.service.HasActiveConstitution(ctx, act.OwnerID)
 	if err != nil {
-		return toolbroker.PreGateDecision{ //nolint:nilerr // fail-closed deny decision carries reason
+		return toolbroker.PreGateDecision{
 			Outcome:       toolbroker.PreGateDeny,
 			MaxTrustLevel: toolbroker.TrustLevelL0,
 			ReasonCode:    string(ErrorCodeRollbackDetected),
 			Reason:        err.Error(),
-		}, nil
+		}
 	}
 	if !hasConst {
 		return toolbroker.PreGateDecision{
 			Outcome:       toolbroker.PreGateAllow,
 			MaxTrustLevel: toolbroker.TrustLevelL2,
 			ReasonCode:    verdict.ReasonCode,
-		}, nil
+		}
 	}
 
 	effLevel, err := g.service.EffectiveTrustLevel(ctx, act.OwnerID, act.OperationClass, act.Risk, act.Tainted, act.ExternalSink)
 	if err != nil {
-		return toolbroker.PreGateDecision{ //nolint:nilerr // fail-closed deny decision carries reason
+		return toolbroker.PreGateDecision{
 			Outcome:       toolbroker.PreGateDeny,
 			MaxTrustLevel: toolbroker.TrustLevelL0,
 			ReasonCode:    string(ErrorCodeRollbackDetected),
 			Reason:        err.Error(),
-		}, nil
+		}
 	}
 	maxTrust := toolbroker.TrustLevelL0
 	switch effLevel {
@@ -99,10 +112,10 @@ func (g *ToolBrokerPreGate) EvaluatePreGate(ctx context.Context, req *toolbroker
 		Outcome:       toolbroker.PreGateAllow,
 		MaxTrustLevel: maxTrust,
 		ReasonCode:    verdict.ReasonCode,
-	}, nil
+	}
 }
 
-func buildActionContext(ownerID string, req *toolbroker.ToolRequest, def *tools.Definition) ActionContext {
+func (g *ToolBrokerPreGate) buildActionContext(ctx context.Context, ownerID string, req *toolbroker.ToolRequest, def *tools.Definition) (ActionContext, error) {
 	act := ActionContext{
 		OwnerID: ownerID,
 	}
@@ -113,12 +126,114 @@ func buildActionContext(ownerID string, req *toolbroker.ToolRequest, def *tools.
 	}
 	if def != nil {
 		act.OperationID = cmp.Or(strings.TrimSpace(def.Operation), strings.TrimSpace(def.Name))
-		act.OperationClass = act.OperationID
+		act.OperationClass = tools.CanonicalOperationClass(def)
 		act.Risk = string(def.Risk)
 		act.ReachesNetwork = def.ReachesNetwork
 		act.ExternalSink = def.IsExternalSink()
+		if IsOutboundCommunicationTool(def) {
+			act.IsOutboundComm = true
+			var rawArgs []byte
+			if req != nil {
+				rawArgs = req.Arguments
+			}
+			extracted := ExtractRecipients(def, rawArgs)
+			act.Recipients = extracted.Recipients
+			act.RecipientUnverifiable = extracted.Unverifiable
+			act.GroupMembershipUnknown = extracted.GroupMembershipUnknown
+			if act.Recipient == "" && len(extracted.Recipients) > 0 {
+				act.Recipient = extracted.Recipients[0]
+			}
+		}
+		if err := g.enrichPurchaseSpend(ctx, ownerID, req, def, &act); err != nil {
+			return ActionContext{}, err
+		}
 	}
-	return act
+	return act, nil
+}
+
+func (g *ToolBrokerPreGate) enrichPurchaseSpend(ctx context.Context, ownerID string, req *toolbroker.ToolRequest, def *tools.Definition, act *ActionContext) error {
+	if def == nil || req == nil {
+		return nil
+	}
+	op := strings.ToLower(strings.TrimSpace(def.Operation))
+	name := strings.ToLower(strings.TrimSpace(def.Name))
+	isCheckout := op == "purchases.checkout" || name == "aura_purchases_checkout"
+	isPrepare := op == "purchases.prepare" || name == "aura_purchases_prepare"
+	if !isCheckout && !isPrepare && def.ActionCategory != tools.ActionCategoryPurchase {
+		return nil
+	}
+	var m map[string]any
+	if len(req.Arguments) > 0 {
+		_ = json.Unmarshal(req.Arguments, &m)
+	}
+	if isCheckout {
+		act.IsPurchaseAction = true
+		orderID, _ := m["order_id"].(string)
+		orderID = strings.TrimSpace(orderID)
+		act.PurchaseOrderID = orderID
+		if g.service != nil && g.service.purchaseSpend != nil && orderID != "" {
+			quote, err := g.service.purchaseSpend.ResolveOrderSpend(ctx, ownerID, orderID)
+			if err != nil {
+				limits, hasLimits, lErr := g.service.ActiveSpendLimits(ctx, ownerID)
+				if lErr != nil {
+					return lErr
+				}
+				if hasLimits && limits.HasAnyLimit() {
+					return wrapError(ErrorCodeDenied, "failed to resolve purchase order spend ceiling", err)
+				}
+				return nil
+			}
+			act.PurchaseAmountMinor = quote.MaxChargeMinor
+			act.PurchaseCurrency = strings.ToUpper(strings.TrimSpace(quote.Currency))
+		} else if amount, cur, ok := extractMinorSpend(m); ok {
+			act.PurchaseAmountMinor = amount
+			act.PurchaseCurrency = cur
+		}
+		return nil
+	}
+	if isPrepare || def.ActionCategory == tools.ActionCategoryPurchase {
+		if amount, cur, ok := extractMinorSpend(m); ok {
+			act.IsPurchaseAction = true
+			act.PurchaseAmountMinor = amount
+			act.PurchaseCurrency = cur
+		}
+	}
+	return nil
+}
+
+func extractMinorSpend(m map[string]any) (amount int64, currency string, ok bool) {
+	if m == nil {
+		return 0, "", false
+	}
+	cur, _ := m["currency"].(string)
+	cur = strings.ToUpper(strings.TrimSpace(cur))
+	for _, key := range []string{"max_charge_minor", "total_minor", "amount_minor"} {
+		if v, ok := m[key]; ok {
+			if n, okNum := jsonNumberToInt64(v); okNum && n > 0 {
+				return n, cur, true
+			}
+		}
+	}
+	return 0, cur, false
+}
+
+func jsonNumberToInt64(v any) (int64, bool) {
+	switch n := v.(type) {
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) || n > float64(math.MaxInt64) || n < float64(math.MinInt64) {
+			return 0, false
+		}
+		return int64(math.Round(n)), true
+	case int64:
+		return n, true
+	case int:
+		return int64(n), true
+	case json.Number:
+		i, err := n.Int64()
+		return i, err == nil
+	default:
+		return 0, false
+	}
 }
 
 func extractRequestHints(rawArgs []byte, act *ActionContext) {

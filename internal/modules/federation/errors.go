@@ -18,6 +18,9 @@ const (
 	ErrorCodeEgressDenied               ErrorCode = "egress_denied"
 	ErrorCodePayloadTooLarge            ErrorCode = "payload_too_large"
 	ErrorCodePeerCallFailed             ErrorCode = "a2a_peer_call_failed"
+	ErrorCodeAssertionInvalid           ErrorCode = "a2a_assertion_invalid"
+	ErrorCodeGrantRevoked               ErrorCode = "a2a_grant_revoked"
+	ErrorCodeGrantExpired               ErrorCode = "a2a_grant_expired"
 	ErrorCodeStorage                    ErrorCode = "storage_error"
 )
 
