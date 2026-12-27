@@ -166,6 +166,36 @@ func TestPathCanonicalizationAndOverlapRules(t *testing.T) {
 		t.Fatalf("dangling symlink %q resolved to %q, want inside %q", danglingEscape, canonDangling, canonSibling)
 	}
 
+	deepDir := filepath.Join(projA, "a", "b", "c", "d")
+	shallowDir := filepath.Join(projA, "x")
+	for _, dir := range []string{deepDir, shallowDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+	linkUp := filepath.Join(deepDir, "link_up")
+	if err := os.Symlink(shallowDir, linkUp); err != nil {
+		t.Fatalf("symlink link_up: %v", err)
+	}
+	relDangling := filepath.Join(shallowDir, "escape")
+	if err := os.Symlink(filepath.Join("..", "..", "outside", "nope"), relDangling); err != nil {
+		t.Fatalf("symlink escape: %v", err)
+	}
+	canonDepthEscape, err := workspace.CanonicalizePath(filepath.Join(linkUp, "escape"))
+	if err != nil {
+		t.Fatalf("CanonicalizePath(depth-shortening escape): %v", err)
+	}
+	if workspace.IsPathWithin(canonA, canonDepthEscape) {
+		t.Fatalf("relative dangling symlink via depth-shortening symlink resolved to %q, must not be within %q", canonDepthEscape, canonA)
+	}
+	canonOutside, err := workspace.CanonicalizePath(filepath.Join(base, "outside", "nope"))
+	if err != nil {
+		t.Fatalf("CanonicalizePath(expected outside): %v", err)
+	}
+	if canonDepthEscape != canonOutside {
+		t.Fatalf("relative dangling symlink via depth-shortening symlink = %q, want %q", canonDepthEscape, canonOutside)
+	}
+
 	loopA := filepath.Join(projA, "loop-a")
 	loopB := filepath.Join(projA, "loop-b")
 	if err := os.Symlink(loopB, loopA); err != nil {

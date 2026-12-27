@@ -61,7 +61,11 @@ func canonicalizePathHops(clean string, hops int) (string, error) {
 				return "", fault.Wrap(ErrorCodeInvalidArgument, "symlink target could not be read", linkErr)
 			}
 			if !filepath.IsAbs(target) {
-				target = filepath.Join(filepath.Dir(cur), target)
+				parentDir, pErr := filepath.EvalSymlinks(filepath.Dir(cur))
+				if pErr != nil {
+					return "", fault.Wrap(ErrorCodeInvalidArgument, "symlink parent could not be resolved", pErr)
+				}
+				target = filepath.Join(filepath.Clean(parentDir), target)
 			}
 			slices.Reverse(missing)
 			parts := make([]string, 0, 1+len(missing))

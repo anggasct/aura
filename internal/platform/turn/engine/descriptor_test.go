@@ -256,3 +256,22 @@ func TestDurableTurnExecutesWithTheCallersContext(t *testing.T) {
 		t.Error("executor request lost RequireRecall")
 	}
 }
+
+func TestTurnMatchesWorkspaceIncludesConfinedWorkDir(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	other := t.TempDir()
+	req := &turn.TurnRequest{
+		Delegation: &turn.DelegationContext{
+			ChildID:         "c1",
+			Access:          "write",
+			ConfinedWorkDir: dir,
+		},
+	}
+	if !turnMatchesWorkspace(req, dir, "") {
+		t.Fatalf("turnMatchesWorkspace(%q) = false, want true", dir)
+	}
+	if turnMatchesWorkspace(req, other, "") {
+		t.Fatalf("turnMatchesWorkspace(%q) = true, want false", other)
+	}
+}

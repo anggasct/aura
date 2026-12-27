@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 
 	"github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -80,7 +81,8 @@ func (r *Runner) adapt(ctx context.Context, request *toolbroker.ToolRequest, con
 		runCtx, cancel = context.WithDeadline(ctx, request.Deadline)
 		defer cancel()
 	}
-	unconfined := r.unconfined != nil && security.OwnerEligible(request.PrincipalClass, request.Origin) && r.unconfined(ctx, request.PrincipalClass, request.Origin)
+	confinedDelegation := request.Delegation != nil && strings.TrimSpace(request.Delegation.ConfinedWorkDir) != ""
+	unconfined := !confinedDelegation && r.unconfined != nil && security.OwnerEligible(request.PrincipalClass, request.Origin) && r.unconfined(ctx, request.PrincipalClass, request.Origin)
 	outcome, err := r.Execute(runCtx, &Request{Runtime: args.Runtime, Source: args.Source, Stdin: args.Stdin,
 		SessionID: request.SessionID, RequestID: request.RequestID, OutputFiles: args.OutputFiles, Timeout: constraints.Timeout, Unconfined: unconfined})
 	if err != nil {

@@ -85,4 +85,24 @@ func TestCodeExecRoutesToUnconfinedRunnerForOwnerOnly(t *testing.T) {
 	if unconfinedCalls.Load() != 1 || confinedCalls.Load() != 2 {
 		t.Fatalf("webhook calls: unconfined=%d confined=%d, want 1/2", unconfinedCalls.Load(), confinedCalls.Load())
 	}
+
+	if _, err := adapter(t.Context(), &toolbroker.ToolRequest{
+		ToolName:       ToolName,
+		ToolVersion:    toolVersion,
+		PrincipalClass: principal.ClassOwner,
+		Origin:         turn.OriginChild,
+		SessionID:      "sess-4",
+		RequestID:      "req-4",
+		Arguments:      argsJSON,
+		Delegation: &turn.DelegationContext{
+			ChildID:         "c1",
+			Access:          "write",
+			ConfinedWorkDir: t.TempDir(),
+		},
+	}, approval.Constraints{}); err != nil {
+		t.Fatalf("adapter(confined child): %v", err)
+	}
+	if unconfinedCalls.Load() != 1 || confinedCalls.Load() != 3 {
+		t.Fatalf("confined child calls: unconfined=%d confined=%d, want 1/3", unconfinedCalls.Load(), confinedCalls.Load())
+	}
 }
