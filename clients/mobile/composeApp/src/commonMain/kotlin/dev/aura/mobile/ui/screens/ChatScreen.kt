@@ -162,6 +162,8 @@ import dev.aura.mobile.ui.state.RunDetailTab
 import dev.aura.mobile.ui.state.SlashCommandEngine
 import dev.aura.mobile.ui.state.buildChatTimeline
 import dev.aura.mobile.ui.state.computeElapsedSeconds
+import dev.aura.mobile.ui.state.extractDesktopApprovalPreviewArtifactId
+import dev.aura.mobile.ui.state.filterDeduplicatedSessionClarifications
 import dev.aura.mobile.ui.state.formatApprovalBadgeText
 import dev.aura.mobile.ui.state.formatElapsedCompact
 import dev.aura.mobile.ui.state.formatFailureDiagnosticsBundle
@@ -288,11 +290,12 @@ fun ChatScreen(
             runs = state.activity.runs,
         )
     }
-    val sessionClarifications = remember(state.clarifications, state.activeSessionId) {
-        state.clarifications.filter {
-            it.sessionId == state.activeSessionId &&
-                (it.state == "opening" || it.state == "pending")
-        }
+    val sessionClarifications = remember(state.clarifications, state.activeSessionId, state.activeSessionInboxItems) {
+        filterDeduplicatedSessionClarifications(
+            clarifications = state.clarifications,
+            activeSessionId = state.activeSessionId,
+            sessionInboxItems = state.activeSessionInboxItems,
+        )
     }
     val activeCanvasPanels = remember(state.canvasPanels, state.activeSessionId) {
         panelsForSession(state.canvasPanels, state.activeSessionId)
@@ -3757,11 +3760,18 @@ private fun ChatSessionInboxRequestsBlock(
         if (showSharedCard) {
             val primaryItem = sessionInboxItems.first()
             val tokenId = primaryItem.tokenId.ifBlank { primaryItem.id }
-            val previewBytes = state.approvals
-                .firstOrNull { it.tokenId == tokenId }
-                ?.previewArtifactId
-                ?.takeIf { it.isNotBlank() }
-                ?.let { state.attachmentPreviews[it] }
+            val previewArtId = remember(tokenId, state.approvals) {
+                state.approvals
+                    .firstOrNull { it.tokenId == tokenId }
+                    ?.let { extractDesktopApprovalPreviewArtifactId(it) }
+                    .orEmpty()
+            }
+            LaunchedEffect(previewArtId) {
+                if (previewArtId.isNotBlank() && state.attachmentPreviews[previewArtId] == null) {
+                    callbacks.onLoadAttachmentPreview(previewArtId)
+                }
+            }
+            val previewBytes = previewArtId.takeIf { it.isNotBlank() }?.let { state.attachmentPreviews[it] }
             val nowMs = remember(state.inbox.lastSyncedAtMs, sessionInboxItems.size) { currentEpochMillis() }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 InboxItemCard(

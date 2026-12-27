@@ -3,6 +3,7 @@ package dev.aura.mobile.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +38,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -57,7 +60,10 @@ import dev.aura.mobile.ui.state.InboxCardFeedbackState
 import dev.aura.mobile.ui.state.InboxCopy
 import dev.aura.mobile.ui.state.InboxVisibleCopy
 import dev.aura.mobile.ui.state.buildInboxVisibleCopy
+import dev.aura.mobile.ui.state.escapeVisibleInboxDisplayText
+import dev.aura.mobile.ui.state.formatInboxDetailText
 import dev.aura.mobile.ui.state.formatPurchaseButtonLabel
+import dev.aura.mobile.ui.state.sanitizePlainInboxText
 import dev.aura.mobile.ui.theme.AuraColors
 import dev.aura.mobile.ui.theme.AuraIconSize
 import dev.aura.mobile.ui.theme.AuraRadius
@@ -79,7 +85,38 @@ data class InboxItemCardState(
     val fullArgumentsViewed: Boolean = false,
     val fullArgumentsError: String? = null,
     val previewImageBytes: ByteArray? = null,
-)
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is InboxItemCardState) return false
+        return item == other.item &&
+            nowEpochMs == other.nowEpochMs &&
+            disconnected == other.disconnected &&
+            settled == other.settled &&
+            canDecide == other.canDecide &&
+            feedback == other.feedback &&
+            fullArgumentsText == other.fullArgumentsText &&
+            fullArgumentsLoading == other.fullArgumentsLoading &&
+            fullArgumentsViewed == other.fullArgumentsViewed &&
+            fullArgumentsError == other.fullArgumentsError &&
+            (previewImageBytes?.contentEquals(other.previewImageBytes) ?: (other.previewImageBytes == null))
+    }
+
+    override fun hashCode(): Int {
+        var result = item.hashCode()
+        result = 31 * result + nowEpochMs.hashCode()
+        result = 31 * result + disconnected.hashCode()
+        result = 31 * result + settled.hashCode()
+        result = 31 * result + canDecide.hashCode()
+        result = 31 * result + feedback.hashCode()
+        result = 31 * result + (fullArgumentsText?.hashCode() ?: 0)
+        result = 31 * result + fullArgumentsLoading.hashCode()
+        result = 31 * result + fullArgumentsViewed.hashCode()
+        result = 31 * result + (fullArgumentsError?.hashCode() ?: 0)
+        result = 31 * result + (previewImageBytes?.contentHashCode() ?: 0)
+        return result
+    }
+}
 
 @Immutable
 data class InboxItemCardCallbacks(
@@ -125,6 +162,7 @@ fun InboxItemCard(
     cardState: InboxItemCardState,
     callbacks: InboxItemCardCallbacks,
     modifier: Modifier = Modifier,
+    headingFocusRequester: FocusRequester? = null,
 ) {
     val c = LocalAuraColors.current
     val item = cardState.item
@@ -160,6 +198,7 @@ fun InboxItemCard(
             copy = copy,
             isProblem = isProblem,
             colors = c,
+            headingFocusRequester = headingFocusRequester,
         )
 
         InboxCardStatusBanners(
@@ -212,6 +251,7 @@ private fun InboxCardHeader(
     copy: InboxVisibleCopy,
     isProblem: Boolean,
     colors: AuraColors,
+    headingFocusRequester: FocusRequester? = null,
 ) {
     val iconTint = when {
         isProblem -> colors.danger
@@ -235,11 +275,19 @@ private fun InboxCardHeader(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+            val headingMod = if (headingFocusRequester != null) {
+                Modifier
+                    .focusRequester(headingFocusRequester)
+                    .focusable()
+                    .semantics { heading() }
+            } else {
+                Modifier.semantics { heading() }
+            }
             Text(
                 text = copy.title,
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.ink,
-                modifier = Modifier.semantics { heading() },
+                modifier = headingMod,
             )
             if (copy.provenanceLine.isNotBlank()) {
                 Text(
@@ -509,6 +557,11 @@ private fun InboxDeviceDetailsBlock(
 ) {
     val dev = item.device ?: return
     val mono = LocalAuraMonoFont.current
+    val safeMatch = escapeVisibleInboxDisplayText(dev.matchNumber.trim(), 64)
+    val safeAbilities = dev.abilities
+        .map { sanitizePlainInboxText(it, 160) }
+        .filter { it.isNotBlank() }
+    if (safeMatch.isBlank() && safeAbilities.isEmpty()) return
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -517,16 +570,16 @@ private fun InboxDeviceDetailsBlock(
             .padding(AuraSpacing.Md),
         verticalArrangement = Arrangement.spacedBy(AuraSpacing.Xs),
     ) {
-        if (dev.matchNumber.isNotBlank()) {
+        if (safeMatch.isNotBlank()) {
             Text(
-                text = "Match number: ${dev.matchNumber}",
+                text = "Match number: $safeMatch",
                 fontFamily = mono,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.ink,
             )
         }
-        dev.abilities.forEach { ability ->
+        safeAbilities.forEach { ability ->
             Text(
                 text = "• $ability",
                 style = MaterialTheme.typography.bodySmall,
@@ -542,10 +595,14 @@ private fun InboxPurchaseDetailsBlock(
     colors: AuraColors,
 ) {
     val p = item.purchase ?: return
+    val merchant = sanitizePlainInboxText(p.merchant, 120)
+    val amount = sanitizePlainInboxText(p.amount, 40)
+    val currency = sanitizePlainInboxText(p.currency, 16)
+    val destination = sanitizePlainInboxText(p.destination, 120)
     val parts = buildList {
-        if (p.merchant.isNotBlank()) add(p.merchant)
-        if (p.amount.isNotBlank()) add(if (p.currency.isNotBlank()) "${p.currency} ${p.amount}" else p.amount)
-        if (p.destination.isNotBlank()) add(p.destination)
+        if (merchant.isNotBlank()) add(merchant)
+        if (amount.isNotBlank()) add(if (currency.isNotBlank()) "$currency $amount" else amount)
+        if (destination.isNotBlank()) add(destination)
     }
     if (parts.isNotEmpty()) {
         Text(
@@ -564,9 +621,12 @@ private fun InboxFullViewBlock(
     colors: AuraColors,
 ) {
     val mono = LocalAuraMonoFont.current
-    val fullText = cardState.fullArgumentsText ?: cardState.item.fullArguments
+    val rawFullText = cardState.fullArgumentsText ?: cardState.item.fullArguments
+    val escapedFullText = remember(rawFullText) {
+        rawFullText?.let { escapeVisibleInboxDisplayText(it, maxChars = 16_000) }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(AuraSpacing.Sm)) {
-        if (!cardState.fullArgumentsViewed || fullText.isNullOrBlank()) {
+        if (!cardState.fullArgumentsViewed || escapedFullText.isNullOrBlank()) {
             AuraButton(
                 label = InboxCopy.SHOW_EVERYTHING,
                 style = AuraButtonStyle.Line,
@@ -583,7 +643,7 @@ private fun InboxFullViewBlock(
                 color = colors.danger,
             )
         }
-        if (cardState.fullArgumentsViewed && !fullText.isNullOrBlank()) {
+        if (cardState.fullArgumentsViewed && !escapedFullText.isNullOrBlank()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -594,7 +654,7 @@ private fun InboxFullViewBlock(
             ) {
                 SelectionContainer {
                     Text(
-                        text = fullText,
+                        text = escapedFullText,
                         fontFamily = mono,
                         fontSize = 12.sp,
                         lineHeight = 18.sp,
@@ -606,7 +666,7 @@ private fun InboxFullViewBlock(
                 label = "Copy",
                 style = AuraButtonStyle.Ghost,
                 size = AuraButtonSize.Row,
-                onClick = { onCopyText(fullText) },
+                onClick = { onCopyText(escapedFullText) },
             )
         }
     }
@@ -1166,10 +1226,11 @@ private fun QuestionStepOptionsBlock(
     onOtherTextChange: (String) -> Unit,
     colors: AuraColors,
 ) {
+    val cleanPrompt = sanitizePlainInboxText(step.prompt, 400)
     Column(verticalArrangement = Arrangement.spacedBy(AuraSpacing.Sm)) {
-        if (step.prompt.isNotBlank()) {
+        if (cleanPrompt.isNotBlank()) {
             Text(
-                text = step.prompt,
+                text = cleanPrompt,
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                 color = colors.ink,
             )
@@ -1177,6 +1238,8 @@ private fun QuestionStepOptionsBlock(
         step.options.forEachIndexed { optIdx, opt ->
             val checked = opt.label in selected
             val recommended = step.recommendedIndex == optIdx
+            val cleanLabel = sanitizePlainInboxText(opt.label, 240).ifBlank { escapeVisibleInboxDisplayText(opt.label, 240) }
+            val cleanDescription = sanitizePlainInboxText(opt.description, 400)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1201,13 +1264,13 @@ private fun QuestionStepOptionsBlock(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (recommended) "${opt.label} (Recommended)" else opt.label,
+                        text = if (recommended) "$cleanLabel (Recommended)" else cleanLabel,
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                         color = colors.ink,
                     )
-                    if (opt.description.isNotBlank()) {
+                    if (cleanDescription.isNotBlank()) {
                         Text(
-                            text = opt.description,
+                            text = cleanDescription,
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.ink2,
                         )
@@ -1397,6 +1460,9 @@ private fun GoalActionsBlock(
     colors: AuraColors,
 ) {
     val isPausedBudget = item.goal?.status == "paused_budget"
+    val cleanGoalSummary = remember(item.goal?.summary) {
+        formatInboxDetailText(item.goal?.summary.orEmpty(), 2000)
+    }
     var showingPlan by remember(item.stableKey) { mutableStateOf(false) }
     var budgetText by remember(item.stableKey) {
         val current = ((item.goal?.budgetMicros ?: 5_000_000L) / 1_000_000L).coerceAtLeast(1L)
@@ -1412,7 +1478,7 @@ private fun GoalActionsBlock(
                 keyboardType = KeyboardType.Number,
                 colors = colors,
             )
-        } else if (showingPlan && !item.goal?.summary.isNullOrBlank()) {
+        } else if (showingPlan && cleanGoalSummary.isNotBlank()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1421,7 +1487,7 @@ private fun GoalActionsBlock(
                     .padding(AuraSpacing.Md),
             ) {
                 Text(
-                    text = item.goal?.summary.orEmpty(),
+                    text = cleanGoalSummary,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.ink2,
                 )
@@ -1458,7 +1524,7 @@ private fun GoalActionsBlock(
                     if (isPausedBudget) {
                         val usd = budgetText.trim().toDoubleOrNull()?.coerceAtLeast(1.0) ?: 10.0
                         onApprove(usd)
-                    } else if (!showingPlan && !item.goal?.summary.isNullOrBlank()) {
+                    } else if (!showingPlan && cleanGoalSummary.isNotBlank()) {
                         showingPlan = true
                     } else {
                         onApprove(null)
@@ -1482,7 +1548,10 @@ private fun ImprovementActionsBlock(
     colors: AuraColors,
 ) {
     var showingChange by remember(item.stableKey) { mutableStateOf(false) }
-    val rationale = item.improvement?.rationale.orEmpty().trim()
+    val rationale = remember(item.improvement?.rationale) {
+        formatInboxDetailText(item.improvement?.rationale.orEmpty(), 2000)
+    }
+    val allowStepActive = showingChange || rationale.isBlank()
     Column(verticalArrangement = Arrangement.spacedBy(AuraSpacing.Sm)) {
         if (showingChange && rationale.isNotBlank()) {
             Box(
@@ -1514,16 +1583,20 @@ private fun ImprovementActionsBlock(
                 modifier = Modifier.weight(1f),
             )
             AuraButton(
-                label = if (showingChange || rationale.isBlank()) "Allow" else "See the change",
+                label = if (allowStepActive) "Allow" else "See the change",
                 style = AuraButtonStyle.Solid,
                 size = AuraButtonSize.Card,
                 busy = busy,
                 busyLabel = "Saving…",
-                disabled = if (showingChange || rationale.isBlank()) allowDisabled else disabled,
-                disabledReason = offlineReason,
+                disabled = if (allowStepActive) allowDisabled else disabled,
+                disabledReason = offlineReason ?: if (allowStepActive && allowDisabled && !disabled) {
+                    InboxCopy.OPEN_SHOW_EVERYTHING_FIRST
+                } else {
+                    null
+                },
                 fullWidth = true,
                 onClick = {
-                    if (!showingChange && rationale.isNotBlank()) {
+                    if (!allowStepActive) {
                         showingChange = true
                     } else {
                         onApprove()

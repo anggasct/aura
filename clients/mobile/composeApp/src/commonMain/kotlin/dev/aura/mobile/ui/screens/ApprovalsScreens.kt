@@ -373,7 +373,7 @@ fun ApprovalsInboxScreen(
                                         color = c.ink3,
                                     )
                                     AuraActionButton(
-                                        label = "Continue in Chat",
+                                        label = "Ask about it",
                                         variant = AuraButtonVariant.Primary,
                                         dense = true,
                                         onClick = { onContinueBroadcastInChat(item) },

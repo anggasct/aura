@@ -79,6 +79,8 @@ class OperationCoordinator(
         preview: OperationPreviewView,
         sessionId: String? = null,
         forceRefreshChallenge: Boolean = false,
+        promptTitle: String? = null,
+        promptSubtitle: String? = null,
     ): OperationExecuteOutcome {
         val paired = requireNotNull(credentialStore.load()) { "device not paired" }
         val unlockProof = if (preview.unlockRequired) {
@@ -103,15 +105,14 @@ class OperationCoordinator(
                 previewDigest = challenge.previewDigest,
                 nonce = challenge.nonce,
             )
-            val riskLabel = when (preview.risk) {
-                "trust_grant" -> "Permission grant"
-                "destructive" -> "Destructive action"
-                else -> preview.risk
-            }
+            val resolvedTitle = promptTitle?.trim()?.takeIf { it.isNotEmpty() }
+                ?: defaultUnlockPromptTitle(preview.operationId)
+            val resolvedSubtitle = promptSubtitle?.trim()?.takeIf { it.isNotEmpty() }
+                ?: defaultUnlockPromptSubtitle(preview.risk)
             val sig = hardwareKeyStore.signApprovalUnlock(
                 canonicalMessage = canonicalBytes,
-                promptTitle = "Confirm ${preview.operationId}",
-                promptSubtitle = "Verify hardware unlock proof ($riskLabel)",
+                promptTitle = resolvedTitle,
+                promptSubtitle = resolvedSubtitle,
             )
             UnlockProof(
                 nonce = challenge.nonce,
@@ -134,6 +135,29 @@ class OperationCoordinator(
             ),
             idempotencyKey = key,
         )
+    }
+
+    private fun defaultUnlockPromptTitle(operationId: String): String = when (operationId) {
+        "sessions.rewind" -> "Go back to before this"
+        "pairing.approve" -> "Allow guest"
+        "goals.approve" -> "Start goal"
+        "goals.cancel" -> "Stop goal"
+        "improve.decide" -> "Confirm improvement"
+        "workflow.approve", "workflow.proposal.approve" -> "Approve routine"
+        else -> {
+            val words = operationId
+                .split('.', '_', '-')
+                .filter { it.isNotBlank() }
+                .joinToString(" ")
+                .replaceFirstChar { it.uppercase() }
+            if (words.isNotBlank()) "Confirm $words" else "Confirm action"
+        }
+    }
+
+    private fun defaultUnlockPromptSubtitle(risk: String): String = when (risk) {
+        "trust_grant" -> "Confirm granting this permission"
+        "destructive" -> "Confirm this change"
+        else -> "Confirm to continue"
     }
 
     internal fun isChallengeExpired(expiresAtIso: String, nowEpochMs: Long): Boolean {

@@ -440,15 +440,15 @@ private fun VoiceOverlayTopSection(
                 }
             }
 
-            if (state.openApprovalsCount > 0 || state.activeCanvasCount > 0) {
+            if (state.inboxNeedsBadgeCount > 0 || state.activeCanvasCount > 0) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (state.openApprovalsCount > 0) {
+                    if (state.inboxNeedsBadgeCount > 0) {
                         ContinuityBadge(
                             icon = AuraIcons.Shield,
-                            label = formatApprovalCountLabel(state.openApprovalsCount),
+                            label = formatApprovalCountLabel(state.inboxNeedsBadgeCount),
                             accent = c.warn,
                             bg = c.warnBg,
                             onClick = callbacks.onInspectApproval,
@@ -574,7 +574,7 @@ private fun VoiceOverlayCenterStage(
                     talkPhase = talk.phase,
                     isPlaybackActive = talk.isSpeaking || talk.deviceTtsSpeaking,
                     activeWorkerCount = talk.activeWorkers.size + if (talk.workRunning && talk.activeWorkers.isEmpty()) 1 else 0,
-                    pendingApprovalCount = state.openApprovalsCount,
+                    pendingApprovalCount = state.inboxNeedsBadgeCount,
                     hasActiveError = !talk.lastError.isNullOrBlank(),
                 ),
             )

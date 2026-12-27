@@ -47,14 +47,18 @@ import dev.aura.mobile.security.UnlockSignature
 import dev.aura.mobile.storage.AuraLocalStore
 import dev.aura.mobile.storage.OutboxMessage
 import dev.aura.mobile.storage.OutboxState
+import dev.aura.mobile.ui.components.InboxItemCardState
 import dev.aura.mobile.ui.state.AppRoute
 import dev.aura.mobile.ui.state.AuraAppController
 import dev.aura.mobile.ui.state.InboxAskAboutDraft
 import dev.aura.mobile.ui.state.InboxCopy
 import dev.aura.mobile.ui.state.InboxTab
 import dev.aura.mobile.ui.state.buildInboxVisibleCopy
+import dev.aura.mobile.ui.state.escapeVisibleInboxDisplayText
+import dev.aura.mobile.ui.state.filterDeduplicatedSessionClarifications
 import dev.aura.mobile.ui.state.formatDoneHeadline
 import dev.aura.mobile.ui.state.formatDoneMetaLine
+import dev.aura.mobile.ui.state.formatInboxClockOrDate
 import dev.aura.mobile.ui.state.formatInboxEpochClock
 import dev.aura.mobile.ui.state.formatPurchaseButtonLabel
 import dev.aura.mobile.ui.state.formatReviewerAdvisoryLine
@@ -357,7 +361,7 @@ class InboxMobileTest {
 
         val jsonLeakedItem = items.first().copy(summary = """{"cmd":"rm -rf /tmp/x"}""", title = "Clarification for handoff tok_secret99")
         val cleanedJsonCopy = buildInboxVisibleCopy(jsonLeakedItem, nowMs)
-        assertEquals("", cleanedJsonCopy.detail)
+        assertEquals("Command: rm -rf /tmp/x", cleanedJsonCopy.detail)
         renderedTexts += listOf(cleanedJsonCopy.title, cleanedJsonCopy.detail)
 
         renderedTexts += listOf(
@@ -460,7 +464,21 @@ class InboxMobileTest {
                             }
                         }
                         path == "/v1/app/operations/sessions.rewind/preview" -> respond(
-                            """{"operation_id":"sessions.rewind","request_digest":"${"a".repeat(64)}","preview_digest":"${"b".repeat(64)}","unlock_required":false}""",
+                            """{
+                                "operation_id":"sessions.rewind",
+                                "request_digest":"${"a".repeat(64)}",
+                                "preview_digest":"${"b".repeat(64)}",
+                                "risk":"destructive",
+                                "unlock_required":true,
+                                "unlock_challenge":{
+                                    "nonce":"0123456789abcdef0123456789abcdef",
+                                    "operation_id":"sessions.rewind",
+                                    "device_id":"dev1",
+                                    "request_digest":"${"a".repeat(64)}",
+                                    "preview_digest":"${"b".repeat(64)}",
+                                    "expires_at":"2026-12-26T10:00:00Z"
+                                }
+                            }""".trimIndent(),
                             HttpStatusCode.OK,
                             jsonHeaders,
                         )
@@ -472,6 +490,8 @@ class InboxMobileTest {
                                     HttpStatusCode.OK,
                                     jsonHeaders,
                                 )
+                            } else if (!body.contains("\"unlock_proof\"")) {
+                                respond("""{"error":{"code":"unlock_proof_required","message":"unlock proof required"}}""", HttpStatusCode.Forbidden, jsonHeaders)
                             } else if (rewindConfirmStatus != HttpStatusCode.OK) {
                                 respond("""{"error":{"code":"$rewindConfirmCode","message":"conflict"}}""", rewindConfirmStatus, jsonHeaders)
                             } else {
@@ -491,10 +511,17 @@ class InboxMobileTest {
         val keys = ToggleCancelKeys { cancelBiometrics }
         val (controller, realtime, _) = buildController(engine, local, keys, capabilities = listOf("chat", "approvals"))
 
-        // Offline snapshot hydrated on boot
+        // Offline snapshot hydrated on boot & local-time formatting works across timezones
         controller.start()
         runCurrent()
-        assertEquals("09:20", formatInboxEpochClock(1_798_276_800_000L))
+        assertEquals("09:20", formatInboxEpochClock(1_798_276_800_000L, tzOffsetMs = 0L))
+        assertEquals("16:20", formatInboxEpochClock(1_798_276_800_000L, tzOffsetMs = 7 * 3_600_000L))
+        assertEquals("04:20", formatInboxEpochClock(1_798_276_800_000L, tzOffsetMs = -5 * 3_600_000L))
+        // Midnight crossing in UTC+7: 2026-12-26T20:15:00Z is 27 Dec 03:15 local
+        assertEquals(
+            "27 Dec 03:15",
+            formatInboxClockOrDate("2026-12-26T20:15:00Z", nowEpochMs = 0L) { 7 * 3_600_000L },
+        )
         assertTrue(InboxCopy.offlineDetail("14:20").contains("14:20"))
 
         // Partial source missing + deleted chat
@@ -572,9 +599,30 @@ class InboxMobileTest {
         assertNull(controller.state.value.inbox.rewindPreview)
         assertEquals("cp_safety_1", controller.state.value.inbox.rewindUndo?.safetyCheckpointId)
 
+        // Undo rewind handles biometric cancellation and 409 rewind_conflict cleanly
+        cancelBiometrics = true
+        controller.undoInboxRewind()
+        runCurrent()
+        assertEquals(InboxCopy.CONFIRMATION_CANCELLED, controller.state.value.inbox.rewindUndo?.error)
+        cancelBiometrics = false
+
+        rewindConfirmStatus = HttpStatusCode.Conflict
+        rewindConfirmCode = "rewind_conflict"
+        controller.undoInboxRewind()
+        runCurrent()
+        assertEquals(InboxCopy.REWIND_CONFLICT, controller.state.value.inbox.rewindUndo?.error)
+
+        rewindConfirmStatus = HttpStatusCode.OK
         controller.undoInboxRewind()
         runCurrent()
         assertNull(controller.state.value.inbox.rewindUndo)
+
+        // Plain-language biometric prompts verified (no raw operation IDs or technical unlock jargon)
+        assertTrue(keys.recordedPrompts.isNotEmpty())
+        for ((title, subtitle) in keys.recordedPrompts) {
+            assertFalse(title.contains("sessions.rewind"), "Raw op ID leaked in promptTitle: $title")
+            assertFalse(subtitle.contains("hardware unlock proof", ignoreCase = true), "Technical subtitle leaked: $subtitle")
+        }
 
         // Read-only phone without CapabilityApprovals -> "Decide this on your computer", badge == 0
         inboxMode = "forbidden"
@@ -874,6 +922,16 @@ class InboxMobileTest {
     fun allKindActionsFullViewGuardInsteadFollowUpUnsureUnlockAndStandingRevocationWork() = runTest(UnconfinedTestDispatcher()) {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val calledEndpoints = mutableListOf<Pair<String, String>>()
+        val unlockRequiredOps = setOf(
+            "pairing.approve",
+            "goals.approve",
+            "goals.cancel",
+            "improve.decide",
+            "workflow.proposal.approve",
+            "workflow.approve",
+            "sessions.rewind",
+        )
+        var inboxNeedsEmptyAfterUnsure = false
 
         val engine = MockEngine(
             MockEngineConfig().apply {
@@ -886,7 +944,15 @@ class InboxMobileTest {
                         path == "/v1/app/sessions" -> respond("""{"sessions":[]}""", HttpStatusCode.OK, jsonHeaders)
                         path == "/v1/app/approvals" -> respond("""{"approvals":[]}""", HttpStatusCode.OK, jsonHeaders)
                         path == "/v1/app/clarifications" -> respond("""{"clarifications":[]}""", HttpStatusCode.OK, jsonHeaders)
-                        path == "/v1/app/inbox" -> respond("""{"view":"needs","needs":12,"updates_unseen":0,"items":[]}""", HttpStatusCode.OK, jsonHeaders)
+                        path == "/v1/app/inbox" -> respond(
+                            if (inboxNeedsEmptyAfterUnsure) {
+                                """{"view":"needs","needs":0,"updates_unseen":0,"items":[]}"""
+                            } else {
+                                """{"view":"needs","needs":12,"updates_unseen":0,"items":[]}"""
+                            },
+                            HttpStatusCode.OK,
+                            jsonHeaders,
+                        )
                         path == "/v1/app/approvals/tok_perm" -> respond(
                             """{"token_id":"tok_perm","tool_name":"shell_exec","full_arguments":"systemctl --user restart backup.timer --verbose"}""",
                             HttpStatusCode.OK,
@@ -902,11 +968,17 @@ class InboxMobileTest {
                             HttpStatusCode.OK,
                             jsonHeaders,
                         )
-                        path == "/v1/app/inbox/effects/eff_1/mark" -> respond(
-                            """{"resolved":true,"intent_id":"eff_1","state":"failed","succeeded":false,"reason":"owner checked"}""",
-                            HttpStatusCode.OK,
-                            jsonHeaders,
-                        )
+                        path == "/v1/app/inbox/effects/eff_1/mark" -> {
+                            if (!body.contains("\"unlock_proof\"")) {
+                                respond("""{"error":{"code":"unlock_proof_required","message":"unlock proof required"}}""", HttpStatusCode.Forbidden, jsonHeaders)
+                            } else {
+                                respond(
+                                    """{"resolved":true,"intent_id":"eff_1","state":"failed","succeeded":false,"reason":"owner checked"}""",
+                                    HttpStatusCode.OK,
+                                    jsonHeaders,
+                                )
+                            }
+                        }
                         path.endsWith("/answer") -> respond(
                             """{"clarification":{"token_id":"q_1","state":"answered"},"terminal":true}""",
                             HttpStatusCode.OK,
@@ -914,8 +986,14 @@ class InboxMobileTest {
                         )
                         path.endsWith("/preview") -> {
                             val opId = path.removePrefix("/v1/app/operations/").removeSuffix("/preview")
+                            val needsUnlock = opId in unlockRequiredOps
+                            val challengeJson = if (needsUnlock) {
+                                ""","unlock_challenge":{"nonce":"0123456789abcdef0123456789abcdef","operation_id":"$opId","device_id":"dev1","request_digest":"${"a".repeat(64)}","preview_digest":"${"b".repeat(64)}","expires_at":"2026-12-26T10:00:00Z"}"""
+                            } else {
+                                ""
+                            }
                             respond(
-                                """{"operation_id":"$opId","request_digest":"${"a".repeat(64)}","preview_digest":"${"b".repeat(64)}","unlock_required":false}""",
+                                """{"operation_id":"$opId","request_digest":"${"a".repeat(64)}","preview_digest":"${"b".repeat(64)}","risk":"trust_grant","unlock_required":$needsUnlock$challengeJson}""",
                                 HttpStatusCode.OK,
                                 jsonHeaders,
                             )
@@ -925,11 +1003,22 @@ class InboxMobileTest {
                             HttpStatusCode.OK,
                             jsonHeaders,
                         )
-                        path.startsWith("/v1/app/operations/") -> respond(
-                            """{"kind":"operation","operation_id":"ok","data":{"status":"active"}}""",
-                            HttpStatusCode.OK,
-                            jsonHeaders,
-                        )
+                        path.startsWith("/v1/app/operations/") -> {
+                            val opId = path.removePrefix("/v1/app/operations/")
+                            if (opId in unlockRequiredOps && !body.contains("\"unlock_proof\"")) {
+                                respond(
+                                    """{"error":{"code":"unlock_proof_required","message":"unlock proof required for $opId"}}""",
+                                    HttpStatusCode.Forbidden,
+                                    jsonHeaders,
+                                )
+                            } else {
+                                respond(
+                                    """{"kind":"operation","operation_id":"$opId","data":{"status":"active"}}""",
+                                    HttpStatusCode.OK,
+                                    jsonHeaders,
+                                )
+                            }
+                        }
                         path.endsWith("/messages") -> respond(
                             """{"kind":"turn","turn_id":"t_instead","session_id":"main/app/sess1","state":"accepted"}""",
                             HttpStatusCode.Accepted,
@@ -941,14 +1030,35 @@ class InboxMobileTest {
             },
         )
 
-        val (controller, _, _) = buildController(engine, InMemoryLocalStore(), ToggleCancelKeys { false })
+        val keys = ToggleCancelKeys { false }
+        val (controller, _, _) = buildController(engine, InMemoryLocalStore(), keys)
         controller.start()
         runCurrent()
 
         val itemsByKind = sampleAllTwelveOpenKinds().associateBy { it.kind }
 
-        // FullViewRequired: loads full arguments and unlocks Allow
+        // Controller-level FullViewRequired guard rejects approve BEFORE Show everything is loaded
         val perm = itemsByKind.getValue("permission")
+        controller.resolveInboxApproval(perm, "approve")
+        runCurrent()
+        assertFalse(
+            calledEndpoints.any { it.first == "/v1/app/approvals/tok_perm/resolve" },
+            "Approval API must NOT be called before full arguments are viewed",
+        )
+        assertTrue(
+            controller.state.value.inbox.fullArgumentsErrorByTokenId["tok_perm"]?.contains("Show everything") == true,
+        )
+
+        // Controller-level FullViewRequired guard also protects improvement approval
+        val gatedImp = itemsByKind.getValue("improvement").copy(fullViewRequired = true)
+        controller.approveInboxImprovement(gatedImp)
+        runCurrent()
+        assertFalse(calledEndpoints.any { it.first == "/v1/app/operations/improve.decide" })
+        assertTrue(
+            controller.state.value.inbox.fullArgumentsErrorByTokenId["imp_1"]?.contains("Show everything") == true,
+        )
+
+        // FullViewRequired: loads full arguments and unlocks Allow
         controller.loadInboxFullArguments(perm)
         runCurrent()
         assertTrue("tok_perm" in controller.state.value.inbox.fullArgumentsViewedTokenIds)
@@ -964,16 +1074,37 @@ class InboxMobileTest {
         assertNull(controller.state.value.inbox.insteadFollowUp)
         assertTrue(calledEndpoints.any { it.first == "/v1/app/sessions/main/app/sess1/messages" && it.second.contains("Wait until Sunday instead") })
 
-        // Unsure "No, it wasn't": hardware unlock_proof + marks unsureMarkedNotSent (never auto-resends)
+        // Unsure "No, it wasn't": hardware unlock_proof + persistent notice with "Open the chat" survives inbox.changed
+        inboxNeedsEmptyAfterUnsure = true
         controller.markInboxUnsure(itemsByKind.getValue("unsure"), succeeded = false)
         runCurrent()
         val markCall = calledEndpoints.firstOrNull { it.first == "/v1/app/inbox/effects/eff_1/mark" }
         assertNotNull(markCall)
         assertTrue(markCall.second.contains("\"unlock_proof\""))
         assertTrue(markCall.second.contains("\"outcome\":\"failed\""))
-        assertTrue(controller.state.value.inbox.cardFeedback["unsure:eff_1"]?.unsureMarkedNotSent == true)
+        assertEquals("main/app/sess4", controller.state.value.inbox.unsureFollowUp?.sessionId)
+        assertTrue(controller.state.value.inbox.unsureFollowUp?.showOpenChat == true)
 
-        // Guest pairing, Question, Visitor, Team limit, Workflow, Goal, Improvement, Automation
+        controller.handleHubFrame(
+            HubFrame(
+                stream = "system",
+                type = "inbox.changed",
+                payload = buildJsonObject {
+                    put("needs", 0)
+                    put("updates_unseen", 0)
+                },
+            ),
+        )
+        runCurrent()
+        assertEquals(
+            "main/app/sess4",
+            controller.state.value.inbox.unsureFollowUp?.sessionId,
+            "Post-'No, it wasn't' Open the chat notice must survive live inbox.changed refreshes",
+        )
+        controller.dismissUnsureFollowUp()
+        assertNull(controller.state.value.inbox.unsureFollowUp)
+
+        // Guest pairing (must execute with /preview + unlock_proof!), Question, Visitor, Team limit, Workflow, Goal, Improvement, Automation
         controller.approveInboxGuestPairing(itemsByKind.getValue("guest_pairing"), "ABCD1234")
         controller.answerInboxQuestion(
             itemsByKind.getValue("question"),
@@ -991,7 +1122,10 @@ class InboxMobileTest {
         runCurrent()
 
         val opPaths = calledEndpoints.map { it.first }.toSet()
+        assertTrue("/v1/app/operations/pairing.approve/preview" in opPaths, "pairing.approve MUST call /preview")
         assertTrue("/v1/app/operations/pairing.approve" in opPaths)
+        val pairingExec = calledEndpoints.first { it.first == "/v1/app/operations/pairing.approve" }
+        assertTrue(pairingExec.second.contains("\"unlock_proof\""), "pairing.approve MUST send hardware unlock_proof")
         assertTrue("/v1/app/clarifications/q_1/answer" in opPaths)
         assertTrue("/v1/app/operations/handoff.reply" in opPaths)
         assertTrue("/v1/app/operations/handoff.release" in opPaths)
@@ -1002,6 +1136,15 @@ class InboxMobileTest {
         assertTrue("/v1/app/operations/improve.decide" in opPaths)
         assertTrue("/v1/app/operations/cron.pause" in opPaths)
 
+        // Verify all biometric prompts used plain language (zero raw operation IDs or technical unlock wording)
+        assertTrue(keys.recordedPrompts.size >= 4)
+        for ((title, subtitle) in keys.recordedPrompts) {
+            for (opId in unlockRequiredOps) {
+                assertFalse(title.contains(opId), "Raw operation ID '$opId' leaked in promptTitle: '$title'")
+            }
+            assertFalse(subtitle.contains("hardware unlock proof", ignoreCase = true), "Technical subtitle leaked: '$subtitle'")
+        }
+
         // Done tab: revoke both standing_grant and exec_allow_rule, plus toggle reviewer decisions
         controller.revokeInboxStandingRule(InboxStandingRule(id = "sg_1", kind = "standing_grant", label = "Allow Alex", revocable = true))
         controller.revokeInboxStandingRule(InboxStandingRule(id = "ex_1", kind = "exec_allow_rule", pattern = "restic snapshots", label = "restic", revocable = true))
@@ -1011,6 +1154,320 @@ class InboxMobileTest {
         assertTrue(calledEndpoints.any { it.first == "/v1/app/operations/exec.allow-revoke" && it.second.contains("restic snapshots") })
         assertEquals(1, controller.state.value.inbox.reviewerDecisions?.size)
         assertEquals("Read file", humanizeReviewerToolName(controller.state.value.inbox.reviewerDecisions!!.first().toolName))
+    }
+
+    @Test
+    fun detailPreservesGitShasDigestsShellBracesFormatsLegacyJsonAndVisiblyEscapesBidiControls() {
+        val gitSha = "0123456789abcdef0123456789abcdef01234567"
+        val imageDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        val cmdItem = InboxItem(
+            id = "tok_sha",
+            kind = "permission",
+            group = "waits",
+            status = "open",
+            title = "Run a command?",
+            summary = "git checkout $gitSha && echo {foo,bar}",
+            previewLines = listOf("Image: nginx@$imageDigest"),
+        )
+        val cmdCopy = buildInboxVisibleCopy(cmdItem)
+        assertTrue(cmdCopy.detail.contains(gitSha), "40-char git SHA must not be stripped from approval detail")
+        assertTrue(cmdCopy.detail.contains("{foo,bar}"), "Shell brace arguments must not be erased")
+        assertTrue(cmdCopy.moreLines.first().contains(imageDigest), "Image digest must not be stripped from preview lines")
+
+        // Legacy JSON CardText formats into readable key-value lines
+        val legacyItem = InboxItem(
+            id = "tok_legacy",
+            kind = "permission",
+            group = "waits",
+            status = "open",
+            title = "Run command?",
+            summary = """{"cmd":"rm -rf /tmp/x","cwd":"/app"}""",
+        )
+        val legacyCopy = buildInboxVisibleCopy(legacyItem)
+        assertEquals("Command: rm -rf /tmp/x\nFolder: /app", legacyCopy.detail)
+
+        // Control and bidi override characters are visibly escaped in both detail and full-view text
+        val spoofing = "open \u202Egpj.exe \u200F\u001B[31mred"
+        val bidiItem = InboxItem(
+            id = "tok_bidi",
+            kind = "permission",
+            group = "waits",
+            status = "open",
+            title = "Open file?",
+            summary = spoofing,
+        )
+        val bidiCopy = buildInboxVisibleCopy(bidiItem)
+        assertTrue(bidiCopy.detail.contains("""\u{202e}"""), "RLO must be visibly escaped in detail: ${bidiCopy.detail}")
+        assertTrue(bidiCopy.detail.contains("""\u{200f}"""), "RLM must be visibly escaped in detail: ${bidiCopy.detail}")
+        assertTrue(bidiCopy.detail.contains("""\u{001b}"""), "ANSI ESC must be visibly escaped in detail: ${bidiCopy.detail}")
+        assertFalse(bidiCopy.detail.contains('\u202E'))
+
+        val fullEscaped = escapeVisibleInboxDisplayText(spoofing)
+        assertTrue(fullEscaped.contains("""\u{202e}"""))
+        assertTrue(fullEscaped.contains("""\u{200f}"""))
+        assertTrue(fullEscaped.contains("""\u{001b}"""))
+        assertFalse(fullEscaped.contains('\u202E'))
+    }
+
+    @Test
+    fun pushDeepLinksHandleTeamGroupRealUpdateRefsAndCapabilityDenied() = runTest(UnconfinedTestDispatcher()) {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val seenSent = mutableListOf<String>()
+
+        assertEquals(
+            listOf("team_limit" to "grp_42"),
+            resolveInboxDeepLinkTargets("proactive_alert", "team_group:grp_42:3"),
+        )
+        assertEquals(
+            listOf("update" to "bcst_app_1"),
+            resolveInboxDeepLinkTargets("proactive_alert", "bcst_app_1"),
+        )
+        assertEquals(
+            listOf("update" to "turn:t1"),
+            resolveInboxDeepLinkTargets("turn_completed", "turn:t1"),
+        )
+
+        val engine = MockEngine(
+            MockEngineConfig().apply {
+                this.dispatcher = dispatcher
+                addHandler { req ->
+                    val path = req.url.encodedPath
+                    val view = req.url.parameters["view"]
+                    when {
+                        path == "/v1/app/sessions" -> respond("""{"sessions":[]}""", HttpStatusCode.OK, jsonHeaders)
+                        path == "/v1/app/approvals" -> respond("""{"approvals":[]}""", HttpStatusCode.OK, jsonHeaders)
+                        path == "/v1/app/clarifications" -> respond("""{"clarifications":[]}""", HttpStatusCode.OK, jsonHeaders)
+                        path == "/v1/app/inbox/team_limit/grp_42" -> respond(
+                            """{"item":{"id":"grp_42","kind":"team_limit","group":"waits","status":"open","title":"Research team paused at limit","team_limit":{"group_id":"grp_42","cap_usd":5.0}},"settled":false}""",
+                            HttpStatusCode.OK,
+                            jsonHeaders,
+                        )
+                        path == "/v1/app/inbox/permission/tok_forbidden" -> respond(
+                            """{"error":{"code":"capability_denied","message":"approvals required"}}""",
+                            HttpStatusCode.Forbidden,
+                            jsonHeaders,
+                        )
+                        path.startsWith("/v1/app/inbox/update/") -> respond(
+                            """{"error":{"code":"not_found","message":"use update id"}}""",
+                            HttpStatusCode.NotFound,
+                            jsonHeaders,
+                        )
+                        path == "/v1/app/inbox" && view == "updates" -> respond(
+                            """{
+                                "view":"updates","needs":0,"updates_unseen":5,
+                                "items":[
+                                    {"id":"upd_rand_1","kind":"update","group":"update","status":"open","title":"Morning brief","update":{"kind":"brief","ref":"bcst_app_1","text":"Rain today","unseen":true}},
+                                    {"id":"upd_rand_2","kind":"update","group":"update","status":"open","title":"Turn finished","update":{"kind":"long_job","ref":"turn:t1","text":"Done","unseen":true}},
+                                    {"id":"upd_rand_3","kind":"update","group":"update","status":"open","title":"Goal finished","update":{"kind":"goal_done","ref":"goal:g1","text":"Goal complete","unseen":true}},
+                                    {"id":"upd_rand_4","kind":"update","group":"update","status":"open","title":"Improvement ready","update":{"kind":"improve_ready","ref":"improve:p1","text":"Ready","unseen":true}},
+                                    {"id":"upd_rand_5","kind":"update","group":"update","status":"open","title":"Update installed","update":{"kind":"selfupdate","ref":"selfupdate:v2.0.0","text":"Updated","unseen":true}}
+                                ]
+                            }""".trimIndent(),
+                            HttpStatusCode.OK,
+                            jsonHeaders,
+                        )
+                        path == "/v1/app/inbox/seen" -> {
+                            seenSent += (req.body as? TextContent)?.text.orEmpty()
+                            respond("", HttpStatusCode.NoContent)
+                        }
+                        else -> respond("""{"view":"needs","needs":0,"updates_unseen":0,"items":[]}""", HttpStatusCode.OK, jsonHeaders)
+                    }
+                }
+            },
+        )
+
+        val (controller, _, _) = buildController(engine, InMemoryLocalStore(), ToggleCancelKeys { false })
+        controller.start()
+        runCurrent()
+
+        // team_group:<groupID>:<round> proactive_alert opens team_limit single item (NOT Updates)
+        controller.handleDeepLink("proactive_alert", "team_group:grp_42:3")
+        runCurrent()
+        assertEquals(AppRoute.INBOX, controller.state.value.route)
+        assertEquals("team_limit", controller.state.value.inbox.singleItem?.item?.kind)
+        assertEquals("grp_42", controller.state.value.inbox.singleItem?.item?.id)
+
+        // All real server update push RefIDs resolve via update.ref lookup when GET /inbox/update/{ref} returns 404
+        val realRefs = listOf(
+            "proactive_alert" to ("bcst_app_1" to "upd_rand_1"),
+            "turn_completed" to ("turn:t1" to "upd_rand_2"),
+            "proactive_alert" to ("goal:g1" to "upd_rand_3"),
+            "proactive_alert" to ("improve:p1" to "upd_rand_4"),
+            "proactive_alert" to ("selfupdate:v2.0.0" to "upd_rand_5"),
+        )
+        for ((eventType, pair) in realRefs) {
+            val (refId, expectedUpdateId) = pair
+            controller.handleDeepLink(eventType, refId)
+            runCurrent()
+            assertEquals(expectedUpdateId, controller.state.value.inbox.singleItem?.item?.id, "Failed resolving $refId")
+            assertTrue(seenSent.any { it.contains(expectedUpdateId) }, "Expected auto-seen for $expectedUpdateId")
+        }
+
+        // Unmatched update RefID opens Updates tab gracefully instead of notFound dead-end
+        controller.handleDeepLink("proactive_alert", "bcst_missing_old")
+        runCurrent()
+        assertEquals(AppRoute.INBOX, controller.state.value.route)
+        assertEquals(InboxTab.UPDATES, controller.state.value.inboxTab)
+        assertNull(controller.state.value.inbox.singleItem)
+
+        // 403 capability_denied opens read-only Inbox state ("Decide this on your computer"), NOT load error
+        controller.handleDeepLink("approval", "permission:tok_forbidden")
+        runCurrent()
+        assertEquals(AppRoute.INBOX, controller.state.value.route)
+        assertTrue(controller.state.value.inbox.noApprovalsPermission)
+        assertNull(controller.state.value.inbox.singleItem)
+    }
+
+    @Test
+    fun liveExpiredApprovalClarificationSettledFocusProgressionPreviewPrefetchAndCardStateEquality() = runTest(UnconfinedTestDispatcher()) {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val previewDownloads = mutableListOf<String>()
+        val pngStub = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+        val openIds = mutableSetOf("tok_exp", "q_live", "q_exp")
+
+        val engine = MockEngine(
+            MockEngineConfig().apply {
+                this.dispatcher = dispatcher
+                addHandler { req ->
+                    val path = req.url.encodedPath
+                    when {
+                        path == "/v1/app/sessions" -> respond("""{"sessions":[]}""", HttpStatusCode.OK, jsonHeaders)
+                        path == "/v1/app/approvals" -> respond(
+                            """{"approvals":[{"token_id":"tok_exp","tool_name":"desktop.click","state":"pending","preview_artifact_id":"art_screen_1"}]}""",
+                            HttpStatusCode.OK,
+                            jsonHeaders,
+                        )
+                        path == "/v1/app/attachments/art_screen_1" -> {
+                            previewDownloads += "art_screen_1"
+                            respond(
+                                content = pngStub,
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Image.PNG.toString()),
+                            )
+                        }
+                        path == "/v1/app/clarifications" -> respond("""{"clarifications":[]}""", HttpStatusCode.OK, jsonHeaders)
+                        path == "/v1/app/inbox" -> {
+                            val items = buildList {
+                                if ("tok_exp" in openIds) add("""{"id":"tok_exp","kind":"permission","group":"waits","status":"open","title":"Click Send?","session_id":"main/app/s1","token_id":"tok_exp"}""")
+                                if ("q_live" in openIds) add("""{"id":"q_live","kind":"question","group":"waits","status":"open","title":"Which branch?","token_id":"q_live","question":{"kind":"turn","token_id":"q_live","prompt":"Which branch?"}}""")
+                                if ("q_exp" in openIds) add("""{"id":"q_exp","kind":"question","group":"waits","status":"open","title":"Confirm tag?","token_id":"q_exp","question":{"kind":"turn","token_id":"q_exp","prompt":"Confirm tag?"}}""")
+                            }.joinToString(",")
+                            respond(
+                                """{"view":"needs","needs":${openIds.size},"updates_unseen":0,"items":[$items]}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders,
+                            )
+                        }
+                        path == "/v1/app/approvals/tok_exp/resolve" -> {
+                            openIds.remove("tok_exp")
+                            respond("""{"token_id":"tok_exp","decision":"rejected"}""", HttpStatusCode.OK, jsonHeaders)
+                        }
+                        path == "/v1/app/clarifications/q_exp/answer" -> {
+                            openIds.remove("q_exp")
+                            respond("""{"clarification":{"token_id":"q_exp","state":"answered"},"terminal":true}""", HttpStatusCode.OK, jsonHeaders)
+                        }
+                        else -> respond("{}", HttpStatusCode.OK, jsonHeaders)
+                    }
+                }
+            },
+        )
+
+        val (controller, _, _) = buildController(engine, InMemoryLocalStore(), ToggleCancelKeys { false })
+        controller.start()
+        runCurrent()
+
+        // Screen-control preview_artifact_id downloaded automatically
+        assertTrue("art_screen_1" in previewDownloads)
+        assertTrue(controller.state.value.attachmentPreviews["art_screen_1"]?.contentEquals(pngStub) == true)
+
+        controller.openInbox(InboxTab.NEEDS_YOU)
+        runCurrent()
+
+        // Live approval.settled with state="expired" -> timedOut == true (NOT "Already allowed on another device")
+        controller.handleHubFrame(
+            HubFrame(
+                stream = "approval",
+                type = "approval.settled",
+                payload = buildJsonObject {
+                    put("token_id", "tok_exp")
+                    put("state", "expired")
+                },
+            ),
+        )
+        runCurrent()
+        val expFb = controller.state.value.inbox.cardFeedback["permission:tok_exp"]
+        assertTrue(expFb?.timedOut == true)
+        assertNull(expFb?.decidedElsewhereText)
+
+        // Live clarification.settled with state="expired" -> timedOut == true on open question card
+        controller.handleHubFrame(
+            HubFrame(
+                stream = "approval",
+                type = "clarification.settled",
+                payload = buildJsonObject {
+                    put("token_id", "q_exp")
+                    put("state", "expired")
+                },
+            ),
+        )
+        runCurrent()
+        assertTrue(controller.state.value.inbox.cardFeedback["question:q_exp"]?.timedOut == true)
+
+        // Live clarification.settled with state="answered" -> shows "Already answered on iPad" for 4s, then removes & updates focus target
+        openIds.remove("q_live")
+        controller.handleHubFrame(
+            HubFrame(
+                stream = "approval",
+                type = "clarification.settled",
+                payload = buildJsonObject {
+                    put("token_id", "q_live")
+                    put("state", "answered")
+                    put("resolved_device_label", "iPad")
+                },
+            ),
+        )
+        runCurrent()
+        assertEquals(
+            "Already answered on iPad",
+            controller.state.value.inbox.cardFeedback["question:q_live"]?.decidedElsewhereText,
+        )
+        advanceTimeBy(4_100L)
+        runCurrent()
+        assertEquals("permission:tok_exp", controller.state.value.inbox.pendingFocusTargetKey)
+        controller.consumeInboxFocusTarget()
+        assertNull(controller.state.value.inbox.pendingFocusTargetKey)
+
+        // Resolve remaining items and verify focus target transitions to next item and then EMPTY_FOCUS_TARGET_KEY
+        val remainingFirst = controller.state.value.inbox.needsItems.first { it.id == "tok_exp" }
+        controller.resolveInboxApproval(remainingFirst, "reject")
+        runCurrent()
+        assertEquals("question:q_exp", controller.state.value.inbox.pendingFocusTargetKey)
+        val lastItem = controller.state.value.inbox.needsItems.first { it.id == "q_exp" }
+        controller.answerInboxQuestion(lastItem, null, "v1.2.3")
+        runCurrent()
+        assertEquals(InboxCopy.EMPTY_FOCUS_TARGET_KEY, controller.state.value.inbox.pendingFocusTargetKey)
+
+        // Chat question deduplication hides clarifications already shown as session inbox items
+        val deduped = filterDeduplicatedSessionClarifications(
+            clarifications = listOf(
+                ClarificationView(tokenId = "q_live", sessionId = "main/app/s1", state = "pending"),
+                ClarificationView(tokenId = "q_other", sessionId = "main/app/s1", state = "pending"),
+            ),
+            activeSessionId = "main/app/s1",
+            sessionInboxItems = listOf(
+                InboxItem(id = "q_live", kind = "question", tokenId = "q_live", sessionId = "main/app/s1"),
+            ),
+        )
+        assertEquals(listOf("q_other"), deduped.map { it.tokenId })
+
+        // InboxItemCardState implements structural equals/hashCode for ByteArray previewImageBytes
+        val sampleItem = InboxItem(id = "tok_eq", kind = "permission", title = "Click?")
+        val s1 = InboxItemCardState(item = sampleItem, previewImageBytes = byteArrayOf(1, 2, 3))
+        val s2 = InboxItemCardState(item = sampleItem, previewImageBytes = byteArrayOf(1, 2, 3))
+        val s3 = InboxItemCardState(item = sampleItem, previewImageBytes = byteArrayOf(4, 5, 6))
+        assertEquals(s1, s2)
+        assertEquals(s1.hashCode(), s2.hashCode())
+        assertFalse(s1 == s3)
     }
 
     private fun TestScope.buildController(
@@ -1050,12 +1507,14 @@ class InboxMobileTest {
     }
 
     private class ToggleCancelKeys(private val shouldCancel: () -> Boolean) : HardwareKeyStore {
+        val recordedPrompts = mutableListOf<Pair<String, String>>()
         override suspend fun ensureUnlockKeyPair() = DevicePublicKey("ecdsa_p256", "BA==")
         override suspend fun signApprovalUnlock(
             canonicalMessage: ByteArray,
             promptTitle: String,
             promptSubtitle: String,
         ): UnlockSignature {
+            recordedPrompts += promptTitle to promptSubtitle
             if (shouldCancel()) throw BiometricCancelledException("cancelled")
             return UnlockSignature("asn1_der", "c2ln==")
         }

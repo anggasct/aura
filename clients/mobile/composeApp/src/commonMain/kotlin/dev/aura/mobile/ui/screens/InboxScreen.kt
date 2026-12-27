@@ -3,6 +3,7 @@ package dev.aura.mobile.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +38,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -82,10 +85,13 @@ import dev.aura.mobile.ui.state.InboxRewindUndoState
 import dev.aura.mobile.ui.state.InboxSingleItemState
 import dev.aura.mobile.ui.state.InboxTab
 import dev.aura.mobile.ui.state.InboxUiState
+import dev.aura.mobile.ui.state.InboxUnsureFollowUpState
 import dev.aura.mobile.ui.state.buildInboxVisibleCopy
+import dev.aura.mobile.ui.state.extractDesktopApprovalPreviewArtifactId
 import dev.aura.mobile.ui.state.formatDoneHeadline
 import dev.aura.mobile.ui.state.formatDoneMetaLine
 import dev.aura.mobile.ui.state.formatInboxClockOrDate
+import dev.aura.mobile.ui.state.formatInboxDetailText
 import dev.aura.mobile.ui.state.formatInboxEpochClock
 import dev.aura.mobile.ui.state.formatInboxRelativeTime
 import dev.aura.mobile.ui.state.formatReviewerVerdictPlain
@@ -120,7 +126,10 @@ data class InboxScreenCallbacks(
     val onUpdateInsteadDraft: (String) -> Unit,
     val onSendInsteadFollowUp: () -> Unit,
     val onDismissInsteadFollowUp: () -> Unit,
+    val onDismissUnsureFollowUp: () -> Unit = {},
     val onDismissSettledNotice: () -> Unit,
+    val onConsumeFocusTarget: () -> Unit = {},
+    val onLoadAttachmentPreview: (String) -> Unit = {},
     val onConfirmRewind: () -> Unit,
     val onRefreshRewindPreview: () -> Unit,
     val onDismissRewindPreview: () -> Unit,
@@ -323,6 +332,63 @@ private fun InboxGlobalNotices(
                 colors = colors,
             )
         }
+
+        val unsure = inbox.unsureFollowUp
+        if (unsure != null) {
+            InboxUnsureFollowUpBar(
+                followUp = unsure,
+                onOpenChat = {
+                    callbacks.onDismissUnsureFollowUp()
+                    callbacks.cardCallbacks.onOpenSession(unsure.sessionId)
+                },
+                onDismiss = callbacks.onDismissUnsureFollowUp,
+                colors = colors,
+            )
+        }
+    }
+}
+
+@Composable
+private fun InboxUnsureFollowUpBar(
+    followUp: InboxUnsureFollowUpState,
+    onOpenChat: () -> Unit,
+    onDismiss: () -> Unit,
+    colors: AuraColors,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = AuraSpacing.Sm)
+            .clip(RoundedCornerShape(AuraRadius.Md))
+            .background(colors.surface)
+            .border(1.dp, colors.hairlineStrong, RoundedCornerShape(AuraRadius.Md))
+            .padding(AuraSpacing.Md),
+        verticalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
+    ) {
+        Text(
+            text = InboxCopy.UNSURE_MARKED_NOT_SENT,
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.ink,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
+        ) {
+            if (followUp.showOpenChat) {
+                AuraButton(
+                    label = InboxCopy.OPEN_THE_CHAT,
+                    style = AuraButtonStyle.Line,
+                    size = AuraButtonSize.Row,
+                    onClick = onOpenChat,
+                )
+            }
+            AuraButton(
+                label = "Dismiss",
+                style = AuraButtonStyle.Ghost,
+                size = AuraButtonSize.Row,
+                onClick = onDismiss,
+            )
+        }
     }
 }
 
@@ -458,6 +524,14 @@ private fun InboxSingleItemBody(
                 )
                 single.item != null -> {
                     val item = single.item
+                    val previewArtId = remember(item.tokenId, item.id, state.approvals) {
+                        resolveInboxItemPreviewArtifactId(item, state)
+                    }
+                    LaunchedEffect(previewArtId) {
+                        if (previewArtId.isNotBlank() && state.attachmentPreviews[previewArtId] == null) {
+                            callbacks.onLoadAttachmentPreview(previewArtId)
+                        }
+                    }
                     InboxItemCard(
                         cardState = buildCardState(item, inbox, state, nowMs, disconnected, single.settled, canDecide),
                         callbacks = callbacks.cardCallbacks,
@@ -478,6 +552,18 @@ private fun InboxNeedsYouTab(
     callbacks: InboxScreenCallbacks,
     colors: AuraColors,
 ) {
+    val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    val emptyFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(inbox.pendingFocusTargetKey, inbox.needsItems) {
+        val target = inbox.pendingFocusTargetKey ?: return@LaunchedEffect
+        if (target == InboxCopy.EMPTY_FOCUS_TARGET_KEY && inbox.needsItems.isEmpty()) {
+            runCatching { emptyFocusRequester.requestFocus() }
+            callbacks.onConsumeFocusTarget()
+        } else if (inbox.needsItems.any { it.stableKey == target }) {
+            focusRequesters[target]?.let { runCatching { it.requestFocus() } }
+            callbacks.onConsumeFocusTarget()
+        }
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(AuraSpacing.Lg),
@@ -513,11 +599,18 @@ private fun InboxNeedsYouTab(
             }
             inbox.needsItems.isEmpty() -> {
                 item(key = "needs-empty") {
-                    AuraEmptyState(
-                        title = InboxCopy.EMPTY_NEEDS_TITLE,
-                        description = InboxCopy.EMPTY_NEEDS_BODY,
-                        icon = AuraIcons.Check,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(emptyFocusRequester)
+                            .focusable(),
+                    ) {
+                        AuraEmptyState(
+                            title = InboxCopy.EMPTY_NEEDS_TITLE,
+                            description = InboxCopy.EMPTY_NEEDS_BODY,
+                            icon = AuraIcons.Check,
+                        )
+                    }
                 }
             }
             else -> {
@@ -527,9 +620,21 @@ private fun InboxNeedsYouTab(
                 ) { index, item ->
                     val expanded = index == 0 || item.stableKey in inbox.expandedItemKeys
                     if (expanded) {
+                        val requester = remember(item.stableKey) {
+                            focusRequesters.getOrPut(item.stableKey) { FocusRequester() }
+                        }
+                        val previewArtId = remember(item.tokenId, item.id, state.approvals) {
+                            resolveInboxItemPreviewArtifactId(item, state)
+                        }
+                        LaunchedEffect(previewArtId) {
+                            if (previewArtId.isNotBlank() && state.attachmentPreviews[previewArtId] == null) {
+                                callbacks.onLoadAttachmentPreview(previewArtId)
+                            }
+                        }
                         InboxItemCard(
                             cardState = buildCardState(item, inbox, state, nowMs, disconnected, false, canDecide),
                             callbacks = callbacks.cardCallbacks,
+                            headingFocusRequester = requester,
                         )
                     } else {
                         InboxCompactNeedsRow(
@@ -770,7 +875,7 @@ private fun InboxBriefUpdateCard(
     colors: AuraColors,
 ) {
     val fullText = remember(item) {
-        sanitizePlainInboxText(item.update?.text?.ifBlank { null } ?: item.summary, 8000)
+        formatInboxDetailText(item.update?.text?.ifBlank { null } ?: item.summary, 8000)
     }
     val title = remember(item) { sanitizePlainInboxText(item.title, 200).ifBlank { "Brief" } }
     val timeText = remember(item.createdAt, nowMs) { formatInboxClockOrDate(item.createdAt, nowMs) }
@@ -869,7 +974,7 @@ private fun InboxCompactUpdateRow(
 ) {
     val updateKind = item.update?.kind.orEmpty()
     val fullText = remember(item) {
-        sanitizePlainInboxText(item.update?.text?.ifBlank { null } ?: item.summary, 8000)
+        formatInboxDetailText(item.update?.text?.ifBlank { null } ?: item.summary, 8000)
     }
     val title = remember(item) { sanitizePlainInboxText(item.title, 200).ifBlank { "Update from Aura" } }
     val preview = remember(fullText, title) {
@@ -948,14 +1053,17 @@ private fun InboxCompactUpdateRow(
                         updateKind == "changes_ready" && hasChat -> "See the changes" to { onOpenSession(item.sessionId) }
                         updateKind == "long_job" && hasChat -> "See result" to { onOpenSession(item.sessionId) }
                         fullText.isNotBlank() -> "Read all" to onToggleExpand
-                        else -> InboxCopy.ASK_ABOUT_IT to askAction
+                        item.kind == "update" -> InboxCopy.ASK_ABOUT_IT to askAction
+                        else -> null to null
                     }
-                    AuraButton(
-                        label = actionLabel,
-                        style = AuraButtonStyle.Line,
-                        size = AuraButtonSize.Row,
-                        onClick = actionClick,
-                    )
+                    if (actionLabel != null && actionClick != null) {
+                        AuraButton(
+                            label = actionLabel,
+                            style = AuraButtonStyle.Line,
+                            size = AuraButtonSize.Row,
+                            onClick = actionClick,
+                        )
+                    }
                 }
             }
 
@@ -1484,6 +1592,15 @@ private fun InboxRewindUndoBanner(
     }
 }
 
+private fun resolveInboxItemPreviewArtifactId(
+    item: InboxItem,
+    state: AuraUiState,
+): String {
+    val tokenId = item.tokenId.ifBlank { item.id }
+    val approval = state.approvals.firstOrNull { it.tokenId == tokenId } ?: return ""
+    return extractDesktopApprovalPreviewArtifactId(approval)
+}
+
 private fun buildCardState(
     item: InboxItem,
     inbox: InboxUiState,
@@ -1494,11 +1611,8 @@ private fun buildCardState(
     canDecide: Boolean,
 ): InboxItemCardState {
     val tokenId = item.tokenId.ifBlank { item.id }
-    val previewBytes = state.approvals
-        .firstOrNull { it.tokenId == tokenId }
-        ?.previewArtifactId
-        ?.takeIf { it.isNotBlank() }
-        ?.let { state.attachmentPreviews[it] }
+    val previewArtId = resolveInboxItemPreviewArtifactId(item, state)
+    val previewBytes = previewArtId.takeIf { it.isNotBlank() }?.let { state.attachmentPreviews[it] }
     return InboxItemCardState(
         item = item,
         nowEpochMs = nowMs,

@@ -298,7 +298,7 @@ fun DrawerContent(
         state.ambientFleet.nodes,
         state.healthEvolutionAvailable,
         state.smartHomeAvailable,
-        state.openApprovalsCount,
+        state.inboxNeedsBadgeCount,
     ) {
         buildWorkspaceHubState(state)
     }
@@ -416,8 +416,7 @@ fun DrawerContent(
             label = "Inbox",
             badgeCount = state.inboxNeedsBadgeCount,
             badgeIsWarn = state.inboxNeedsBadgeCount > 0,
-            showCalmDot = state.inboxNeedsBadgeCount == 0 &&
-                (state.inboxHasUnseenUpdates || state.activity.activeRunCount > 0 || state.canvasPanels.isNotEmpty()),
+            showCalmDot = state.inboxNeedsBadgeCount == 0 && state.inboxHasUnseenUpdates,
             onClick = onOpenInbox,
         )
 

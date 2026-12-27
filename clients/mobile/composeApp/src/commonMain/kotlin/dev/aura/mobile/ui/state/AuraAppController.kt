@@ -3040,7 +3040,9 @@ class AuraAppController(
                     val inboxTargets = resolveInboxDeepLinkTargets(deepLink.eventType, deepLink.refId)
                     val matchingSession = _state.value.sessions.firstOrNull { it.id == deepLink.refId }
                     when {
-                        deepLink.eventType in setOf("turn_completed", "proactive_alert") && matchingSession != null -> {
+                        deepLink.eventType in setOf("turn_completed", "proactive_alert") &&
+                            matchingSession != null &&
+                            inboxTargets.none { it.first == "team_limit" } -> {
                             openSession(matchingSession)
                         }
                         inboxTargets.isNotEmpty() -> {
@@ -4281,6 +4283,7 @@ class AuraAppController(
                     },
                 )
             }
+            prefetchApprovalPreviewArtifacts(stored)
         } catch (c: CancellationException) {
             throw c
         } catch (_: Exception) {
@@ -4510,6 +4513,9 @@ class AuraAppController(
                 sessionsPaginatedBeyondFirstPage = false
             }
             val storedApprovals = if (snapshot.approvals != null) localStore.listApprovals() else _state.value.approvals
+            if (snapshot.approvals != null) {
+                prefetchApprovalPreviewArtifacts(storedApprovals)
+            }
             val storedClarifications = if (snapshot.clarifications != null) localStore.listClarifications() else _state.value.clarifications
             val resolvedPersonas = if (snapshot.personasResp != null && snapshot.personasResp.personas.isNotEmpty()) {
                 hasServerPersonas = true
@@ -17827,11 +17833,16 @@ class AuraAppController(
                 } else {
                     scheduleApprovalsRefresh(paired)
                 }
-                markInboxItemSettledElsewhereIfOpen(
-                    tokenId = settled.tokenId,
-                    deviceLabel = settled.resolvedDeviceLabel?.takeIf { it.isNotBlank() }
-                        ?: settled.resolvedSurface?.takeIf { it.isNotBlank() },
-                )
+                if (settled.state.equals("expired", ignoreCase = true)) {
+                    markInboxItemTimedOutIfOpen(settled.tokenId)
+                } else {
+                    markInboxItemSettledElsewhereIfOpen(
+                        tokenId = settled.tokenId,
+                        deviceLabel = settled.resolvedDeviceLabel?.takeIf { it.isNotBlank() }
+                            ?: settled.resolvedSurface?.takeIf { it.isNotBlank() },
+                        isQuestion = false,
+                    )
+                }
             }
             "clarification.settled" -> {
                 val settled = frame.payload?.let {
@@ -17839,6 +17850,16 @@ class AuraAppController(
                 }
                 if (settled != null) {
                     scheduleClarificationsRefresh(paired)
+                    if (settled.state.equals("expired", ignoreCase = true)) {
+                        markInboxItemTimedOutIfOpen(settled.tokenId)
+                    } else {
+                        markInboxItemSettledElsewhereIfOpen(
+                            tokenId = settled.tokenId,
+                            deviceLabel = settled.resolvedDeviceLabel?.takeIf { it.isNotBlank() }
+                                ?: settled.resolvedSurface?.takeIf { it.isNotBlank() },
+                            isQuestion = true,
+                        )
+                    }
                 }
             }
         }
@@ -17968,6 +17989,20 @@ class AuraAppController(
                     handleRevoked()
                     return
                 }
+                if (e.statusCode == 403 && e.errorCode == "capability_denied") {
+                    _state.update { st ->
+                        st.copy(
+                            route = AppRoute.INBOX,
+                            inboxTab = InboxTab.NEEDS_YOU,
+                            inbox = st.inbox.copy(
+                                singleItem = null,
+                                noApprovalsPermission = true,
+                                needsTotal = 0,
+                            ),
+                        )
+                    }
+                    return
+                }
                 if (e.statusCode == 404) {
                     continue
                 }
@@ -17976,6 +18011,11 @@ class AuraAppController(
             } catch (_: Exception) {
                 lastError = InboxCopy.COULD_NOT_LOAD
                 break
+            }
+        }
+        if (lastError == null && !sawLegacyEmpty && targets.any { it.first == "update" }) {
+            if (tryResolveUpdateDeepLinkByRef(paired, deepLink.refId)) {
+                return
             }
         }
         if (sawLegacyEmpty) {
@@ -18029,6 +18069,100 @@ class AuraAppController(
     fun dismissInboxSettledNotice() {
         _state.update { st ->
             st.copy(inbox = st.inbox.copy(settledDeepLinkNotice = null))
+        }
+    }
+
+    fun dismissUnsureFollowUp() {
+        _state.update { st ->
+            st.copy(inbox = st.inbox.copy(unsureFollowUp = null))
+        }
+    }
+
+    fun consumeInboxFocusTarget() {
+        _state.update { st ->
+            if (st.inbox.pendingFocusTargetKey == null) st
+            else st.copy(inbox = st.inbox.copy(pendingFocusTargetKey = null))
+        }
+    }
+
+    private suspend fun tryResolveUpdateDeepLinkByRef(
+        paired: PairedDeviceState,
+        refId: String,
+    ): Boolean {
+        val cleanRef = refId.trim()
+        if (cleanRef.isEmpty()) return false
+        return try {
+            val res = api.getInbox(
+                baseUrl = paired.baseUrl,
+                credential = paired.credential,
+                view = "updates",
+                limit = 50,
+            )
+            if (res.view.isBlank()) {
+                _state.update { st ->
+                    st.copy(
+                        route = AppRoute.INBOX,
+                        inboxTab = InboxTab.UPDATES,
+                        inbox = st.inbox.copy(singleItem = null),
+                    )
+                }
+                refreshBroadcastInbox()
+                return true
+            }
+            applyInboxPageResponse(InboxTab.UPDATES, "updates", cursor = null, res = res)
+            val matched = res.items.firstOrNull { item ->
+                item.update?.ref == cleanRef ||
+                    item.id == cleanRef ||
+                    item.technical?.extra == cleanRef
+            }
+            if (matched != null) {
+                _state.update { st ->
+                    st.copy(
+                        route = AppRoute.INBOX,
+                        inbox = st.inbox.copy(
+                            singleItem = InboxSingleItemState(
+                                kind = matched.kind.ifBlank { "update" },
+                                id = matched.id,
+                                loading = false,
+                                item = matched,
+                                settled = matched.update?.unseen != true,
+                            ),
+                        ),
+                    )
+                }
+                if (matched.kind == "update" && matched.update?.unseen == true) {
+                    markInboxUpdatesSeen(listOf(matched.id))
+                }
+            } else {
+                _state.update { st ->
+                    st.copy(
+                        route = AppRoute.INBOX,
+                        inboxTab = InboxTab.UPDATES,
+                        inbox = st.inbox.copy(singleItem = null),
+                    )
+                }
+            }
+            true
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: AppApiException) {
+            if (e.isRevokedOrExpired) {
+                handleRevoked()
+                return true
+            }
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun prefetchApprovalPreviewArtifacts(approvals: List<ApprovalCardView>) {
+        for (card in approvals) {
+            if (card.state != "opening" && card.state != "pending") continue
+            val artId = extractDesktopApprovalPreviewArtifactId(card)
+            if (artId.isNotBlank()) {
+                loadAttachmentPreview(artId)
+            }
         }
     }
 
@@ -18229,6 +18363,18 @@ class AuraAppController(
 
     fun resolveInboxApproval(item: InboxItem, action: String) {
         val isReject = action == "reject"
+        val tokenId = item.tokenId.ifBlank { item.id }
+        if (!isReject && item.fullViewRequired && tokenId !in _state.value.inbox.fullArgumentsViewedTokenIds) {
+            _state.update { st ->
+                st.copy(
+                    inbox = st.inbox.copy(
+                        fullArgumentsErrorByTokenId = st.inbox.fullArgumentsErrorByTokenId +
+                            (tokenId to "${InboxCopy.OPEN_SHOW_EVERYTHING_FIRST}."),
+                    ),
+                )
+            }
+            return
+        }
         val shouldOfferInstead = isReject &&
             item.kind == "permission" &&
             item.sessionId.isNotBlank() &&
@@ -18304,12 +18450,15 @@ class AuraAppController(
         val rawChannel = item.device?.channel?.ifBlank { null } ?: item.subtitle
         val channel = if (rawChannel.equals("telegram", ignoreCase = true)) "telegram" else "discord"
         runInboxCardAction(item = item, busyAction = "primary") {
-            ops.execute(
+            executeUnlockedInboxOperation(
+                ops = ops,
                 operationId = "pairing.approve",
                 input = buildJsonObject {
                     put("channel", channel)
                     put("code", code.trim())
                 },
+                promptTitle = "Allow guest",
+                promptSubtitle = "Confirm pairing this person",
             )
         }
     }
@@ -18411,6 +18560,8 @@ class AuraAppController(
                     ops = ops,
                     operationId = "workflow.proposal.approve",
                     input = buildJsonObject { put("id", wf!!.proposalId) },
+                    promptTitle = "Approve routine",
+                    promptSubtitle = "Confirm allowing this routine",
                 )
             } else if (!wf?.runId.isNullOrBlank()) {
                 executeUnlockedInboxOperation(
@@ -18420,6 +18571,8 @@ class AuraAppController(
                         put("run_id", wf!!.runId)
                         put("step", wf.stepId)
                     },
+                    promptTitle = "Approve routine",
+                    promptSubtitle = "Confirm running this step",
                 )
             }
         }
@@ -18478,6 +18631,8 @@ class AuraAppController(
                         put("id", goalId)
                         put("digest", item.goal?.planDigest.orEmpty())
                     },
+                    promptTitle = "Start goal",
+                    promptSubtitle = "Confirm starting this goal",
                 )
             }
         }
@@ -18491,11 +18646,25 @@ class AuraAppController(
                 ops = ops,
                 operationId = "goals.cancel",
                 input = buildJsonObject { put("id", goalId) },
+                promptTitle = "Stop goal",
+                promptSubtitle = "Confirm cancelling this goal",
             )
         }
     }
 
     fun approveInboxImprovement(item: InboxItem) {
+        val tokenId = item.tokenId.ifBlank { item.id }
+        if (item.fullViewRequired && tokenId !in _state.value.inbox.fullArgumentsViewedTokenIds) {
+            _state.update { st ->
+                st.copy(
+                    inbox = st.inbox.copy(
+                        fullArgumentsErrorByTokenId = st.inbox.fullArgumentsErrorByTokenId +
+                            (tokenId to "${InboxCopy.OPEN_SHOW_EVERYTHING_FIRST}."),
+                    ),
+                )
+            }
+            return
+        }
         val ops = operationCoordinator
         if (item.tokenId.isNotBlank() && item.unlockRequired) {
             resolveInboxApproval(item, "approve")
@@ -18511,6 +18680,8 @@ class AuraAppController(
                     put("id", proposalId)
                     put("decision", "approve")
                 },
+                promptTitle = "Use improvement",
+                promptSubtitle = "Confirm using this improvement",
             )
         }
     }
@@ -18526,27 +18697,28 @@ class AuraAppController(
                     put("id", proposalId)
                     put("decision", "reject")
                 },
+                promptTitle = "Decline improvement",
+                promptSubtitle = "Confirm declining this improvement",
             )
         }
     }
 
     fun markInboxUnsure(item: InboxItem, succeeded: Boolean) {
+        val showOpenChat = item.sessionId.isNotBlank() && !item.sessionMissing
         runInboxCardAction(
             item = item,
             busyAction = if (succeeded) "primary" else "secondary",
-            removeOnSuccess = succeeded,
+            removeOnSuccess = true,
             postResolve = {
                 if (!succeeded) {
                     _state.update { st ->
-                        val cur = st.inbox
-                        val nextNeeds = (cur.needsTotal - 1).coerceAtLeast(0)
                         st.copy(
-                            inbox = cur.copy(
-                                needsTotal = nextNeeds,
-                                cardFeedback = cur.cardFeedback + (
-                                    item.stableKey to InboxCardFeedbackState(unsureMarkedNotSent = true)
+                            inbox = st.inbox.copy(
+                                unsureFollowUp = InboxUnsureFollowUpState(
+                                    sessionId = item.sessionId,
+                                    itemTitle = sanitizePlainInboxText(item.title, 120),
+                                    showOpenChat = showOpenChat,
                                 ),
-                                liveAnnouncement = InboxCopy.counterAnnouncement(nextNeeds),
                             ),
                         )
                     }
@@ -18573,6 +18745,8 @@ class AuraAppController(
         operationId: String,
         input: JsonObject,
         sessionId: String? = null,
+        promptTitle: String? = null,
+        promptSubtitle: String? = null,
     ): OperationExecuteOutcome {
         val preview = try {
             ops.preview(operationId = operationId, input = input, sessionId = sessionId)
@@ -18584,7 +18758,12 @@ class AuraAppController(
             }
             throw e
         }
-        return ops.confirmAndExecute(preview = preview, sessionId = sessionId)
+        return ops.confirmAndExecute(
+            preview = preview,
+            sessionId = sessionId,
+            promptTitle = promptTitle,
+            promptSubtitle = promptSubtitle,
+        )
     }
 
     private fun runInboxCardAction(
@@ -18682,6 +18861,7 @@ class AuraAppController(
             } else {
                 cur.expandedItemKeys - key
             }
+            val nextFocusTarget = remaining.firstOrNull()?.stableKey ?: InboxCopy.EMPTY_FOCUS_TARGET_KEY
             val nextSessionMap = cur.sessionInboxItems.mapValues { (_, list) ->
                 list.filterNot { it.stableKey == key }
             }
@@ -18699,15 +18879,20 @@ class AuraAppController(
                     needsTotal = nextNeeds,
                     cardFeedback = cur.cardFeedback - key,
                     singleItem = nextSingle,
+                    pendingFocusTargetKey = nextFocusTarget,
                     liveAnnouncement = InboxCopy.counterAnnouncement(nextNeeds),
                 ),
             )
         }
     }
 
-    private fun showDecidedElsewhereAndRemove(item: InboxItem, deviceLabel: String?) {
+    private fun showDecidedElsewhereAndRemove(
+        item: InboxItem,
+        deviceLabel: String?,
+        isQuestion: Boolean = item.kind == "question",
+    ) {
         val key = item.stableKey
-        val msg = InboxCopy.decidedElsewhere(deviceLabel)
+        val msg = InboxCopy.decidedElsewhere(deviceLabel, isQuestion = isQuestion)
         _state.update { st ->
             st.copy(
                 inbox = st.inbox.copy(
@@ -18724,15 +18909,40 @@ class AuraAppController(
         }
     }
 
-    private fun markInboxItemSettledElsewhereIfOpen(tokenId: String, deviceLabel: String?) {
-        if (tokenId.isBlank()) return
+    private fun findOpenInboxItemByToken(tokenId: String): InboxItem? {
+        if (tokenId.isBlank()) return null
         val cur = _state.value.inbox
-        val openItem = cur.needsItems.firstOrNull { it.tokenId == tokenId || it.id == tokenId }
-            ?: cur.singleItem?.item?.takeIf { !cur.singleItem.settled && (it.tokenId == tokenId || it.id == tokenId) }
-            ?: return
-        val fb = cur.cardFeedback[openItem.stableKey]
+        val matches: (InboxItem) -> Boolean = {
+            it.tokenId == tokenId || it.id == tokenId || it.question?.tokenId == tokenId
+        }
+        return cur.needsItems.firstOrNull(matches)
+            ?: cur.singleItem?.item?.takeIf { !cur.singleItem.settled && matches(it) }
+    }
+
+    private fun markInboxItemSettledElsewhereIfOpen(
+        tokenId: String,
+        deviceLabel: String?,
+        isQuestion: Boolean = false,
+    ) {
+        val openItem = findOpenInboxItemByToken(tokenId) ?: return
+        val fb = _state.value.inbox.cardFeedback[openItem.stableKey]
         if (fb?.busy == true || !fb?.decidedElsewhereText.isNullOrBlank()) return
-        showDecidedElsewhereAndRemove(openItem, deviceLabel)
+        showDecidedElsewhereAndRemove(openItem, deviceLabel, isQuestion = isQuestion || openItem.kind == "question")
+    }
+
+    private fun markInboxItemTimedOutIfOpen(tokenId: String) {
+        val openItem = findOpenInboxItemByToken(tokenId) ?: return
+        val fb = _state.value.inbox.cardFeedback[openItem.stableKey]
+        if (fb?.busy == true || fb?.timedOut == true) return
+        _state.update { st ->
+            st.copy(
+                inbox = st.inbox.copy(
+                    cardFeedback = st.inbox.cardFeedback + (
+                        openItem.stableKey to InboxCardFeedbackState(timedOut = true)
+                    ),
+                ),
+            )
+        }
     }
 
     fun revokeInboxStandingRule(rule: InboxStandingRule) {
@@ -18945,7 +19155,12 @@ class AuraAppController(
                     },
                     unlockChallenge = preview.unlockChallenge,
                 )
-                val outcome = ops.confirmAndExecute(preview = previewView, sessionId = preview.sessionId)
+                val outcome = ops.confirmAndExecute(
+                    preview = previewView,
+                    sessionId = preview.sessionId,
+                    promptTitle = "Go back to before this",
+                    promptSubtitle = "Confirm restoring this folder",
+                )
                 val data = (outcome as? OperationExecuteOutcome.Completed)?.result?.data as? JsonObject
                 val safetyId = (data?.get("safety_checkpoint_id") as? JsonPrimitive)?.contentOrNull.orEmpty()
                 val restoredCount = (data?.get("restored_files") as? JsonArray)?.size ?: 0
@@ -19076,11 +19291,40 @@ class AuraAppController(
                         put("mode", "workspace")
                     },
                     sessionId = undo.sessionId,
+                    promptTitle = "Undo going back",
+                    promptSubtitle = "Confirm restoring the newer folder state",
                 )
                 _state.update { st -> st.copy(inbox = st.inbox.copy(rewindUndo = null)) }
                 refreshInboxTab(InboxTab.DONE)
             } catch (c: CancellationException) {
                 throw c
+            } catch (_: dev.aura.mobile.security.BiometricCancelledException) {
+                _state.update { st ->
+                    val cur = st.inbox.rewindUndo ?: return@update st
+                    st.copy(
+                        inbox = st.inbox.copy(
+                            rewindUndo = cur.copy(busy = false, error = InboxCopy.CONFIRMATION_CANCELLED),
+                        ),
+                    )
+                }
+            } catch (e: AppApiException) {
+                if (e.isRevokedOrExpired) {
+                    handleRevoked()
+                    return@launch
+                }
+                val errText = if (e.statusCode == 409 && e.errorCode == "rewind_conflict") {
+                    InboxCopy.REWIND_CONFLICT
+                } else {
+                    "Couldn't undo right now."
+                }
+                _state.update { st ->
+                    val cur = st.inbox.rewindUndo ?: return@update st
+                    st.copy(
+                        inbox = st.inbox.copy(
+                            rewindUndo = cur.copy(busy = false, error = errText),
+                        ),
+                    )
+                }
             } catch (_: Exception) {
                 _state.update { st ->
                     val cur = st.inbox.rewindUndo ?: return@update st

@@ -779,6 +779,7 @@ class AndroidEncryptedLocalStore(
                         d.delete("sessions", "id = ?", arrayOf(targetId))
                     }
                 }
+                d.delete("inbox_snapshot_cache", null, null)
                 d.setTransactionSuccessful()
             } finally {
                 d.endTransaction()

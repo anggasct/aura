@@ -1,15 +1,24 @@
 package dev.aura.mobile.ui.state
 
 import androidx.compose.runtime.Immutable
+import dev.aura.mobile.protocol.ClarificationView
 import dev.aura.mobile.protocol.InboxDoneSummary
 import dev.aura.mobile.protocol.InboxItem
 import dev.aura.mobile.protocol.InboxReviewerDecisionItem
 import dev.aura.mobile.protocol.InboxStandingRule
 import dev.aura.mobile.protocol.OperationChallengeView
 import dev.aura.mobile.protocol.SendMessageAboutPayload
-import dev.aura.mobile.protocol.sanitizeUntrustedDisplay
+import dev.aura.mobile.ui.components.localTimezoneOffsetMillis
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 object InboxCopy {
+    const val EMPTY_FOCUS_TARGET_KEY = "__empty__"
     const val EMPTY_NEEDS_TITLE = "Nothing needs you"
     const val EMPTY_NEEDS_BODY = "Aura will ask here when it needs a yes, a no, or an answer. You also get a notification on your phone."
     const val EMPTY_UPDATES_TITLE = "Nothing new"
@@ -31,6 +40,8 @@ object InboxCopy {
     const val ALREADY_DECIDED_NOTICE = "This was already decided"
     const val ITEM_NOT_FOUND = "This request is no longer in your Inbox."
     const val TELL_AURA_INSTEAD_LABEL = "Tell Aura what to do instead"
+    const val UNSURE_MARKED_NOT_SENT = "Marked as not sent. Aura will not send it again by itself."
+    const val OPEN_SHOW_EVERYTHING_FIRST = "Open Show everything first"
     const val TECHNICAL_DETAILS = "Technical details"
     const val SHOW_EVERYTHING = "Show everything"
     const val OPEN_THE_CHAT = "Open the chat"
@@ -50,9 +61,10 @@ object InboxCopy {
             "You can read everything, but answer only when you are connected again."
         }
 
-    fun decidedElsewhere(deviceLabel: String?): String {
+    fun decidedElsewhere(deviceLabel: String?, isQuestion: Boolean = false): String {
         val clean = deviceLabel?.trim()?.takeIf { it.isNotEmpty() }
-        return if (clean != null) "Already allowed on $clean" else "Already allowed on another device"
+        val verb = if (isQuestion) "answered" else "allowed"
+        return if (clean != null) "Already $verb on $clean" else "Already $verb on another device"
     }
 
     fun rewindWholeFolderWarning(timeLabel: String): String =
@@ -98,6 +110,13 @@ data class InboxInsteadFollowUpState(
     val draft: String = "",
     val sending: Boolean = false,
     val error: String? = null,
+)
+
+@Immutable
+data class InboxUnsureFollowUpState(
+    val sessionId: String,
+    val itemTitle: String,
+    val showOpenChat: Boolean,
 )
 
 @Immutable
@@ -179,12 +198,14 @@ data class InboxUiState(
     val fullArgumentsErrorByTokenId: Map<String, String> = emptyMap(),
     val cardFeedback: Map<String, InboxCardFeedbackState> = emptyMap(),
     val insteadFollowUp: InboxInsteadFollowUpState? = null,
+    val unsureFollowUp: InboxUnsureFollowUpState? = null,
     val settledDeepLinkNotice: String? = null,
     val singleItem: InboxSingleItemState? = null,
     val sessionInboxItems: Map<String, List<InboxItem>> = emptyMap(),
     val rewindPreview: InboxRewindPreviewState? = null,
     val rewindUndo: InboxRewindUndoState? = null,
     val askAboutDraftBySession: Map<String, InboxAskAboutDraft> = emptyMap(),
+    val pendingFocusTargetKey: String? = null,
     val liveAnnouncement: String = "",
 )
 
@@ -260,8 +281,16 @@ fun resolveInboxDeepLinkTargets(eventType: String, refId: String): List<Pair<Str
             }
         }
         "clarification" -> listOf("question" to cleanRef)
-        "proactive_alert", "reminder", "update_failed", "job_failed", "turn_completed" -> {
-            if (cleanRef.startsWith("live_agents:") || cleanRef.startsWith("team_group:")) {
+        "proactive_alert" -> when {
+            cleanRef.startsWith("live_agents:") -> emptyList()
+            cleanRef.startsWith("team_group:") -> {
+                val groupId = cleanRef.removePrefix("team_group:").substringBefore(':').trim()
+                if (groupId.isNotEmpty()) listOf("team_limit" to groupId) else emptyList()
+            }
+            else -> listOf("update" to cleanRef)
+        }
+        "reminder", "update_failed", "job_failed", "turn_completed" -> {
+            if (cleanRef.startsWith("live_agents:")) {
                 emptyList()
             } else {
                 listOf("update" to cleanRef)
@@ -271,16 +300,201 @@ fun resolveInboxDeepLinkTargets(eventType: String, refId: String): List<Pair<Str
     }
 }
 
-private val BANNED_INLINE_JSON_REGEX = Regex("""^\s*[\{\[].*[\}\]]\s*$""", RegexOption.DOT_MATCHES_ALL)
-private val RAW_TOKEN_OR_HASH_REGEX = Regex("""\b(?:sha256:[a-fA-F0-9]{12,}|[a-fA-F0-9]{40,}|tok_[A-Za-z0-9_-]{4,})\b""")
+private val RAW_INTERNAL_TOKEN_REGEX = Regex("""\btok_[A-Za-z0-9_-]{4,}\b""")
 private val RAW_INTERNAL_WORD_REGEX = Regex("""\b(?:clarification|handoff|effect_intent|durable_approval_card)\b""", RegexOption.IGNORE_CASE)
+private const val MAX_COMBINING_MARKS = 2
+
+private fun isDisplayEscapedCodePoint(cp: Int): Boolean {
+    if (cp == '\n'.code || cp == '\t'.code) return false
+    if (cp in 0x0000..0x001F || cp in 0x007F..0x009F) return true
+    if (cp == 0x00AD || cp == 0x061C || cp == 0x200B || cp == 0x200C || cp == 0x200D ||
+        cp == 0x200E || cp == 0x200F || cp == 0x2028 || cp == 0x2029 || cp == 0xFEFF
+    ) {
+        return true
+    }
+    if (cp in 0x202A..0x202E || cp in 0x2060..0x206F || cp in 0xFE00..0xFE0F || cp in 0xE0100..0xE01EF) {
+        return true
+    }
+    if (cp in 0xD800..0xDFFF) return true
+    if (cp in 0xE000..0xF8FF || cp in 0xF0000..0xFFFFD || cp in 0x100000..0x10FFFD) return true
+    if (cp <= 0xFFFF) {
+        val cat = cp.toChar().category
+        if (cat == CharCategory.CONTROL ||
+            cat == CharCategory.FORMAT ||
+            cat == CharCategory.PRIVATE_USE ||
+            cat == CharCategory.SURROGATE ||
+            cat == CharCategory.UNASSIGNED
+        ) {
+            return true
+        }
+    }
+    return false
+}
+
+private fun isCombiningMarkCodePoint(cp: Int): Boolean {
+    if (cp > 0xFFFF) return false
+    val cat = cp.toChar().category
+    return cat == CharCategory.NON_SPACING_MARK ||
+        cat == CharCategory.COMBINING_SPACING_MARK ||
+        cat == CharCategory.ENCLOSING_MARK
+}
+
+private fun formatUnicodeEscape(cp: Int): String =
+    "\\u{${cp.toString(16).padStart(4, '0')}}"
+
+/**
+ * Visibly escapes control characters, ANSI escapes, Unicode bidi overrides/isolates,
+ * zero-width format characters, and excessive combining marks (matching Go's
+ * tools.EscapeDisplayText) without silently deleting argument content.
+ */
+fun escapeVisibleInboxDisplayText(raw: String, maxChars: Int = 8000): String {
+    if (raw.isEmpty()) return ""
+    val normalized = raw.replace("\r\n", "\n")
+    val out = StringBuilder(minOf(normalized.length, maxChars))
+    var marks = 0
+    var i = 0
+    while (i < normalized.length && out.length < maxChars) {
+        val ch = normalized[i]
+        val cp: Int
+        val step: Int
+        if (ch.isHighSurrogate() && i + 1 < normalized.length && normalized[i + 1].isLowSurrogate()) {
+            val high = ch.code
+            val low = normalized[i + 1].code
+            cp = 0x10000 + ((high - 0xD800) shl 10) + (low - 0xDC00)
+            step = 2
+        } else {
+            cp = ch.code
+            step = 1
+        }
+        val piece = when {
+            isCombiningMarkCodePoint(cp) && !isDisplayEscapedCodePoint(cp) -> {
+                marks++
+                if (marks > MAX_COMBINING_MARKS) formatUnicodeEscape(cp) else ch.toString()
+            }
+            else -> {
+                marks = 0
+                when {
+                    cp == '\r'.code -> "\\r"
+                    isDisplayEscapedCodePoint(cp) -> formatUnicodeEscape(cp)
+                    step == 2 -> normalized.substring(i, i + 2)
+                    else -> ch.toString()
+                }
+            }
+        }
+        if (out.length + piece.length > maxChars) {
+            break
+        }
+        out.append(piece)
+        i += step
+    }
+    return out.toString()
+}
+
+private val LEGACY_JSON_KEY_LABELS: Map<String, String> = mapOf(
+    "cmd" to "Command",
+    "command" to "Command",
+    "argv" to "Command",
+    "args" to "Arguments",
+    "cwd" to "Folder",
+    "dir" to "Folder",
+    "path" to "Path",
+    "file" to "File",
+    "file_path" to "File",
+    "url" to "URL",
+    "uri" to "URL",
+    "to" to "To",
+    "recipient" to "To",
+    "subject" to "Subject",
+    "body" to "Message",
+    "text" to "Message",
+    "query" to "Query",
+    "host" to "Host",
+    "target" to "Target",
+)
+
+private fun humanizeLegacyJsonKey(rawKey: String): String {
+    val clean = rawKey.trim()
+    LEGACY_JSON_KEY_LABELS[clean.lowercase()]?.let { return it }
+    val words = clean.split(Regex("""[_\-./]+""")).filter { it.isNotBlank() }
+    if (words.isEmpty()) return "Value"
+    return words.mapIndexed { idx, w ->
+        if (idx == 0) w.replaceFirstChar { it.uppercase() } else w.lowercase()
+    }.joinToString(" ")
+}
+
+private fun formatLegacyJsonValue(el: JsonElement, depth: Int = 0): String = when (el) {
+    is JsonNull -> ""
+    is JsonPrimitive -> el.contentOrNull.orEmpty()
+    is JsonArray -> {
+        val parts = el.map { formatLegacyJsonValue(it, depth + 1) }.filter { it.isNotBlank() }
+        parts.joinToString(", ")
+    }
+    is JsonObject -> {
+        if (depth >= 2) {
+            el.entries.mapNotNull { (k, v) ->
+                val text = formatLegacyJsonValue(v, depth + 1)
+                if (text.isBlank()) null else "${humanizeLegacyJsonKey(k)}: $text"
+            }.joinToString(", ")
+        } else {
+            el.entries.mapNotNull { (k, v) ->
+                val text = formatLegacyJsonValue(v, depth + 1)
+                if (text.isBlank()) null else "${humanizeLegacyJsonKey(k)}: $text"
+            }.joinToString("; ")
+        }
+    }
+}
+
+/**
+ * Formats legacy JSON CardText payloads (from upgraded pre-ask approval cards)
+ * into plain readable key-value lines. Returns null if the input is not valid JSON
+ * so normal shell commands containing braces or brackets are preserved intact.
+ */
+fun formatLegacyJsonCardDetail(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.length < 2) return null
+    val startsLikeObject = trimmed.startsWith('{') && trimmed.endsWith('}')
+    val startsLikeArray = trimmed.startsWith('[') && trimmed.endsWith(']')
+    if (!startsLikeObject && !startsLikeArray) return null
+    val parsed = runCatching { Json.parseToJsonElement(trimmed) }.getOrNull() ?: return null
+    return when (parsed) {
+        is JsonObject -> {
+            if (parsed.isEmpty()) return null
+            parsed.entries.mapNotNull { (k, v) ->
+                val value = formatLegacyJsonValue(v)
+                if (value.isBlank()) null else "${humanizeLegacyJsonKey(k)}: $value"
+            }.joinToString("\n").takeIf { it.isNotBlank() }
+        }
+        is JsonArray -> {
+            if (parsed.isEmpty()) return null
+            parsed.mapNotNull { el ->
+                val value = formatLegacyJsonValue(el)
+                if (value.isBlank()) null else "• $value"
+            }.joinToString("\n").takeIf { it.isNotBlank() }
+        }
+        else -> null
+    }
+}
+
+/**
+ * Formats approval details and preview lines without wiping shell arguments,
+ * 40-char git SHAs, or image digests, while converting legacy JSON blobs into
+ * readable key-value lines and visibly escaping control/bidi characters.
+ */
+fun formatInboxDetailText(raw: String, maxChars: Int = 4000): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    val readable = formatLegacyJsonCardDetail(trimmed) ?: trimmed
+    return escapeVisibleInboxDisplayText(readable, maxChars).trim()
+}
 
 fun sanitizePlainInboxText(raw: String, maxChars: Int = 4000): String {
-    val clean = sanitizeUntrustedDisplay(raw, maxChars).trim()
-    if (clean.isEmpty()) return ""
-    if (BANNED_INLINE_JSON_REGEX.matches(clean)) return ""
-    return clean
-        .replace(RAW_TOKEN_OR_HASH_REGEX, "")
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    val unjson = formatLegacyJsonCardDetail(trimmed) ?: trimmed
+    val escaped = escapeVisibleInboxDisplayText(unjson, maxChars).trim()
+    if (escaped.isEmpty()) return ""
+    return escaped
+        .replace(RAW_INTERNAL_TOKEN_REGEX, "")
         .replace(RAW_INTERNAL_WORD_REGEX) { match ->
             when (match.value.lowercase()) {
                 "clarification" -> "question"
@@ -288,8 +502,28 @@ fun sanitizePlainInboxText(raw: String, maxChars: Int = 4000): String {
                 else -> "request"
             }
         }
-        .replace(Regex("""\s{2,}"""), " ")
+        .replace(Regex("""[ \t]{2,}"""), " ")
         .trim()
+}
+
+fun filterDeduplicatedSessionClarifications(
+    clarifications: List<ClarificationView>,
+    activeSessionId: String,
+    sessionInboxItems: List<InboxItem>,
+): List<ClarificationView> {
+    val coveredTokenIds = buildSet {
+        for (item in sessionInboxItems) {
+            if (item.tokenId.isNotBlank()) add(item.tokenId)
+            if (item.id.isNotBlank()) add(item.id)
+            val qTok = item.question?.tokenId.orEmpty()
+            if (qTok.isNotBlank()) add(qTok)
+        }
+    }
+    return clarifications.filter { cl ->
+        cl.sessionId == activeSessionId &&
+            (cl.state == "opening" || cl.state == "pending") &&
+            cl.tokenId !in coveredTokenIds
+    }
 }
 
 fun buildInboxVisibleCopy(
@@ -328,11 +562,11 @@ fun buildInboxVisibleCopy(
             item.improvement?.rationale.orEmpty()
         else -> item.summary
     }
-    val cleanedDetail = sanitizePlainInboxText(rawDetail, 4000)
+    val cleanedDetail = formatInboxDetailText(rawDetail, 4000)
     val detail = if (cleanedDetail.equals(title, ignoreCase = true)) "" else cleanedDetail
 
     val moreLines = item.previewLines
-        .map { sanitizePlainInboxText(it, 500) }
+        .map { formatInboxDetailText(it, 500) }
         .filter { it.isNotBlank() }
 
     val saysClean = if (!item.outsideContent) sanitizePlainInboxText(item.why, 240) else ""
@@ -491,7 +725,7 @@ fun formatReviewerVerdictPlain(verdict: String): String = when (verdict.trim().l
 }
 
 fun formatUpdateFirstLine(raw: String): String {
-    val clean = sanitizePlainInboxText(raw, 400)
+    val clean = formatInboxDetailText(raw, 400)
     if (clean.isBlank()) return ""
     return clean.lineSequence()
         .map { it.trim() }
@@ -503,7 +737,7 @@ fun formatInboxRelativeTime(iso: String?, nowEpochMs: Long): String {
     val raw = iso?.trim().orEmpty()
     if (raw.isEmpty()) return ""
     val ts = parseRfc3339EpochMs(raw) ?: return ""
-    if (nowEpochMs <= 0L) return extractClockHhMm(raw)
+    if (nowEpochMs <= 0L) return formatInboxEpochClock(ts)
     val diffSec = ((nowEpochMs - ts) / 1_000L).coerceAtLeast(0L)
     return when {
         diffSec < 60L -> "Just now"
@@ -513,18 +747,63 @@ fun formatInboxRelativeTime(iso: String?, nowEpochMs: Long): String {
     }
 }
 
-fun formatInboxClockOrDate(iso: String?, nowEpochMs: Long): String {
+private fun floorDivLong(a: Long, b: Long): Long {
+    var q = a / b
+    if ((a xor b) < 0L && q * b != a) {
+        q -= 1L
+    }
+    return q
+}
+
+private fun floorModLong(a: Long, b: Long): Long = a - floorDivLong(a, b) * b
+
+private fun formatLocalDayMonthFromEpochDay(epochDay: Long): String {
+    val z = epochDay + 719_468L
+    val era = (if (z >= 0L) z else z - 146_096L) / 146_097L
+    val doe = z - era * 146_097L
+    val yoe = (doe - doe / 1_460L + doe / 36_524L - doe / 146_096L) / 365L
+    val doy = doe - (365L * yoe + yoe / 4L - yoe / 100L)
+    val mp = (5L * doy + 2L) / 153L
+    val day = (doy - (153L * mp + 2L) / 5L + 1L).toInt()
+    val monthNum = (mp + (if (mp < 10L) 3L else -9L)).toInt()
+    val months = listOf(
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    )
+    val month = months.getOrNull(monthNum - 1) ?: return ""
+    return "$day $month"
+}
+
+private fun formatClockFromLocalMillis(localMs: Long): String {
+    val minuteOfDay = floorModLong(floorDivLong(localMs, 60_000L), 24L * 60L)
+    val h = (minuteOfDay / 60L).toInt().coerceIn(0, 23)
+    val m = (minuteOfDay % 60L).toInt().coerceIn(0, 59)
+    return "${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}"
+}
+
+fun formatInboxClockOrDate(
+    iso: String?,
+    nowEpochMs: Long,
+    tzOffsetProvider: (Long) -> Long = ::localTimezoneOffsetMillis,
+): String {
     val raw = iso?.trim().orEmpty()
     if (raw.isEmpty()) return ""
-    val hhmm = extractClockHhMm(raw)
     val ts = parseRfc3339EpochMs(raw)
-    if (ts != null && nowEpochMs > 0L) {
-        val todayDay = nowEpochMs / 86_400_000L
-        val itemDay = ts / 86_400_000L
-        if (itemDay == todayDay && hhmm.isNotBlank()) return "Today $hhmm"
-        if (itemDay == todayDay - 1L && hhmm.isNotBlank()) return "Yesterday $hhmm"
+    if (ts != null) {
+        val localTs = ts + tzOffsetProvider(ts)
+        val hhmm = formatClockFromLocalMillis(localTs)
+        val itemDay = floorDivLong(localTs, 86_400_000L)
+        if (nowEpochMs > 0L) {
+            val localNow = nowEpochMs + tzOffsetProvider(nowEpochMs)
+            val todayDay = floorDivLong(localNow, 86_400_000L)
+            if (itemDay == todayDay) return "Today $hhmm"
+            if (itemDay == todayDay - 1L) return "Yesterday $hhmm"
+        }
+        val date = formatLocalDayMonthFromEpochDay(itemDay)
+        return if (date.isNotBlank()) "$date $hhmm" else hhmm
     }
-    val date = formatInboxShortDate(raw)
+    val hhmm = extractClockHhMm(raw)
+    val date = formatInboxShortDate(raw, tzOffsetProvider)
     return when {
         date.isNotBlank() && hhmm.isNotBlank() -> "$date $hhmm"
         date.isNotBlank() -> date
@@ -532,17 +811,26 @@ fun formatInboxClockOrDate(iso: String?, nowEpochMs: Long): String {
     }
 }
 
-fun formatInboxEpochClock(epochMs: Long): String {
+fun formatInboxEpochClock(
+    epochMs: Long,
+    tzOffsetMs: Long = localTimezoneOffsetMillis(epochMs),
+): String {
     if (epochMs <= 0L) return ""
-    val totalMinutes = (epochMs / 60_000L) % (24L * 60L)
-    val h = (totalMinutes / 60L).toInt().coerceIn(0, 23)
-    val m = (totalMinutes % 60L).toInt().coerceIn(0, 59)
-    return "${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}"
+    return formatClockFromLocalMillis(epochMs + tzOffsetMs)
 }
 
-fun formatInboxShortDate(iso: String?): String {
+fun formatInboxShortDate(
+    iso: String?,
+    tzOffsetProvider: (Long) -> Long = ::localTimezoneOffsetMillis,
+): String {
     val raw = iso?.trim().orEmpty()
     if (raw.length < 10) return ""
+    val ts = parseRfc3339EpochMs(raw)
+    if (ts != null) {
+        val localDay = floorDivLong(ts + tzOffsetProvider(ts), 86_400_000L)
+        val formatted = formatLocalDayMonthFromEpochDay(localDay)
+        if (formatted.isNotBlank()) return formatted
+    }
     val monthNum = raw.substring(5, 7).toIntOrNull() ?: return ""
     val dayNum = raw.substring(8, 10).toIntOrNull() ?: return ""
     val months = listOf(
