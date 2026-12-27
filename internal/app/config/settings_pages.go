@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	appchannel "github.com/anggasct/aura/internal/channels/app"
+	"github.com/anggasct/aura/internal/platform/secret"
 )
 
 type SettingsRedirect struct {
@@ -953,4 +954,209 @@ func enrichedLabelForPath(dotPath string) string {
 		}
 	}
 	return ""
+}
+
+func FilterSettingsPagesForViewOnly(pages []appchannel.SettingsPage) []appchannel.SettingsPage {
+	if len(pages) == 0 {
+		return pages
+	}
+	out := make([]appchannel.SettingsPage, 0, len(pages))
+	for i := range pages {
+		p := pages[i]
+		groups := make([]appchannel.SettingsPageGroup, 0, len(p.Groups))
+		for j := range p.Groups {
+			g := p.Groups[j]
+			rows := make([]appchannel.SettingsPageRow, 0, len(g.Rows))
+			for k := range g.Rows {
+				row := g.Rows[k]
+				switch row.AdvancedSubpage {
+				case "keys", "developers", "all":
+					continue
+				}
+				rows = append(rows, row)
+			}
+			if len(rows) > 0 {
+				g.Rows = rows
+				groups = append(groups, g)
+			}
+		}
+		p.Groups = groups
+		out = append(out, p)
+	}
+	return out
+}
+
+var (
+	viewOnlyDeniedTopSections = map[string]bool{
+		"server":      true,
+		"mcp_server":  true,
+		"federation":  true,
+		"delegation":  true,
+		"telemetry":   true,
+		"diagnostics": true,
+		"webhook":     true,
+		"sync":        true,
+		"mesh":        true,
+		"archive":     true,
+		"logging":     true,
+		"runtime":     true,
+		"replay":      true,
+		"resilience":  true,
+		"terminal":    true,
+		"health":      true,
+		"storage":     true,
+	}
+
+	viewOnlyDeniedPrefixes = []string{
+		"channels.http",
+		"owner.identities",
+		"version",
+		"master_key_ref",
+		"bootstrap_listen",
+		"config_mode",
+		"safe_mode",
+		"storage.path",
+	}
+)
+
+func visibleRowPatterns(pages []appchannel.SettingsPage) []string {
+	var patterns []string
+	for i := range pages {
+		for j := range pages[i].Groups {
+			for k := range pages[i].Groups[j].Rows {
+				for _, ptr := range pages[i].Groups[j].Rows[k].Fields {
+					if dot := jsonPointerToSchemaDotPath(ptr); dot != "" {
+						patterns = append(patterns, dot)
+					}
+				}
+			}
+		}
+	}
+	return patterns
+}
+
+func pathMatchesVisiblePattern(dotPath, pattern string) bool {
+	if schemaPathMatchesPattern(dotPath, pattern) {
+		return true
+	}
+	if strings.HasPrefix(dotPath, pattern+".") {
+		return true
+	}
+	sParts := strings.Split(dotPath, ".")
+	pParts := strings.Split(pattern, ".")
+	if len(sParts) > len(pParts) && schemaPathMatchesPattern(strings.Join(sParts[:len(pParts)], "."), pattern) {
+		return true
+	}
+	return false
+}
+
+func isViewOnlyPathAllowed(dotPath string, patterns []string) bool {
+	p := strings.TrimSpace(dotPath)
+	if p == "" {
+		return false
+	}
+	if bootstrapSchemaFields[p] || FieldMetaForPath(p).Tier == TierBootstrap {
+		return false
+	}
+	top := p
+	if head, _, found := strings.Cut(p, "."); found {
+		top = head
+	}
+	if idx := strings.IndexByte(top, '['); idx >= 0 {
+		top = top[:idx]
+	}
+	if viewOnlyDeniedTopSections[top] {
+		return false
+	}
+	for _, denied := range viewOnlyDeniedPrefixes {
+		if p == denied || strings.HasPrefix(p, denied+".") {
+			return false
+		}
+	}
+	if isSensitiveConflictField(p, nil) {
+		return false
+	}
+	for _, pat := range patterns {
+		if pathMatchesVisiblePattern(p, pat) {
+			return true
+		}
+	}
+	return false
+}
+
+func filterMapForViewOnly(src map[string]any, prefix string, patterns []string, vault secret.Screen) map[string]any {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]any)
+	for k, v := range src {
+		next := k
+		if prefix != "" {
+			next = prefix + "." + k
+		}
+		if isSensitiveConflictField(next, nil) {
+			continue
+		}
+		switch node := v.(type) {
+		case map[string]any:
+			if filtered := filterMapForViewOnly(node, next, patterns, vault); len(filtered) > 0 {
+				out[k] = filtered
+			}
+		case []any:
+			if !isViewOnlyPathAllowed(next, patterns) {
+				continue
+			}
+			out[k] = filterSliceForViewOnly(node, next, patterns, vault)
+		default:
+			if !isViewOnlyPathAllowed(next, patterns) {
+				continue
+			}
+			if valueContainsSensitive(node, vault) {
+				continue
+			}
+			out[k] = node
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func filterSliceForViewOnly(src []any, prefix string, patterns []string, vault secret.Screen) []any {
+	if len(src) == 0 {
+		return []any{}
+	}
+	out := make([]any, 0, len(src))
+	for _, item := range src {
+		switch elem := item.(type) {
+		case map[string]any:
+			if filtered := filterMapForViewOnly(elem, prefix, patterns, vault); len(filtered) > 0 {
+				out = append(out, filtered)
+			}
+		default:
+			if valueContainsSensitive(elem, vault) {
+				continue
+			}
+			out = append(out, elem)
+		}
+	}
+	return out
+}
+
+func filterSettingsForViewOnly(eff *EffectiveConfig, visiblePages []appchannel.SettingsPage, vault secret.Screen) (cfg, prov map[string]any) {
+	patterns := visibleRowPatterns(visiblePages)
+	cfg = filterMapForViewOnly(eff.EffectiveMap, "", patterns, vault)
+	if cfg == nil {
+		cfg = map[string]any{}
+	}
+	prov = make(map[string]any)
+	for ptr, meta := range eff.Provenance {
+		dotPath := jsonPointerToSchemaDotPath(ptr)
+		if !isViewOnlyPathAllowed(dotPath, patterns) {
+			continue
+		}
+		prov[ptr] = meta
+	}
+	return cfg, prov
 }

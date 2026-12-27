@@ -1,12 +1,15 @@
 package usage
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 )
 
@@ -176,7 +179,7 @@ func TestUsageSummaryTenThousandRandomEntriesExactPartitionAndTopTen(t *testing.
 		if g.SettledMicros != expectedByGroup[g.Group] {
 			t.Fatalf("group %s settled = %d, want %d", g.Group, g.SettledMicros, expectedByGroup[g.Group])
 		}
-		top, topErr := l.SummaryTop(ctx, g.Group, "2026-07", 10)
+		top, topErr := l.SummaryTop(ctx, g.Group, "2026-07", 10, isLocal)
 		if topErr != nil {
 			t.Fatalf("SummaryTop(%s): %v", g.Group, topErr)
 		}
@@ -278,7 +281,116 @@ func TestUsageSummaryIgnoresLocalUnpricedModelsAndValidatesInputs(t *testing.T) 
 	if _, err := l.Summary(ctx, "not-a-month", nil); err == nil {
 		t.Fatal("expected invalid month error")
 	}
-	if _, err := l.SummaryTop(ctx, "unknown_group", "2026-07", 10); err == nil {
+	if _, err := l.SummaryTop(ctx, "unknown_group", "2026-07", 10, nil); err == nil {
 		t.Fatal("expected invalid group error")
+	}
+}
+
+func TestUsageOperationsAndSummaryTopFilterLocalUnpricedAndClampLimit(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	l := newTestLedger(t, 0, 0)
+	now := time.Date(2026, 7, 15, 11, 0, 0, 0, time.UTC)
+	l.now = func() time.Time { return now }
+
+	for i := range 15 {
+		modelID := "ollama-local"
+		if i == 0 {
+			modelID = "external-unpriced"
+		}
+		res, err := l.Reserve(ctx, &ReserveRequest{
+			InvocationID:             fmt.Sprintf("inv-clamp-%02d", i),
+			Attempt:                  0,
+			AgentID:                  "aura",
+			SessionID:                fmt.Sprintf("sess-clamp-%02d", i),
+			PrincipalClass:           "owner",
+			BudgetPool:               PoolChat,
+			ModelDefinitionID:        modelID,
+			KnownInputTokens:         50,
+			RequestedMaxOutputTokens: 50,
+		})
+		if err != nil {
+			t.Fatalf("Reserve %d: %v", i, err)
+		}
+		if _, err := l.Settle(ctx, &SettleRequest{
+			ReservationID: res.ID,
+			Usage:         Usage{InputTokens: 50, OutputTokens: 20},
+		}); err != nil {
+			t.Fatalf("Settle %d: %v", i, err)
+		}
+	}
+
+	isLocal := func(modelDefID string) bool { return modelDefID == "ollama-local" }
+
+	topClamped, err := l.SummaryTop(ctx, CostGroupChats, "2026-07", 100, isLocal)
+	if err != nil {
+		t.Fatalf("SummaryTop limit=100: %v", err)
+	}
+	if len(topClamped) != 15 {
+		t.Fatalf("SummaryTop(limit=100) returned %d items, want 15 (clamped to 50, not 10)", len(topClamped))
+	}
+	byKey := map[string]CostTopItem{}
+	for _, item := range topClamped {
+		byKey[item.Key] = item
+	}
+	if !byKey["sess-clamp-00"].HasUnpriced {
+		t.Fatalf("external unpriced item should have HasUnpriced=true: %+v", byKey["sess-clamp-00"])
+	}
+	if byKey["sess-clamp-01"].HasUnpriced {
+		t.Fatalf("local unpriced item must have HasUnpriced=false: %+v", byKey["sess-clamp-01"])
+	}
+
+	opsLocalOnly, err := NewOperations(&OperationDeps{
+		Ledger:       l,
+		Prices:       l.prices,
+		IsLocalModel: func(string) bool { return true },
+	})
+	if err != nil {
+		t.Fatalf("NewOperations local: %v", err)
+	}
+	var summaryHandle func(context.Context, *operation.Call) (operation.Result, error)
+	for _, b := range opsLocalOnly.Bindings() {
+		if b.ID == operationSummary {
+			summaryHandle = b.Handle
+			break
+		}
+	}
+	resLocal, err := summaryHandle(ctx, &operation.Call{Input: json.RawMessage(`{"month":"2026-07"}`)})
+	if err != nil {
+		t.Fatalf("usage.summary local: %v", err)
+	}
+	var localMap map[string]any
+	if err := json.Unmarshal(resLocal.Data, &localMap); err != nil {
+		t.Fatalf("unmarshal usage.summary local: %v", err)
+	}
+	if localMap["has_unpriced_external_calls"] != false {
+		t.Fatalf("usage.summary with all-local predicate = %v, want false", localMap["has_unpriced_external_calls"])
+	}
+
+	opsMixed, err := NewOperations(&OperationDeps{
+		Ledger:       l,
+		Prices:       l.prices,
+		IsLocalModel: isLocal,
+	})
+	if err != nil {
+		t.Fatalf("NewOperations mixed: %v", err)
+	}
+	for _, b := range opsMixed.Bindings() {
+		if b.ID == operationSummary {
+			summaryHandle = b.Handle
+			break
+		}
+	}
+	resMixed, err := summaryHandle(ctx, &operation.Call{Input: json.RawMessage(`{"month":"2026-07"}`)})
+	if err != nil {
+		t.Fatalf("usage.summary mixed: %v", err)
+	}
+	var mixedMap map[string]any
+	if err := json.Unmarshal(resMixed.Data, &mixedMap); err != nil {
+		t.Fatalf("unmarshal usage.summary mixed: %v", err)
+	}
+	if mixedMap["has_unpriced_external_calls"] != true {
+		t.Fatalf("usage.summary mixed = %v, want true", mixedMap["has_unpriced_external_calls"])
 	}
 }

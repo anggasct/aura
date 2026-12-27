@@ -517,6 +517,9 @@ func detectBudgetLimitIncreases(before, after *Config, baselines map[string]int6
 			reasons = append(reasons, field)
 			continue
 		}
+		if cur == 0 {
+			continue
+		}
 		if prop <= cur {
 			continue
 		}

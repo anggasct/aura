@@ -16,7 +16,8 @@ func CollectConfigVaultUsages(cfg *Config) map[string][]configcontrol.SecretUsag
 		return out
 	}
 	seen := map[string]map[string]bool{}
-	add := func(refStr, kind, id, label string) {
+	coveredPaths := map[string]bool{}
+	add := func(dotPath, refStr, kind, id, label string) {
 		parsed, err := secret.ParseRef(strings.TrimSpace(refStr))
 		if err != nil {
 			return
@@ -24,6 +25,9 @@ func CollectConfigVaultUsages(cfg *Config) map[string][]configcontrol.SecretUsag
 		name, isVault := parsed.VaultName()
 		if !isVault || name == "" {
 			return
+		}
+		if dotPath != "" {
+			coveredPaths[dotPath] = true
 		}
 		dedupKey := kind + ":" + id
 		if seen[name] == nil {
@@ -39,27 +43,27 @@ func CollectConfigVaultUsages(cfg *Config) map[string][]configcontrol.SecretUsag
 			Label: label,
 		})
 	}
-	addRef := func(ref secret.Ref, kind, id, label string) {
+	addRef := func(dotPath string, ref secret.Ref, kind, id, label string) {
 		if ref.IsZero() {
 			return
 		}
-		add(ref.String(), kind, id, label)
+		add(dotPath, ref.String(), kind, id, label)
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(cfg.Models.Providers)) {
 		p := cfg.Models.Providers[name]
-		addRef(p.APIKeyRef, "model_provider", name, "AI provider: "+name)
+		addRef("models.providers."+name+".api_key_ref", p.APIKeyRef, "model_provider", name, "AI provider: "+name)
 		for _, hk := range slices.Sorted(maps.Keys(p.Headers)) {
-			add(p.Headers[hk], "model_provider", name, "AI provider: "+name)
+			add("models.providers."+name+".headers."+hk, p.Headers[hk], "model_provider", name, "AI provider: "+name)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Models.Definitions)) {
 		d := cfg.Models.Definitions[name]
-		addRef(d.APIKeyRef, "model", name, "AI model: "+name)
+		addRef("models.definitions."+name+".api_key_ref", d.APIKeyRef, "model", name, "AI model: "+name)
 		if d.Custom != nil {
-			addRef(d.Custom.APIKeyRef, "model", name, "AI model: "+name)
+			addRef("models.definitions."+name+".custom.api_key_ref", d.Custom.APIKeyRef, "model", name, "AI model: "+name)
 			for _, hk := range slices.Sorted(maps.Keys(d.Custom.Headers)) {
-				add(d.Custom.Headers[hk], "model", name, "AI model: "+name)
+				add("models.definitions."+name+".custom.headers."+hk, d.Custom.Headers[hk], "model", name, "AI model: "+name)
 			}
 		}
 	}
@@ -67,27 +71,27 @@ func CollectConfigVaultUsages(cfg *Config) map[string][]configcontrol.SecretUsag
 	for i := range cfg.Channels.Telegram.Accounts {
 		acc := &cfg.Channels.Telegram.Accounts[i]
 		label := "Telegram (" + acc.Name + ")"
-		addRef(acc.BotTokenRef, "channel", "telegram:"+acc.Name, label)
-		addRef(acc.WebhookSecretRef, "channel", "telegram:"+acc.Name, label)
+		addRef("channels.telegram.accounts.bot_token_ref", acc.BotTokenRef, "channel", "telegram:"+acc.Name, label)
+		addRef("channels.telegram.accounts.webhook_secret_ref", acc.WebhookSecretRef, "channel", "telegram:"+acc.Name, label)
 	}
 	for i := range cfg.Channels.Discord.Accounts {
 		acc := &cfg.Channels.Discord.Accounts[i]
-		addRef(acc.BotTokenRef, "channel", "discord:"+acc.Name, "Discord ("+acc.Name+")")
+		addRef("channels.discord.accounts.bot_token_ref", acc.BotTokenRef, "channel", "discord:"+acc.Name, "Discord ("+acc.Name+")")
 	}
 	for i := range cfg.Channels.Email.Accounts {
 		acc := &cfg.Channels.Email.Accounts[i]
 		label := "Email (" + acc.Name + ")"
-		addRef(acc.IMAP.PasswordRef, "channel", "email:"+acc.Name, label)
-		addRef(acc.SMTP.PasswordRef, "channel", "email:"+acc.Name, label)
+		addRef("channels.email.accounts.imap.password_ref", acc.IMAP.PasswordRef, "channel", "email:"+acc.Name, label)
+		addRef("channels.email.accounts.smtp.password_ref", acc.SMTP.PasswordRef, "channel", "email:"+acc.Name, label)
 	}
-	addRef(cfg.Channels.Slack.BotTokenRef, "channel", "slack", "Slack")
-	addRef(cfg.Channels.Slack.AppTokenRef, "channel", "slack", "Slack")
-	addRef(cfg.Channels.Slack.SigningSecretRef, "channel", "slack", "Slack")
-	addRef(cfg.Channels.Matrix.AccessTokenRef, "channel", "matrix", "Matrix")
-	addRef(cfg.Channels.Matrix.RefreshTokenRef, "channel", "matrix", "Matrix")
-	addRef(cfg.Channels.Matrix.RecoveryKeyRef, "channel", "matrix", "Matrix")
-	addRef(cfg.Channels.App.Push.APNs.PrivateKeyRef, "push", "apns", "Apple Push Notifications")
-	addRef(cfg.Channels.App.Push.FCM.ServiceAccountRef, "push", "fcm", "Firebase Push Notifications")
+	addRef("channels.slack.bot_token_ref", cfg.Channels.Slack.BotTokenRef, "channel", "slack", "Slack")
+	addRef("channels.slack.app_token_ref", cfg.Channels.Slack.AppTokenRef, "channel", "slack", "Slack")
+	addRef("channels.slack.signing_secret_ref", cfg.Channels.Slack.SigningSecretRef, "channel", "slack", "Slack")
+	addRef("channels.matrix.access_token_ref", cfg.Channels.Matrix.AccessTokenRef, "channel", "matrix", "Matrix")
+	addRef("channels.matrix.refresh_token_ref", cfg.Channels.Matrix.RefreshTokenRef, "channel", "matrix", "Matrix")
+	addRef("channels.matrix.recovery_key_ref", cfg.Channels.Matrix.RecoveryKeyRef, "channel", "matrix", "Matrix")
+	addRef("channels.app.push.apns.private_key_ref", cfg.Channels.App.Push.APNs.PrivateKeyRef, "push", "apns", "Apple Push Notifications")
+	addRef("channels.app.push.fcm.service_account_ref", cfg.Channels.App.Push.FCM.ServiceAccountRef, "push", "fcm", "Firebase Push Notifications")
 
 	if cfg.MCP != nil {
 		for i := range cfg.MCP.Servers {
@@ -95,63 +99,63 @@ func CollectConfigVaultUsages(cfg *Config) map[string][]configcontrol.SecretUsag
 			label := "MCP server: " + srv.Name
 			if srv.Auth != nil {
 				if srv.Auth.Static != nil {
-					addRef(srv.Auth.Static.CredentialRef, "mcp", srv.Name, label)
+					addRef("mcp.servers.auth.static.credential_ref", srv.Auth.Static.CredentialRef, "mcp", srv.Name, label)
 				}
 				if srv.Auth.OAuth != nil {
-					addRef(srv.Auth.OAuth.ClientIDRef, "mcp", srv.Name, label)
-					addRef(srv.Auth.OAuth.ClientSecretRef, "mcp", srv.Name, label)
+					addRef("mcp.servers.auth.oauth.client_id_ref", srv.Auth.OAuth.ClientIDRef, "mcp", srv.Name, label)
+					addRef("mcp.servers.auth.oauth.client_secret_ref", srv.Auth.OAuth.ClientSecretRef, "mcp", srv.Name, label)
 				}
 			}
 			for _, ek := range slices.Sorted(maps.Keys(srv.Environment)) {
-				add(srv.Environment[ek], "mcp", srv.Name, label)
+				add("mcp.servers.environment."+ek, srv.Environment[ek], "mcp", srv.Name, label)
 			}
 		}
 	}
 
 	for _, id := range slices.Sorted(maps.Keys(cfg.Speech.Providers)) {
 		p := cfg.Speech.Providers[id]
-		addRef(p.CredentialRef, "speech", id, "Voice provider: "+id)
+		addRef("speech.providers."+id+".credential_ref", p.CredentialRef, "speech", id, "Voice provider: "+id)
 	}
-	addRef(cfg.Talk.Realtime.OmniWS.APIKeyRef, "talk", "omni_ws", "Live Talk")
-	addRef(cfg.Telephony.Provider.AccountIDRef, "telephony", "provider", "Phone calls")
-	addRef(cfg.Telephony.Provider.AuthTokenRef, "telephony", "provider", "Phone calls")
-	addRef(cfg.Telephony.Provider.WebhookSigningSecretRef, "telephony", "provider", "Phone calls")
-	addRef(cfg.SmartHome.TokenRef, "smarthome", "home_assistant", "Smart home")
-	addRef(cfg.Purchases.Issuer.APIKeyRef, "purchases", "issuer", "Buying things")
-	addRef(cfg.Desktop.Grounding.LocalAPIKeyRef, "desktop", "grounding", "Control a screen")
+	addRef("talk.realtime.omni_ws.api_key_ref", cfg.Talk.Realtime.OmniWS.APIKeyRef, "talk", "omni_ws", "Live Talk")
+	addRef("telephony.provider.account_id_ref", cfg.Telephony.Provider.AccountIDRef, "telephony", "provider", "Phone calls")
+	addRef("telephony.provider.auth_token_ref", cfg.Telephony.Provider.AuthTokenRef, "telephony", "provider", "Phone calls")
+	addRef("telephony.provider.webhook_signing_secret_ref", cfg.Telephony.Provider.WebhookSigningSecretRef, "telephony", "provider", "Phone calls")
+	addRef("smarthome.token_ref", cfg.SmartHome.TokenRef, "smarthome", "home_assistant", "Smart home")
+	addRef("purchases.issuer.api_key_ref", cfg.Purchases.Issuer.APIKeyRef, "purchases", "issuer", "Buying things")
+	addRef("desktop.grounding.local_api_key_ref", cfg.Desktop.Grounding.LocalAPIKeyRef, "desktop", "grounding", "Control a screen")
 	if cfg.Knowledge != nil {
 		if cfg.Knowledge.Embedding != nil {
-			addRef(cfg.Knowledge.Embedding.CredentialRef, "knowledge", "embedding", "Memory search")
+			addRef("knowledge.embedding.credential_ref", cfg.Knowledge.Embedding.CredentialRef, "knowledge", "embedding", "Memory search")
 		}
 		if cfg.Knowledge.Rerank != nil {
-			addRef(cfg.Knowledge.Rerank.CredentialRef, "knowledge", "rerank", "Memory search")
+			addRef("knowledge.rerank.credential_ref", cfg.Knowledge.Rerank.CredentialRef, "knowledge", "rerank", "Memory search")
 		}
 	}
 	if cfg.Tools != nil {
-		addRef(cfg.Tools.WebSearch.CredentialRef, "web_search", cfg.Tools.WebSearch.Provider, "Web search")
+		addRef("tools.web_search.credential_ref", cfg.Tools.WebSearch.CredentialRef, "web_search", cfg.Tools.WebSearch.Provider, "Web search")
 		for i := range cfg.Tools.WebSearch.Providers {
 			p := &cfg.Tools.WebSearch.Providers[i]
-			addRef(p.CredentialRef, "web_search", p.Provider, "Web search ("+p.Provider+")")
+			addRef("tools.web_search.providers.credential_ref", p.CredentialRef, "web_search", p.Provider, "Web search ("+p.Provider+")")
 		}
 	}
-	addRef(cfg.Telemetry.CredentialRef, "telemetry", "exporter", "Telemetry")
-	addRef(cfg.Diagnostics.SentryDSNRef, "diagnostics", "sentry", "Diagnostics")
+	addRef("telemetry.credential_ref", cfg.Telemetry.CredentialRef, "telemetry", "exporter", "Telemetry")
+	addRef("diagnostics.sentry_dsn_ref", cfg.Diagnostics.SentryDSNRef, "diagnostics", "sentry", "Diagnostics")
 	if cfg.Sync != nil {
-		addRef(cfg.Sync.TransportSecretRef, "sync", "git", "Sync with Git")
-		addRef(cfg.Sync.KnownHostsRef, "sync", "git", "Sync with Git")
+		addRef("sync.transport_secret_ref", cfg.Sync.TransportSecretRef, "sync", "git", "Sync with Git")
+		addRef("sync.known_hosts_ref", cfg.Sync.KnownHostsRef, "sync", "git", "Sync with Git")
 	}
 
 	if raw, err := json.Marshal(cfg); err == nil {
 		if cfgMap, decErr := unmarshalJSONMapPreserveInts(raw); decErr == nil {
 			walkConfigVaultFallback(cfgMap, "", func(dotPath, vaultName string) {
-				if len(out[vaultName]) > 0 {
+				if coveredPaths[dotPath] {
 					return
 				}
 				label := RowTitleForPath(dotPath)
 				if label == "" {
 					label = dotPath
 				}
-				add("vault://"+vaultName, "config", dotPath, label)
+				add(dotPath, "vault://"+vaultName, "config", dotPath, label)
 			})
 		}
 	}

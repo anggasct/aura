@@ -248,17 +248,17 @@ func LoadEffective(opts *EffectiveOptions) (*EffectiveConfig, error) {
 		var lockedBy *FieldLockInfo
 
 		switch {
-		case envPaths[dotPath]:
+		case hasOverlappingPath(envPaths, dotPath):
 			src = SourceEnv
 			locked = true
 		case domainPaths[dotPath]:
 			src = SourceDomainTable
-		case configMode == ConfigModeGitOpsLocked && yamlPaths[dotPath]:
+		case configMode == ConfigModeGitOpsLocked && hasOverlappingPath(yamlPaths, dotPath):
 			src = SourceYAML
 			locked = true
 		case sqlitePaths[dotPath]:
 			src = SourceSQLite
-		case yamlPaths[dotPath]:
+		case hasOverlappingPath(yamlPaths, dotPath):
 			src = SourceYAML
 		}
 
@@ -311,32 +311,62 @@ func LoadEffective(opts *EffectiveOptions) (*EffectiveConfig, error) {
 }
 
 func collectYAMLLineNumbers(raw []byte) map[string]int {
-	lines := map[string]int{}
 	if len(bytes.TrimSpace(raw)) == 0 {
-		return lines
+		return map[string]int{}
 	}
 	var doc yamlv3.Node
 	if err := yamlv3.Unmarshal(raw, &doc); err != nil {
+		return map[string]int{}
+	}
+	return collectYAMLLineNumbersFromNode(&doc)
+}
+
+func collectYAMLLineNumbersFromNode(root *yamlv3.Node) map[string]int {
+	lines := map[string]int{}
+	if root == nil {
 		return lines
 	}
-	var walk func(node *yamlv3.Node, prefix string)
-	walk = func(node *yamlv3.Node, prefix string) {
-		if node == nil {
+	recordLine := func(path string, line int, overwrite bool) {
+		if path == "" || line <= 0 {
 			return
 		}
-		if node.Kind == yamlv3.AliasNode && node.Alias != nil {
-			walk(node.Alias, prefix)
+		if overwrite {
+			lines[path] = line
+			return
+		}
+		if _, exists := lines[path]; !exists {
+			lines[path] = line
+		}
+	}
+	visiting := map[*yamlv3.Node]bool{}
+	var walk func(node *yamlv3.Node, prefix string, overwrite bool)
+	walk = func(node *yamlv3.Node, prefix string, overwrite bool) {
+		if node == nil || visiting[node] {
+			return
+		}
+		visiting[node] = true
+		defer delete(visiting, node)
+
+		if node.Kind == yamlv3.AliasNode {
+			if node.Alias != nil {
+				walk(node.Alias, prefix, overwrite)
+			}
 			return
 		}
 		switch node.Kind {
 		case yamlv3.DocumentNode:
 			for _, child := range node.Content {
-				walk(child, prefix)
+				walk(child, prefix, overwrite)
 			}
 		case yamlv3.MappingNode:
+			var mergeVals []*yamlv3.Node
 			for i := 0; i+1 < len(node.Content); i += 2 {
 				keyNode := node.Content[i]
 				valNode := node.Content[i+1]
+				if keyNode.Tag == "!!merge" || (keyNode.Value == "<<" && keyNode.Style == 0) {
+					mergeVals = append(mergeVals, valNode)
+					continue
+				}
 				key := strings.TrimSpace(keyNode.Value)
 				if key == "" {
 					continue
@@ -345,21 +375,35 @@ func collectYAMLLineNumbers(raw []byte) map[string]int {
 				if prefix != "" {
 					next = prefix + "." + key
 				}
-				if keyNode.Line > 0 {
-					lines[next] = keyNode.Line
+				recordLine(next, keyNode.Line, overwrite)
+				walk(valNode, next, overwrite)
+			}
+			for _, mv := range mergeVals {
+				walkMergeTarget := func(target *yamlv3.Node) {
+					if target == nil {
+						return
+					}
+					if target.Kind == yamlv3.AliasNode {
+						target = target.Alias
+					}
+					if target != nil && target.Kind == yamlv3.MappingNode {
+						walk(target, prefix, false)
+					}
 				}
-				walk(valNode, next)
+				if mv.Kind == yamlv3.SequenceNode {
+					for _, elem := range mv.Content {
+						walkMergeTarget(elem)
+					}
+				} else {
+					walkMergeTarget(mv)
+				}
 			}
 		case yamlv3.SequenceNode:
-			if prefix != "" && node.Line > 0 {
-				if _, exists := lines[prefix]; !exists {
-					lines[prefix] = node.Line
-				}
-			}
+			recordLine(prefix, node.Line, false)
 		case yamlv3.ScalarNode, yamlv3.AliasNode:
 		}
 	}
-	walk(&doc, "")
+	walk(root, "", true)
 	return lines
 }
 

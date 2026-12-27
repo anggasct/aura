@@ -257,6 +257,10 @@ func (s *SecretStore) Get(ctx context.Context, name string) (string, error) {
 	return val, nil
 }
 
+func (s *SecretStore) GetWithoutTouch(ctx context.Context, name string) (string, error) {
+	return s.getRaw(ctx, name)
+}
+
 func (s *SecretStore) List(ctx context.Context) ([]SecretMeta, error) {
 	rows, err := dbsqlite.Conn(ctx, s.db).QueryContext(ctx, `
 		SELECT name, fingerprint, key_version, mesh_scope, updated_at, updated_by, last_used_day

@@ -4134,9 +4134,10 @@ func (b *build) buildOperations() error {
 		return err
 	}
 	usageOperations, err := usage.NewOperations(&usage.OperationDeps{
-		Logger: b.logger,
-		Ledger: b.ledger,
-		Prices: b.prices,
+		Logger:       b.logger,
+		Ledger:       b.ledger,
+		Prices:       b.prices,
+		IsLocalModel: isLocalModelResolver(b.liveCfg, b.cfg),
 	})
 	if err != nil {
 		return err

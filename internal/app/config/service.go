@@ -231,14 +231,23 @@ func (s *ControlService) GetSettings(ctx context.Context, canEdit bool) (*appcha
 	if err != nil {
 		return nil, err
 	}
-	provPayload := make(map[string]any, len(eff.Provenance))
-	for ptr, meta := range eff.Provenance {
-		provPayload[ptr] = meta
+	pages := SettingsPagesCatalog()
+	configPayload := eff.EffectiveMap
+	var provPayload map[string]any
+	if canEdit {
+		provPayload = make(map[string]any, len(eff.Provenance))
+		for ptr, meta := range eff.Provenance {
+			provPayload[ptr] = meta
+		}
+	} else {
+		pages = FilterSettingsPagesForViewOnly(pages)
+		configPayload, provPayload = filterSettingsForViewOnly(eff, pages, s.vaultScreen())
 	}
 	canonical, err := configcontrol.CanonicalJSON(map[string]any{
-		"rev":      active.ActiveRevision,
-		"can_edit": canEdit,
-		"config":   eff.EffectiveMap,
+		"rev":        active.ActiveRevision,
+		"can_edit":   canEdit,
+		"config":     configPayload,
+		"provenance": provPayload,
 	})
 	if err != nil {
 		return nil, err
@@ -263,9 +272,9 @@ func (s *ControlService) GetSettings(ctx context.Context, canEdit bool) (*appcha
 		PendingRestart:       active.PendingRestart,
 		PendingRestartFields: active.PendingRestartFields,
 		ETag:                 etag,
-		Config:               eff.EffectiveMap,
+		Config:               configPayload,
 		Provenance:           provPayload,
-		SettingsPages:        SettingsPagesCatalog(),
+		SettingsPages:        pages,
 		StatusBadges:         badges,
 		HostCapabilities:     buildHostCapabilityStatuses(eff.Config, s.runningCaps, active.PendingRestartFields),
 	}, nil
@@ -275,7 +284,7 @@ func (s *ControlService) SurfaceIA(_ context.Context) (any, error) {
 	return SurfaceIAContract(), nil
 }
 
-func (s *ControlService) computeBudgetBaselinesLocked(ctx context.Context, currentEff *EffectiveConfig, activeRev int64, domainOverrides map[string]any) map[string]int64 {
+func (s *ControlService) computeBudgetBaselinesLocked(ctx context.Context, currentEff *EffectiveConfig, activeRev int64, domainOverrides map[string]any) (map[string]int64, error) {
 	now := s.clock().UTC()
 	cutoff := now.Add(-budgetBaselineWindow)
 
@@ -299,16 +308,19 @@ func (s *ControlService) computeBudgetBaselinesLocked(ctx context.Context, curre
 		for field := range currentCaps {
 			out[field] = minNonZero[field]
 		}
-		return out
+		return out, nil
 	}
 
 	revs, err := s.store.ListRevisionsUpTo(ctx, activeRev)
-	if err != nil || len(revs) == 0 {
+	if err != nil {
+		return nil, fault.Wrap(configcontrol.ErrorCodeUnavailable, "load revision history for spending-limit baseline", err)
+	}
+	if len(revs) == 0 {
 		out := make(map[string]int64, len(currentCaps))
 		for field := range currentCaps {
 			out[field] = minNonZero[field]
 		}
-		return out
+		return out, nil
 	}
 
 	defaultCfg := Default()
@@ -324,21 +336,25 @@ func (s *ControlService) computeBudgetBaselinesLocked(ctx context.Context, curre
 	if lastBeforeCutoffIdx < 0 {
 		observeCaps(extractBudgetCapsForOverlay(currentEff, defaultCaps, currentCaps, map[string]any{}, domainOverrides))
 	} else {
-		if snap, decErr := unmarshalJSONMapPreserveInts([]byte(revs[lastBeforeCutoffIdx].SnapshotJSON)); decErr == nil {
-			observeCaps(extractBudgetCapsForOverlay(currentEff, defaultCaps, currentCaps, snap, domainOverrides))
+		snap, decErr := unmarshalJSONMapPreserveInts([]byte(revs[lastBeforeCutoffIdx].SnapshotJSON))
+		if decErr != nil {
+			return nil, fault.Wrap(configcontrol.ErrorCodeUnavailable, fmt.Sprintf("decode revision %d snapshot for spending-limit baseline", revs[lastBeforeCutoffIdx].Revision), decErr)
 		}
+		observeCaps(extractBudgetCapsForOverlay(currentEff, defaultCaps, currentCaps, snap, domainOverrides))
 	}
 	for i := lastBeforeCutoffIdx + 1; i < len(revs); i++ {
-		if snap, decErr := unmarshalJSONMapPreserveInts([]byte(revs[i].SnapshotJSON)); decErr == nil {
-			observeCaps(extractBudgetCapsForOverlay(currentEff, defaultCaps, currentCaps, snap, domainOverrides))
+		snap, decErr := unmarshalJSONMapPreserveInts([]byte(revs[i].SnapshotJSON))
+		if decErr != nil {
+			return nil, fault.Wrap(configcontrol.ErrorCodeUnavailable, fmt.Sprintf("decode revision %d snapshot for spending-limit baseline", revs[i].Revision), decErr)
 		}
+		observeCaps(extractBudgetCapsForOverlay(currentEff, defaultCaps, currentCaps, snap, domainOverrides))
 	}
 
 	out := make(map[string]int64, len(currentCaps))
 	for field := range currentCaps {
 		out[field] = minNonZero[field]
 	}
-	return out
+	return out, nil
 }
 
 func (s *ControlService) Validate(ctx context.Context, req appchannel.ConfigValidateRequest) (any, error) {
@@ -356,7 +372,10 @@ func (s *ControlService) Validate(ctx context.Context, req appchannel.ConfigVali
 	if s.domainOverrides != nil {
 		domainOverrides = s.domainOverrides(ctx)
 	}
-	baselines := s.computeBudgetBaselinesLocked(ctx, eff, active.ActiveRevision, domainOverrides)
+	baselines, err := s.computeBudgetBaselinesLocked(ctx, eff, active.ActiveRevision, domainOverrides)
+	if err != nil {
+		return nil, err
+	}
 	plan, err := ValidateAndClassifyPatchWithBaselines(eff, req.Patch, domainOverrides, baselines)
 	if err != nil {
 		return nil, err
@@ -464,7 +483,10 @@ func (s *ControlService) applyPatchLocked(
 		if s.domainOverrides != nil {
 			domainOverrides = s.domainOverrides(txCtx)
 		}
-		baselines := s.computeBudgetBaselinesLocked(txCtx, eff, active.ActiveRevision, domainOverrides)
+		baselines, baseErr := s.computeBudgetBaselinesLocked(txCtx, eff, active.ActiveRevision, domainOverrides)
+		if baseErr != nil {
+			return baseErr
+		}
 
 		effectivePatch := patch
 		commitBaseRev := active.ActiveRevision
@@ -729,10 +751,17 @@ func (s *ControlService) attemptAutoRebaseLocked(
 				if !changeUnitsConflict(inU, intU) {
 					continue
 				}
-				curVal, _ := getNestedMapPath(activeEff.EffectiveMap, inU.BasePath)
-				yourVal := inU.AfterValue
-				if inU.Kind == changeUnitKindKeyedArray {
+				var curVal, yourVal any
+				switch inU.Kind {
+				case changeUnitKindSet:
+					curVal = intU.AfterPresent
+					yourVal = inU.AfterPresent
+				case changeUnitKindKeyedArray:
 					curVal = intU.AfterValue
+					yourVal = inU.AfterValue
+				default:
+					curVal, _ = getNestedMapPath(activeEff.EffectiveMap, inU.BasePath)
+					yourVal = inU.AfterValue
 				}
 				sensitive := isSensitiveConflictField(inU.BasePath, s.vaultScreen(), curVal, yourVal)
 				entry := appchannel.ConfigFieldConflict{
@@ -771,8 +800,12 @@ func (s *ControlService) attemptAutoRebaseLocked(
 		lastRev := &revs[len(revs)-1]
 		for inIdx := range incomingUnits {
 			inU := &incomingUnits[inIdx]
-			curVal, _ := getNestedMapPath(activeEff.EffectiveMap, inU.BasePath)
-			sensitive := isSensitiveConflictField(inU.BasePath, s.vaultScreen(), curVal, inU.AfterValue)
+			curVal := currentValueForChangeUnit(activeEff.EffectiveMap, inU)
+			yourVal := inU.AfterValue
+			if inU.Kind == changeUnitKindSet {
+				yourVal = inU.AfterPresent
+			}
+			sensitive := isSensitiveConflictField(inU.BasePath, s.vaultScreen(), curVal, yourVal)
 			entry := appchannel.ConfigFieldConflict{
 				Path:            inU.Key,
 				ChangedByDevice: lastRev.ActorDeviceID,
@@ -781,7 +814,7 @@ func (s *ControlService) attemptAutoRebaseLocked(
 			}
 			if !sensitive {
 				entry.CurrentValue = curVal
-				entry.YourValue = inU.AfterValue
+				entry.YourValue = yourVal
 			}
 			escConflicts = append(escConflicts, entry)
 		}
@@ -817,19 +850,16 @@ func (s *ControlService) vaultScreen() secret.Screen {
 	return s.vault
 }
 
-func (s *ControlService) existingVaultNames(ctx context.Context) map[string]bool {
-	if s.secrets == nil {
-		return nil
-	}
+func (s *ControlService) existingVaultNames(ctx context.Context) (map[string]bool, error) {
 	items, err := s.secrets.List(ctx)
 	if err != nil {
-		return nil
+		return nil, fault.Wrap(configcontrol.ErrorCodeUnavailable, "list vault secrets for undo analysis", err)
 	}
 	out := make(map[string]bool, len(items))
 	for i := range items {
 		out[items[i].Name] = true
 	}
-	return out
+	return out, nil
 }
 
 func (s *ControlService) analyzeLineageChangesLocked(
@@ -850,7 +880,13 @@ func (s *ControlService) analyzeLineageChangesLocked(
 		return nil, err
 	}
 	defaultCaps := s.baseEffectiveCapsLocked(domainOverrides)
-	vaultNames := s.existingVaultNames(ctx)
+	var vaultNames map[string]bool
+	if s.secrets != nil {
+		vaultNames, err = s.existingVaultNames(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	overlays := make([]map[string]any, len(lineage))
 	unitsByIdx := make([][]changeUnit, len(lineage))
@@ -1017,7 +1053,10 @@ func (s *ControlService) ListChanges(ctx context.Context, limit int, beforeRevis
 	if s.domainOverrides != nil {
 		domainOverrides = s.domainOverrides(ctx)
 	}
-	baselines := s.computeBudgetBaselinesLocked(ctx, eff, active.ActiveRevision, domainOverrides)
+	baselines, err := s.computeBudgetBaselinesLocked(ctx, eff, active.ActiveRevision, domainOverrides)
+	if err != nil {
+		return nil, err
+	}
 	analyses, err := s.analyzeLineageChangesLocked(ctx, eff, active.ActiveRevision, domainOverrides, baselines, 0, limit, beforeRevision)
 	if err != nil {
 		return nil, err
@@ -1064,7 +1103,10 @@ func (s *ControlService) UndoChange(ctx context.Context, dev *appdevice.Device, 
 	if s.domainOverrides != nil {
 		domainOverrides = s.domainOverrides(ctx)
 	}
-	baselines := s.computeBudgetBaselinesLocked(ctx, eff, active.ActiveRevision, domainOverrides)
+	baselines, err := s.computeBudgetBaselinesLocked(ctx, eff, active.ActiveRevision, domainOverrides)
+	if err != nil {
+		return nil, err
+	}
 	analyses, err := s.analyzeLineageChangesLocked(ctx, eff, active.ActiveRevision, domainOverrides, baselines, targetRevision, 0, 0)
 	if err != nil {
 		return nil, err
@@ -1209,14 +1251,18 @@ func (s *ControlService) ImportYAML(ctx context.Context, dev *appdevice.Device, 
 	return s.applyPatchLocked(ctx, dev, req.BaseRevision, patch, req.MeshScope, reason, configcontrol.ActionConfigImport, 0, challengeSHA, req.UnlockProof)
 }
 
-func (s *ControlService) collectAllSecretUsages(ctx context.Context, cfg *Config) map[string][]configcontrol.SecretUsage {
+func (s *ControlService) collectAllSecretUsages(ctx context.Context, cfg *Config) (map[string][]configcontrol.SecretUsage, error) {
 	usages := CollectConfigVaultUsages(cfg)
 	if s.secretUsage != nil {
-		if extra, err := s.secretUsage(ctx); err == nil && len(extra) > 0 {
+		extra, err := s.secretUsage(ctx)
+		if err != nil {
+			return nil, fault.Wrap(configcontrol.ErrorCodeUnavailable, "collect external secret references", err)
+		}
+		if len(extra) > 0 {
 			usages = MergeSecretUsages(usages, extra)
 		}
 	}
-	return usages
+	return usages, nil
 }
 
 func (s *ControlService) ListSecrets(ctx context.Context) ([]configcontrol.SecretMeta, error) {
@@ -1230,8 +1276,14 @@ func (s *ControlService) ListSecrets(ctx context.Context) ([]configcontrol.Secre
 	s.mu.Lock()
 	eff, _, effErr := s.currentEffectiveLocked(ctx)
 	s.mu.Unlock()
-	if effErr == nil && eff != nil {
-		usages := s.collectAllSecretUsages(ctx, eff.Config)
+	if effErr != nil {
+		return nil, effErr
+	}
+	if eff != nil {
+		usages, uErr := s.collectAllSecretUsages(ctx, eff.Config)
+		if uErr != nil {
+			return nil, uErr
+		}
 		for i := range items {
 			if used := usages[items[i].Name]; len(used) > 0 {
 				items[i].UsedBy = used
@@ -1323,7 +1375,10 @@ func (s *ControlService) DeleteSecret(ctx context.Context, dev *appdevice.Device
 		return err
 	}
 	if !req.Force {
-		usages := s.collectAllSecretUsages(ctx, eff.Config)
+		usages, uErr := s.collectAllSecretUsages(ctx, eff.Config)
+		if uErr != nil {
+			return uErr
+		}
 		if ConfigReferencesVaultSecret(eff.Config, name) || len(usages[name]) > 0 {
 			return fault.New(configcontrol.ErrorCodeSecretInUse, fmt.Sprintf("vault secret %q is referenced by active configuration or integrations", name))
 		}

@@ -9,15 +9,17 @@ import (
 )
 
 type OperationDeps struct {
-	Logger *slog.Logger
-	Ledger *Ledger
-	Prices *PriceRegistry
+	Logger       *slog.Logger
+	Ledger       *Ledger
+	Prices       *PriceRegistry
+	IsLocalModel func(modelDefID string) bool
 }
 
 type Operations struct {
-	logger *slog.Logger
-	ledger *Ledger
-	prices *PriceRegistry
+	logger       *slog.Logger
+	ledger       *Ledger
+	prices       *PriceRegistry
+	isLocalModel func(modelDefID string) bool
 }
 
 func NewOperations(deps *OperationDeps) (*Operations, error) {
@@ -29,9 +31,10 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	return &Operations{
-		logger: logger,
-		ledger: deps.Ledger,
-		prices: deps.Prices,
+		logger:       logger,
+		ledger:       deps.Ledger,
+		prices:       deps.Prices,
+		isLocalModel: deps.IsLocalModel,
 	}, nil
 }
 
@@ -125,7 +128,7 @@ func (o *Operations) summary(ctx context.Context, call *operation.Call) (operati
 	if err := call.Decode(&in); err != nil {
 		return operation.Result{}, err
 	}
-	sum, err := o.ledger.Summary(ctx, in.Month, nil)
+	sum, err := o.ledger.Summary(ctx, in.Month, o.isLocalModel)
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}

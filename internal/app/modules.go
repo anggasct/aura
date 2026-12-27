@@ -6309,7 +6309,7 @@ func (d *apiKeyDirectory) GetByID(ctx context.Context, id string) (httpchat.Key,
 	return httpchat.Key{
 		ID: key.ID, Digest: key.KeySHA256, PersonaID: key.PersonaID, Class: class,
 		Scopes: key.Scopes, MaxRequestsPerMinute: key.MaxRequestsPerMinute, DailyBudgetMicros: key.DailyBudgetMicros,
-		CreatedAt: key.CreatedAt, Revoked: !key.Active(),
+		CreatedAt: key.CreatedAt, ExpiresAt: key.ExpiresAt, Revoked: !key.Active(),
 	}, true, nil
 }
 
@@ -23908,24 +23908,26 @@ type appUsageSummaryAdapter struct {
 	liveCfg *atomic.Pointer[appconfig.Config]
 }
 
-func (a *appUsageSummaryAdapter) currentConfig() *appconfig.Config {
-	if a.liveCfg != nil {
-		if cur := a.liveCfg.Load(); cur != nil {
-			return cur
+func isLocalModelResolver(liveCfg *atomic.Pointer[appconfig.Config], fallback *appconfig.Config) func(modelDefID string) bool {
+	return func(modelDefID string) bool {
+		cfg := fallback
+		if liveCfg != nil {
+			if cur := liveCfg.Load(); cur != nil {
+				cfg = cur
+			}
 		}
+		if cfg == nil {
+			return false
+		}
+		if def, ok := cfg.Models.Definitions[modelDefID]; ok {
+			return def.Capabilities.EffectiveEgressZone() == model.EgressZoneLocal
+		}
+		return false
 	}
-	return a.cfg
 }
 
 func (a *appUsageSummaryAdapter) isLocalModel(modelDefID string) bool {
-	cfg := a.currentConfig()
-	if cfg == nil {
-		return false
-	}
-	if def, ok := cfg.Models.Definitions[modelDefID]; ok {
-		return def.Capabilities.EffectiveEgressZone() == model.EgressZoneLocal
-	}
-	return false
+	return isLocalModelResolver(a.liveCfg, a.cfg)(modelDefID)
 }
 
 func (a *appUsageSummaryAdapter) Summary(ctx context.Context, month string) (*usage.CostSummary, error) {
@@ -23939,7 +23941,7 @@ func (a *appUsageSummaryAdapter) SummaryTop(ctx context.Context, group, month st
 	if a == nil || a.ledger == nil {
 		return nil, fault.New(appchannel.ErrorCodeUnavailable, "usage ledger is unavailable")
 	}
-	items, err := a.ledger.SummaryTop(ctx, group, month, limit)
+	items, err := a.ledger.SummaryTop(ctx, group, month, limit, a.isLocalModel)
 	if err != nil {
 		return nil, err
 	}
@@ -23983,6 +23985,14 @@ type appAPIKeyManager struct {
 	db          *sql.DB
 	configStore *configcontrol.Store
 	registry    *auraagent.Registry
+	clock       func() time.Time
+}
+
+func (m *appAPIKeyManager) nowUTC() time.Time {
+	if m != nil && m.clock != nil {
+		return m.clock().UTC()
+	}
+	return time.Now().UTC()
 }
 
 func (m *appAPIKeyManager) ListAPIKeys(ctx context.Context) ([]appchannel.APIKeyView, error) {
@@ -23993,9 +24003,10 @@ func (m *appAPIKeyManager) ListAPIKeys(ctx context.Context) ([]appchannel.APIKey
 	if err != nil {
 		return nil, fault.Wrap(configcontrol.ErrorCodeUnavailable, "list api keys", err)
 	}
+	now := m.nowUTC()
 	out := make([]appchannel.APIKeyView, 0, len(keys))
 	for i := range keys {
-		out = append(out, apiKeyToView(&keys[i]))
+		out = append(out, apiKeyToView(&keys[i], now))
 	}
 	return out, nil
 }
@@ -24007,41 +24018,28 @@ func (m *appAPIKeyManager) CreateAPIKey(ctx context.Context, dev *appdevice.Devi
 	if req == nil {
 		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "request body is required")
 	}
-	name := strings.TrimSpace(req.Name)
-	if name == "" || len([]rune(name)) > principal.APIKeyLabelMaxLength {
-		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, fmt.Sprintf("name must be between 1 and %d characters", principal.APIKeyLabelMaxLength))
+	now := m.nowUTC()
+	norm, err := configcontrol.NormalizeAPIKeyCreateSpec(&configcontrol.APIKeyCreateSpec{
+		Name:           req.Name,
+		PrincipalClass: req.PrincipalClass,
+		AgentID:        req.AgentID,
+		Scopes:         req.Scopes,
+		ExpiresAt:      req.ExpiresAt,
+	}, auraagent.DefaultID, now)
+	if err != nil {
+		return nil, err
 	}
-	class := strings.ToLower(strings.TrimSpace(req.PrincipalClass))
-	if class == "" {
-		class = string(principal.ClassTrusted)
-	}
-	if class != string(principal.ClassOwner) && class != string(principal.ClassTrusted) && class != string(principal.ClassPublic) {
-		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "principal_class must be owner, trusted, or public")
-	}
-	agentID := strings.TrimSpace(req.AgentID)
-	if agentID == "" {
-		agentID = auraagent.DefaultID
-	} else if m.registry != nil {
-		if _, ok := m.registry.Lookup(agentID); !ok {
-			return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, fmt.Sprintf("unknown agent_id %q", agentID))
+	if norm.AgentID != auraagent.DefaultID && m.registry != nil {
+		if _, ok := m.registry.Lookup(norm.AgentID); !ok {
+			return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, fmt.Sprintf("unknown agent_id %q", norm.AgentID))
 		}
 	}
 	if req.UnlockProof == nil {
 		return nil, appchannel.NewConfigUnlockRequiredError("biometric unlock_proof is required to create an API key", []string{"api_key_manage"})
 	}
-	payloadSHA, err := configcontrol.BuildAPIKeyCreatePayloadSHA256(req.Name, req.Scopes, req.ExpiresAt)
+	payloadSHA, err := configcontrol.BuildAPIKeyCreatePayloadSHA256(&norm)
 	if err != nil {
 		return nil, err
-	}
-	scopes := make([]string, 0, len(req.Scopes))
-	for _, sc := range req.Scopes {
-		trimmed := strings.TrimSpace(sc)
-		if trimmed == "" {
-			return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "scopes must not contain empty values")
-		}
-		if !slices.Contains(scopes, trimmed) {
-			scopes = append(scopes, trimmed)
-		}
 	}
 
 	var resp *appchannel.APIKeyCreateResponse
@@ -24056,17 +24054,18 @@ func (m *appAPIKeyManager) CreateAPIKey(ctx context.Context, dev *appdevice.Devi
 		record := &principal.APIKey{
 			ID:        issued.ID,
 			KeySHA256: issued.Digest,
-			PersonaID: agentID,
-			Class:     class,
-			Label:     name,
-			Scopes:    scopes,
-			CreatedAt: time.Now().UTC(),
+			PersonaID: norm.AgentID,
+			Class:     norm.PrincipalClass,
+			Label:     norm.Name,
+			Scopes:    norm.Scopes,
+			CreatedAt: now,
+			ExpiresAt: norm.ExpiresAtTime,
 		}
 		if cErr := principal.NewAPIKeyStore(m.db).Create(txCtx, record); cErr != nil {
 			return fault.Wrap(configcontrol.ErrorCodeInvalidArgument, "persist api key", cErr)
 		}
 		resp = &appchannel.APIKeyCreateResponse{
-			Key:   apiKeyToView(record),
+			Key:   apiKeyToView(record, now),
 			Token: issued.Plaintext,
 		}
 		return nil
@@ -24095,7 +24094,7 @@ func (m *appAPIKeyManager) DeleteAPIKey(ctx context.Context, dev *appdevice.Devi
 		if err := m.configStore.VerifyAndConsumeChallenge(txCtx, dev, configcontrol.ActionAPIKeyManage, 0, payloadSHA, proof); err != nil {
 			return err
 		}
-		_, rErr := principal.NewAPIKeyStore(m.db).Revoke(txCtx, keyID, time.Now().UTC())
+		_, rErr := principal.NewAPIKeyStore(m.db).Revoke(txCtx, keyID, m.nowUTC())
 		if rErr != nil {
 			if fault.HasCode(rErr, principal.ErrorCodeAPIKeyNotFound) {
 				return fault.New(configcontrol.ErrorCodeSecretNotFound, "api key not found")
@@ -24106,16 +24105,22 @@ func (m *appAPIKeyManager) DeleteAPIKey(ctx context.Context, dev *appdevice.Devi
 	})
 }
 
-func apiKeyToView(k *principal.APIKey) appchannel.APIKeyView {
+func apiKeyToView(k *principal.APIKey, now time.Time) appchannel.APIKeyView {
 	scopes := slices.Clone(k.Scopes)
 	if scopes == nil {
 		scopes = []string{}
 	}
 	status := "active"
 	revokedAt := ""
+	expiresAt := ""
+	if !k.ExpiresAt.IsZero() {
+		expiresAt = k.ExpiresAt.UTC().Format(time.RFC3339)
+	}
 	if !k.RevokedAt.IsZero() {
 		status = "revoked"
 		revokedAt = k.RevokedAt.UTC().Format(time.RFC3339)
+	} else if k.ExpiredAt(now) {
+		status = "expired"
 	}
 	return appchannel.APIKeyView{
 		ID:             k.ID,
@@ -24125,6 +24130,7 @@ func apiKeyToView(k *principal.APIKey) appchannel.APIKeyView {
 		AgentID:        k.PersonaID,
 		Scopes:         scopes,
 		CreatedAt:      k.CreatedAt.UTC(),
+		ExpiresAt:      expiresAt,
 		RevokedAt:      revokedAt,
 		Status:         status,
 	}
@@ -24383,7 +24389,7 @@ func applyStartupConfigOverlay(ctx context.Context, loaded *appconfig.LoadResult
 				if metas, listErr := ss.List(ctx); listErr == nil {
 					for i := range metas {
 						name := metas[i].Name
-						if val, getErr := ss.Get(ctx, name); getErr == nil {
+						if val, getErr := ss.GetWithoutTouch(ctx, name); getErr == nil {
 							resolved[name] = val
 						}
 					}
@@ -24470,7 +24476,7 @@ func applyReadOnlyConfigOverlay(ctx context.Context, loaded *appconfig.LoadResul
 					if metas, listErr := ss.List(ctx); listErr == nil {
 						for i := range metas {
 							name := metas[i].Name
-							if val, getErr := ss.Get(ctx, name); getErr == nil {
+							if val, getErr := ss.GetWithoutTouch(ctx, name); getErr == nil {
 								resolved[name] = val
 							}
 						}

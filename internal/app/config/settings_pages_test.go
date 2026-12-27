@@ -14,6 +14,11 @@ import (
 	appchannel "github.com/anggasct/aura/internal/channels/app"
 	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/secret"
+	dbsqlite "github.com/anggasct/aura/internal/platform/sqlite"
+	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
+	yamlv3 "gopkg.in/yaml.v3"
 )
 
 func collectSchemaLeafPaths(node map[string]any, prefix string, out *[]string) {
@@ -429,6 +434,21 @@ func TestSpendingLimitProofFormulaRolling24hAcrossWritePaths(t *testing.T) {
 	if !fault.HasCode(err, configcontrol.ErrorCodeUnlockRequired) {
 		t.Fatalf("UndoChange raising daily budget 5M->17M without proof = %v, want unlock_required", err)
 	}
+
+	unlimProof := signProof(configcontrol.ActionConfigApply, rev, removeCapPatch)
+	unlimResp, err := svc.Apply(t.Context(), dev, appchannel.ConfigApplyRequest{
+		BaseRevision: rev,
+		Patch:        removeCapPatch,
+		UnlockProof:  unlimProof,
+	})
+	if err != nil {
+		t.Fatalf("removing cap with proof failed: %v", err)
+	}
+	rev = unlimResp.ActiveRevision
+
+	if _, err := applyNoProof(map[string]any{"usage": map[string]any{"daily_budget_micros": 50000000}}); err != nil {
+		t.Fatalf("tightening daily budget from 0 (unlimited) to 50M must not require proof even when 24h low was 5M: %v", err)
+	}
 }
 
 func errorsAsUnlockRequired(err error, target **appchannel.ConfigUnlockRequiredError) bool {
@@ -501,5 +521,279 @@ func TestSecretUsageCollectsConfigMCPAndExternalProviderAndBlocksDelete(t *testi
 	})
 	if !fault.HasCode(err, configcontrol.ErrorCodeSecretInUse) {
 		t.Fatalf("DeleteSecret in-use plugin key = %v, want %s", err, configcontrol.ErrorCodeSecretInUse)
+	}
+
+	sharedRef, err := secret.ParseRef("vault://shared_key")
+	if err != nil {
+		t.Fatalf("ParseRef: %v", err)
+	}
+	sharedCfg := Default()
+	sharedCfg.Telemetry.CredentialRef = sharedRef
+	sharedCfg.Diagnostics.SentryDSNRef = sharedRef
+	sharedCfg.Owner = &principal.Owner{
+		Preferences: map[string]string{
+			"extra_ref": "vault://shared_key",
+		},
+	}
+	sharedUsages := CollectConfigVaultUsages(&sharedCfg)
+	if len(sharedUsages["shared_key"]) != 3 {
+		t.Fatalf("CollectConfigVaultUsages dropped secondary shared references: %+v", sharedUsages["shared_key"])
+	}
+}
+
+func TestGetSettingsViewOnlyFiltersConfigAndProvenance(t *testing.T) {
+	t.Setenv("AURA_LOGGING_LEVEL", "debug")
+	ctx := t.Context()
+
+	dir := t.TempDir()
+	yamlPath := filepath.Join(dir, "aura.yaml")
+	baseYAML := strings.Join([]string{
+		"version: 1",
+		"config_mode: gitops_locked",
+		"owner:",
+		"  name: Ada",
+		"  identities:",
+		"    - telegram:123456",
+		"logging:",
+		"  level: info",
+		"server:",
+		"  host: 127.0.0.1",
+		"  port: 8090",
+		"channels:",
+		"  http:",
+		"    listen_address: 127.0.0.1:8091",
+		"models:",
+		"  providers:",
+		"    custom:",
+		"      protocol: openai_chat_compat",
+		"      base_url: https://api.example.com/v1",
+		"      auth_scheme: bearer",
+		"      api_key_ref: env://CUSTOM_API_KEY",
+		"      session_behavior: none",
+		"      headers:",
+		"        X-Custom-Auth: secret-header-val",
+		"mcp:",
+		"  servers:",
+		"    - name: localmcp",
+		"      transport: stdio",
+		"      command: /bin/true",
+		"      environment:",
+		"        SECRET_ENV: super-secret-env",
+	}, "\n") + "\n"
+	if err := os.WriteFile(yamlPath, []byte(baseYAML), 0o600); err != nil {
+		t.Fatalf("write aura.yaml: %v", err)
+	}
+
+	svc, _, _ := newDiscoveryTestService(t, baseYAML)
+	svc.baseYAMLPath = yamlPath
+
+	adminRes, err := svc.GetSettings(ctx, true)
+	if err != nil {
+		t.Fatalf("GetSettings(canEdit=true): %v", err)
+	}
+	viewRes, err := svc.GetSettings(ctx, false)
+	if err != nil {
+		t.Fatalf("GetSettings(canEdit=false): %v", err)
+	}
+	if adminRes.ETag == viewRes.ETag {
+		t.Fatal("view-only ETag must differ from admin ETag after filtering")
+	}
+
+	viewCfgJSON, err := json.Marshal(viewRes.Config)
+	if err != nil {
+		t.Fatalf("marshal view config: %v", err)
+	}
+	viewProvJSON, err := json.Marshal(viewRes.Provenance)
+	if err != nil {
+		t.Fatalf("marshal view provenance: %v", err)
+	}
+	viewCfgStr := string(viewCfgJSON)
+	viewProvStr := string(viewProvJSON)
+
+	if !strings.Contains(viewCfgStr, `"Ada"`) {
+		t.Fatalf("view-only config missing visible owner.name: %s", viewCfgStr)
+	}
+	for _, forbidden := range []string{
+		"telegram:123456",
+		"CUSTOM_API_KEY",
+		"secret-header-val",
+		"X-Custom-Auth",
+		"super-secret-env",
+		"SECRET_ENV",
+		"localmcp",
+		"8090",
+		"127.0.0.1:8091",
+		"AURA_LOGGING_LEVEL",
+		"/logging/level",
+		"/storage/path",
+		"/owner/identities",
+		"/server/port",
+		"/channels/http",
+		"/mcp/",
+		"api_key_ref",
+	} {
+		if strings.Contains(viewCfgStr, forbidden) {
+			t.Fatalf("view-only config leaked %q: %s", forbidden, viewCfgStr)
+		}
+		if strings.Contains(viewProvStr, forbidden) {
+			t.Fatalf("view-only provenance leaked %q: %s", forbidden, viewProvStr)
+		}
+	}
+	if _, hasLogging := viewRes.Provenance["/logging/level"]; hasLogging {
+		t.Fatal("view-only provenance must not contain /logging/level")
+	}
+	if _, hasStorage := viewRes.Provenance["/storage/path"]; hasStorage {
+		t.Fatal("view-only provenance must not contain /storage/path")
+	}
+	if _, hasOwnerName := adminRes.Provenance["/owner/name"]; !hasOwnerName {
+		t.Fatal("admin provenance missing /owner/name")
+	}
+}
+
+func TestFailClosedErrorsForBudgetBaselinesSecretUsageAndUndoVaultList(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	svc, secretStore, _ := newDiscoveryTestService(t, "version: 1\n")
+	dev, _ := newTestOwnerDeviceAndSigner(t, svc)
+
+	if _, err := svc.Apply(ctx, dev, appchannel.ConfigApplyRequest{
+		BaseRevision: 0,
+		Patch:        map[string]any{"owner": map[string]any{"name": "Ada"}},
+	}); err != nil {
+		t.Fatalf("initial Apply: %v", err)
+	}
+
+	if _, err := svc.store.DB().ExecContext(ctx, `UPDATE config_revision SET snapshot_json = '[]' WHERE revision = 1`); err != nil {
+		t.Fatalf("corrupt snapshot_json: %v", err)
+	}
+	if _, err := svc.Validate(ctx, appchannel.ConfigValidateRequest{
+		BaseRevision: 1,
+		Patch:        map[string]any{"owner": map[string]any{"name": "Grace"}},
+	}); err == nil {
+		t.Fatal("Validate must fail closed when revision history snapshot decode fails")
+	}
+	if _, err := svc.Apply(ctx, dev, appchannel.ConfigApplyRequest{
+		BaseRevision: 1,
+		Patch:        map[string]any{"owner": map[string]any{"name": "Grace"}},
+	}); err == nil {
+		t.Fatal("Apply must fail closed when revision history snapshot decode fails")
+	}
+
+	svc2, ss2, _ := newDiscoveryTestService(t, "version: 1\n")
+	dev2, sign2 := newTestOwnerDeviceAndSigner(t, svc2)
+	if _, err := ss2.Put(ctx, "k_ext", "sk-ext-123", "global", "owner"); err != nil {
+		t.Fatalf("Put k_ext: %v", err)
+	}
+	svc2.secretUsage = func(context.Context) (map[string][]configcontrol.SecretUsage, error) {
+		return nil, errors.New("plugin store offline")
+	}
+	if _, err := svc2.ListSecrets(ctx); err == nil {
+		t.Fatal("ListSecrets must fail closed when secretUsage provider errors")
+	}
+	delPayload := map[string]any{"name": "k_ext", "force": false}
+	if err := svc2.DeleteSecret(ctx, dev2, "k_ext", appchannel.SecretDeleteRequest{
+		UnlockProof: sign2(configcontrol.ActionSecretDelete, 0, delPayload),
+	}); err == nil {
+		t.Fatal("DeleteSecret must fail closed when secretUsage provider errors")
+	}
+
+	closedDB, err := dbsqlite.Open(ctx, filepath.Join(t.TempDir(), "closed.db"), dbsqlite.Options{})
+	if err != nil {
+		t.Fatalf("open closed.db: %v", err)
+	}
+	sqlitetest.Seed(t, filepath.Join(t.TempDir(), "seed.db"), configcontrol.Schema())
+	kek := make([]byte, secret.VaultKeySize)
+	closedSecrets, err := configcontrol.NewSecretStore(closedDB, configcontrol.SecretStoreOptions{KEK: kek})
+	if err != nil {
+		t.Fatalf("NewSecretStore closed: %v", err)
+	}
+	if err := closedDB.Close(); err != nil {
+		t.Fatalf("close closedDB: %v", err)
+	}
+
+	svc3, _, _ := newDiscoveryTestService(t, "version: 1\n")
+	dev3, _ := newTestOwnerDeviceAndSigner(t, svc3)
+	if _, err := svc3.Apply(ctx, dev3, appchannel.ConfigApplyRequest{
+		BaseRevision: 0,
+		Patch:        map[string]any{"owner": map[string]any{"name": "Linus"}},
+	}); err != nil {
+		t.Fatalf("svc3 Apply: %v", err)
+	}
+	svc3.secrets = closedSecrets
+	if _, err := svc3.ListChanges(ctx, 10, 0); err == nil {
+		t.Fatal("ListChanges must fail closed when secret vault List fails")
+	}
+	if _, err := svc3.UndoChange(ctx, dev3, 1, appchannel.ConfigUndoRequest{}); err == nil {
+		t.Fatal("UndoChange must fail closed when secret vault List fails")
+	}
+	_ = secretStore
+}
+
+func TestYAMLNodeASTWalkerMergeKeysCyclicAliasAndParentLockParity(t *testing.T) {
+	t.Parallel()
+
+	yamlWithMerge := strings.Join([]string{
+		"version: 1",
+		"config_mode: gitops_locked",
+		"base_a: &base_a",
+		"  name: FromA",
+		"  timezone: UTC",
+		"base_b: &base_b",
+		"  timezone: Asia/Jakarta",
+		"  language: id",
+		"owner:",
+		"  <<: [*base_a, *base_b]",
+		"  name: ExplicitName",
+	}, "\n") + "\n"
+
+	lines := collectYAMLLineNumbers([]byte(yamlWithMerge))
+	if lines["owner.name"] != 11 {
+		t.Fatalf("explicit sibling owner.name line = %d, want 11", lines["owner.name"])
+	}
+	if lines["owner.timezone"] != 5 {
+		t.Fatalf("first-merge owner.timezone line = %d, want 5", lines["owner.timezone"])
+	}
+	if lines["owner.language"] != 8 {
+		t.Fatalf("second-merge owner.language line = %d, want 8", lines["owner.language"])
+	}
+
+	cyclicMap := &yamlv3.Node{Kind: yamlv3.MappingNode}
+	aliasNode := &yamlv3.Node{Kind: yamlv3.AliasNode, Alias: cyclicMap}
+	cyclicMap.Content = []*yamlv3.Node{
+		{Kind: yamlv3.ScalarNode, Value: "self", Line: 1},
+		aliasNode,
+	}
+	cyclicLines := collectYAMLLineNumbersFromNode(cyclicMap)
+	if cyclicLines["self"] != 1 {
+		t.Fatalf("cyclic alias walk lines = %v, want self=1", cyclicLines)
+	}
+
+	parentYAML := "version: 1\nconfig_mode: gitops_locked\nowner: {}\n"
+	eff, err := LoadEffective(&EffectiveOptions{
+		BaseYAMLPath:  "/etc/aura/aura.yaml",
+		BaseYAMLBytes: []byte(parentYAML),
+	})
+	if err != nil {
+		t.Fatalf("LoadEffective parent lock: %v", err)
+	}
+	eff.YAMLPaths["owner"] = true
+	plan, err := ValidateAndClassifyPatch(eff, map[string]any{"owner": map[string]any{"name": "Blocked"}}, nil)
+	if err != nil {
+		t.Fatalf("ValidateAndClassifyPatch parent lock: %v", err)
+	}
+	if len(plan.LockedFields) == 0 {
+		t.Fatal("expected owner.name to be locked when parent owner is in YAMLPaths")
+	}
+	eff2, err := LoadEffective(&EffectiveOptions{
+		BaseYAMLPath:  "/etc/aura/aura.yaml",
+		BaseYAMLBytes: []byte("version: 1\nconfig_mode: gitops_locked\nlogging:\n  level: warn\n"),
+	})
+	if err != nil {
+		t.Fatalf("LoadEffective logging lock: %v", err)
+	}
+	logProv := eff2.Provenance["/logging/level"]
+	if !logProv.Locked || logProv.LockedBy == nil || logProv.LockedBy.Kind != "file" || logProv.LockedBy.Line != 4 {
+		t.Fatalf("/logging/level locked provenance = %+v, want locked file line 4", logProv)
 	}
 }

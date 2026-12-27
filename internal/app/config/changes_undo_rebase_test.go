@@ -712,3 +712,102 @@ func TestConcurrentApplySafeAutoRebaseConflictAndSensitiveOmission(t *testing.T)
 		t.Fatalf("stale conflicting budget raise = %v, want ConfigFieldChangedError", err)
 	}
 }
+
+func TestFieldChangedSetBooleansEscalationKeyedElementAndMCPEnvironmentRedaction(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	if !isSensitiveConflictField("mcp.servers.demo.environment.API_TOKEN", nil) {
+		t.Fatal("mcp.servers.*.environment must be treated as sensitive in conflict payloads")
+	}
+
+	svc, _, _ := newDiscoveryTestService(t, "version: 1\n")
+	devA, signA := newTestOwnerDeviceAndSigner(t, svc)
+	devB := newSecondTestDevice(t, "dev-owner-set-02")
+
+	baseDoc, err := svc.GetConfig(ctx, "")
+	if err != nil {
+		t.Fatalf("GetConfig: %v", err)
+	}
+	baseMap, ok := baseDoc.Config.(map[string]any)
+	if !ok {
+		t.Fatalf("doc.Config type = %T", baseDoc.Config)
+	}
+	capsObj, ok := baseMap["capabilities"].(map[string]any)
+	if !ok {
+		t.Fatalf("capabilities type = %T", baseMap["capabilities"])
+	}
+	rawCaps, ok := capsObj["enabled"].([]any)
+	if !ok || len(rawCaps) == 0 {
+		t.Fatalf("expected non-empty default capabilities.enabled, got %v", capsObj["enabled"])
+	}
+	defaultCaps := make([]string, 0, len(rawCaps))
+	for _, c := range rawCaps {
+		defaultCaps = append(defaultCaps, fmt.Sprint(c))
+	}
+	targetCap := defaultCaps[0]
+	withoutTarget := make([]any, 0, len(defaultCaps)-1)
+	for _, c := range defaultCaps[1:] {
+		withoutTarget = append(withoutTarget, c)
+	}
+	withTarget := make([]any, 0, len(defaultCaps))
+	for _, c := range defaultCaps {
+		withTarget = append(withTarget, c)
+	}
+
+	rOffPatch := map[string]any{"capabilities": map[string]any{"enabled": withoutTarget}}
+	rOff, err := svc.Apply(ctx, devA, appchannel.ConfigApplyRequest{
+		BaseRevision: 0,
+		Patch:        rOffPatch,
+		UnlockProof:  signA(configcontrol.ActionConfigApply, 0, rOffPatch),
+	})
+	if err != nil {
+		t.Fatalf("disable capability %s: %v", targetCap, err)
+	}
+
+	rOnPatch := map[string]any{"capabilities": map[string]any{"enabled": withTarget}}
+	rOn, err := svc.Apply(ctx, devA, appchannel.ConfigApplyRequest{
+		BaseRevision: rOff.ActiveRevision,
+		Patch:        rOnPatch,
+		UnlockProof:  signA(configcontrol.ActionConfigApply, rOff.ActiveRevision, rOnPatch),
+	})
+	if err != nil {
+		t.Fatalf("re-enable capability %s: %v", targetCap, err)
+	}
+
+	_, err = svc.Apply(ctx, devB, appchannel.ConfigApplyRequest{
+		BaseRevision: rOff.ActiveRevision,
+		Patch:        map[string]any{"capabilities": map[string]any{"enabled": withTarget}},
+	})
+	var fieldErr *appchannel.ConfigFieldChangedError
+	if !errors.As(err, &fieldErr) {
+		t.Fatalf("overlapping capabilities.enabled toggle = %v, want ConfigFieldChangedError", err)
+	}
+	if len(fieldErr.Conflicts) != 1 {
+		t.Fatalf("expected 1 set conflict, got %+v", fieldErr.Conflicts)
+	}
+	curBool, okCur := fieldErr.Conflicts[0].CurrentValue.(bool)
+	yourBool, okYour := fieldErr.Conflicts[0].YourValue.(bool)
+	if !okCur || !okYour || !curBool || !yourBool {
+		t.Fatalf("set conflict values must be booleans (true/true), got current=%#v your=%#v (rev=%d)", fieldErr.Conflicts[0].CurrentValue, fieldErr.Conflicts[0].YourValue, rOn.ActiveRevision)
+	}
+
+	effMap := map[string]any{
+		"agents": map[string]any{
+			"definitions": []any{
+				map[string]any{"id": "alpha", "name": "Alpha"},
+				map[string]any{"id": "beta", "name": "Beta"},
+			},
+		},
+	}
+	elemVal := currentValueForChangeUnit(effMap, &changeUnit{
+		Kind:     changeUnitKindKeyedArray,
+		BasePath: "agents.definitions",
+		KeyField: "id",
+		ElemKey:  "beta",
+	})
+	elemMap, ok := elemVal.(map[string]any)
+	if !ok || elemMap["id"] != "beta" || elemMap["name"] != "Beta" {
+		t.Fatalf("currentValueForChangeUnit(keyed_array) = %#v, want single beta element", elemVal)
+	}
+}

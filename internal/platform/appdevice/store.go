@@ -1450,7 +1450,7 @@ func (s *Store) RevokeDeviceWithOptions(ctx context.Context, deviceID, actorLabe
 		if !found {
 			return fault.New(ErrorCodeNotFound, "device not found")
 		}
-		if !force && dev.Active() && (dev.Platform == PlatformAndroid || dev.Platform == PlatformIOS) && s.countOwnerPasskeys != nil {
+		if !force && dev.Active() && (dev.Platform == PlatformAndroid || dev.Platform == PlatformIOS) {
 			var remainingMobile int
 			if qErr := dbsqlite.Conn(txCtx, s.db).QueryRowContext(txCtx, `
 				SELECT COUNT(*)
@@ -1461,6 +1461,9 @@ func (s *Store) RevokeDeviceWithOptions(ctx context.Context, deviceID, actorLabe
 				return fmt.Errorf("count remaining mobile devices: %w", qErr)
 			}
 			if remainingMobile < 1 {
+				if s.countOwnerPasskeys == nil {
+					return fault.New(ErrorCodeLastSignInMethod, "cannot revoke the last sign-in method")
+				}
 				passkeyCount, pErr := s.countOwnerPasskeys(txCtx, dev.OwnerID)
 				if pErr != nil {
 					return fmt.Errorf("count owner passkeys: %w", pErr)

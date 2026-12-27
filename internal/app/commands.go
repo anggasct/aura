@@ -1288,9 +1288,10 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		return nil, err
 	}
 	usageOperations, err := usage.NewOperations(&usage.OperationDeps{
-		Logger: a.logger,
-		Ledger: usageLedger,
-		Prices: priceReg,
+		Logger:       a.logger,
+		Ledger:       usageLedger,
+		Prices:       priceReg,
+		IsLocalModel: isLocalModelResolver(nil, cfg),
 	})
 	if err != nil {
 		return nil, err

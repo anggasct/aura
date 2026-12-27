@@ -278,3 +278,150 @@ func TestMobileRevocationSymmetricLockoutGuardAndCLIForceOverride(t *testing.T) 
 		t.Fatalf("phone3 should be revoked after force=true: dev=%+v err=%v", revoked, err)
 	}
 }
+
+func TestMobileRevocationFailsClosedWhenPasskeyCounterNil(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "nil_counter.db")
+	sqlitetest.Seed(t, dbPath, durablesqlite.Schema(), appdevice.Schema())
+	db, err := dbsqlite.Open(ctx, dbPath, dbsqlite.Options{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	identity, err := appdevice.LoadOrCreateIdentity(tmpDir)
+	if err != nil {
+		t.Fatalf("LoadOrCreateIdentity: %v", err)
+	}
+	store := appdevice.NewStore(&appdevice.StoreOptions{
+		DB:            db,
+		Identity:      identity,
+		ApprovalCards: durablesqlite.NewApprovalCardStore(db),
+	})
+
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	phone, _, err := store.CreateBootstrapOwnerDevice(ctx, &appdevice.BootstrapOwnerDeviceRequest{
+		OwnerID:      principal.OwnerID,
+		DeviceName:   "Sole Phone",
+		Platform:     appdevice.PlatformIOS,
+		PublicKeyAlg: appdevice.KeyAlgEd25519,
+		PublicKeyB64: base64.StdEncoding.EncodeToString(pub),
+	})
+	if err != nil {
+		t.Fatalf("CreateBootstrapOwnerDevice: %v", err)
+	}
+
+	if _, err := store.RevokeDeviceWithOptions(ctx, phone.ID, "owner", false); !fault.HasCode(err, appdevice.ErrorCodeLastSignInMethod) {
+		t.Fatalf("revoke sole phone with nil passkey counter = %v, want %s", err, appdevice.ErrorCodeLastSignInMethod)
+	}
+	if _, err := store.RevokeDeviceWithOptions(ctx, phone.ID, "cli:owner", true); err != nil {
+		t.Fatalf("force=true with nil passkey counter must succeed: %v", err)
+	}
+}
+
+type recordingInboxUpdateSink struct {
+	mu      sync.Mutex
+	records []*appdevice.InboxUpdateInput
+}
+
+func (s *recordingInboxUpdateSink) RecordInboxUpdate(_ context.Context, input *appdevice.InboxUpdateInput) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := *input
+	s.records = append(s.records, &cp)
+	return nil
+}
+
+func TestNeedsMeNotificationTierStillRecordsInboxUpdate(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "needs_me_inbox.db")
+	sqlitetest.Seed(t, dbPath, durablesqlite.Schema(), appdevice.Schema())
+	db, err := dbsqlite.Open(ctx, dbPath, dbsqlite.Options{})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	identity, err := appdevice.LoadOrCreateIdentity(tmpDir)
+	if err != nil {
+		t.Fatalf("LoadOrCreateIdentity: %v", err)
+	}
+	store := appdevice.NewStore(&appdevice.StoreOptions{
+		DB:            db,
+		Identity:      identity,
+		ApprovalCards: durablesqlite.NewApprovalCardStore(db),
+	})
+
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	phone, _, err := store.CreateBootstrapOwnerDevice(ctx, &appdevice.BootstrapOwnerDeviceRequest{
+		OwnerID:      principal.OwnerID,
+		DeviceName:   "Quiet Phone",
+		Platform:     appdevice.PlatformAndroid,
+		PublicKeyAlg: appdevice.KeyAlgEd25519,
+		PublicKeyB64: base64.StdEncoding.EncodeToString(pub),
+	})
+	if err != nil {
+		t.Fatalf("CreateBootstrapOwnerDevice: %v", err)
+	}
+	p256Key, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey P256: %v", err)
+	}
+	authSecret := make([]byte, 16)
+	if _, err := rand.Read(authSecret); err != nil {
+		t.Fatalf("read auth secret: %v", err)
+	}
+	if _, err := store.UpsertDevicePush(ctx, &appdevice.UpsertDevicePushRequest{
+		DeviceID:         phone.ID,
+		Provider:         appdevice.PushProviderGateway,
+		Target:           "gw-quiet",
+		P256DH:           base64.RawURLEncoding.EncodeToString(p256Key.PublicKey().Bytes()),
+		Auth:             base64.RawURLEncoding.EncodeToString(authSecret),
+		NotificationTier: appdevice.NotificationTierNeedsMe,
+	}, nil); err != nil {
+		t.Fatalf("UpsertDevicePush: %v", err)
+	}
+
+	sender := &capturePushSender{}
+	sink := &recordingInboxUpdateSink{}
+	now := time.Date(2026, 12, 20, 15, 0, 0, 0, time.UTC)
+	disp := appdevice.NewPushDispatcher(&appdevice.PushDispatcherOptions{
+		DB:        db,
+		Store:     store,
+		Sender:    sender,
+		InboxSink: sink,
+		Clock:     func() time.Time { return now },
+	})
+
+	if err := disp.Notify(ctx, &appdevice.NotifyRequest{
+		OwnerID:   principal.OwnerID,
+		EventType: appdevice.PushEventTurnCompleted,
+		RefID:     "job-finished-1",
+		Title:     "Done",
+		Text:      "Finished report",
+		Priority:  appdevice.PushPriorityNormal,
+	}); err != nil {
+		t.Fatalf("Notify: %v", err)
+	}
+	if err := disp.ProcessOnce(ctx); err != nil {
+		t.Fatalf("ProcessOnce: %v", err)
+	}
+	if pushes := sender.drain(); len(pushes) != 0 {
+		t.Fatalf("needs_me phone should suppress turn_completed push, got %v", pushes)
+	}
+	if len(sink.records) != 1 || sink.records[0].Ref != "job-finished-1" {
+		t.Fatalf("InboxSink must still persist update under needs_me, got %+v", sink.records)
+	}
+}

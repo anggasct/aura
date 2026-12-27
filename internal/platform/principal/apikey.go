@@ -26,11 +26,20 @@ type APIKey struct {
 	MaxRequestsPerMinute int
 	DailyBudgetMicros    int64
 	CreatedAt            time.Time
+	ExpiresAt            time.Time
 	RevokedAt            time.Time
 }
 
 func (k *APIKey) Active() bool {
-	return k.RevokedAt.IsZero()
+	return k != nil && k.RevokedAt.IsZero()
+}
+
+func (k *APIKey) ExpiredAt(now time.Time) bool {
+	return k != nil && !k.ExpiresAt.IsZero() && !now.Before(k.ExpiresAt)
+}
+
+func (k *APIKey) ActiveAt(now time.Time) bool {
+	return k != nil && k.Active() && !k.ExpiredAt(now)
 }
 
 func (k *APIKey) HasScope(scope string) bool {
@@ -52,7 +61,7 @@ func NewAPIKeyStore(db *sql.DB) APIKeyStore {
 	return &sqliteAPIKeyStore{db: db}
 }
 
-const channelKeyColumns = `id, key_sha256, persona_id, class, label, scopes_json, max_requests_per_minute, daily_budget_micros, created_at, COALESCE(revoked_at, '')`
+const channelKeyColumns = `id, key_sha256, persona_id, class, label, scopes_json, max_requests_per_minute, daily_budget_micros, created_at, COALESCE(revoked_at, ''), expires_at`
 
 func (s *sqliteAPIKeyStore) Create(ctx context.Context, key *APIKey) error {
 	if key == nil {
@@ -66,6 +75,9 @@ func (s *sqliteAPIKeyStore) Create(ctx context.Context, key *APIKey) error {
 	}
 	if key.CreatedAt.IsZero() {
 		return fault.New(ErrorCodeAPIKeyInvalid, "api key needs a creation time")
+	}
+	if !key.ExpiresAt.IsZero() && !key.ExpiresAt.After(key.CreatedAt) {
+		return fault.New(ErrorCodeAPIKeyInvalid, "api key expires_at must be after created_at")
 	}
 	if key.MaxRequestsPerMinute < 0 {
 		return fault.New(ErrorCodeAPIKeyInvalid, "api key max_requests_per_minute must not be negative")
@@ -86,10 +98,14 @@ func (s *sqliteAPIKeyStore) Create(ctx context.Context, key *APIKey) error {
 	if err != nil {
 		return fault.Wrap(ErrorCodeAPIKeyInvalid, "marshal api key scopes", err)
 	}
+	expiresRaw := ""
+	if !key.ExpiresAt.IsZero() {
+		expiresRaw = sqlite.FormatTime(key.ExpiresAt.UTC())
+	}
 	_, err = sqlite.Conn(ctx, s.db).ExecContext(ctx, `
-INSERT INTO api_key (id, key_sha256, persona_id, class, label, scopes_json, max_requests_per_minute, daily_budget_micros, created_at, revoked_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
-		key.ID, key.KeySHA256, key.PersonaID, key.Class, key.Label, string(scopesJSON), key.MaxRequestsPerMinute, key.DailyBudgetMicros, sqlite.FormatTime(key.CreatedAt))
+INSERT INTO api_key (id, key_sha256, persona_id, class, label, scopes_json, max_requests_per_minute, daily_budget_micros, created_at, revoked_at, expires_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+		key.ID, key.KeySHA256, key.PersonaID, key.Class, key.Label, string(scopesJSON), key.MaxRequestsPerMinute, key.DailyBudgetMicros, sqlite.FormatTime(key.CreatedAt), expiresRaw)
 	if err != nil {
 		switch {
 		case isConstraintUnique(err):
@@ -155,8 +171,8 @@ func (s *sqliteAPIKeyStore) Revoke(ctx context.Context, id string, at time.Time)
 
 func scanAPIKey(row rowScanner) (APIKey, error) {
 	var key APIKey
-	var scopesRaw, created, revoked string
-	if err := row.Scan(&key.ID, &key.KeySHA256, &key.PersonaID, &key.Class, &key.Label, &scopesRaw, &key.MaxRequestsPerMinute, &key.DailyBudgetMicros, &created, &revoked); err != nil {
+	var scopesRaw, created, revoked, expires string
+	if err := row.Scan(&key.ID, &key.KeySHA256, &key.PersonaID, &key.Class, &key.Label, &scopesRaw, &key.MaxRequestsPerMinute, &key.DailyBudgetMicros, &created, &revoked, &expires); err != nil {
 		return APIKey{}, err
 	}
 	if err := json.Unmarshal([]byte(scopesRaw), &key.Scopes); err != nil {
@@ -169,6 +185,11 @@ func scanAPIKey(row rowScanner) (APIKey, error) {
 	if revoked != "" {
 		if key.RevokedAt, err = sqlite.ParseTime(revoked); err != nil {
 			return APIKey{}, fmt.Errorf("parse api key revocation time: %w", err)
+		}
+	}
+	if expires != "" {
+		if key.ExpiresAt, err = sqlite.ParseTime(expires); err != nil {
+			return APIKey{}, fmt.Errorf("parse api key expiration time: %w", err)
 		}
 	}
 	return key, nil

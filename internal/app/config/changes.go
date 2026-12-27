@@ -458,7 +458,7 @@ func isSensitiveConflictField(dotPath string, vault secret.Screen, vals ...any) 
 	for _, marker := range []string{
 		"_ref", "_key", "_secret", "_token", "_password",
 		".password", ".token", ".secret", ".api_key", ".private_key", ".credential",
-		"dsn", "headers",
+		"dsn", "headers", "environment",
 	} {
 		if strings.Contains(lower, marker) {
 			return true
@@ -693,6 +693,39 @@ func asInt64(v any) (int64, bool) {
 		return 0, false
 	default:
 		return 0, false
+	}
+}
+
+func currentValueForChangeUnit(effectiveMap map[string]any, u *changeUnit) any {
+	if u == nil {
+		return nil
+	}
+	raw, exists := getNestedMapPath(effectiveMap, u.BasePath)
+	switch u.Kind {
+	case changeUnitKindSet:
+		if !exists {
+			return false
+		}
+		items, ok := toStringSliceValue(raw)
+		if !ok {
+			return false
+		}
+		return slices.Contains(items, u.ElemKey)
+	case changeUnitKindKeyedArray:
+		if !exists {
+			return nil
+		}
+		indexed, ok := indexKeyedArray(raw, u.KeyField)
+		if !ok {
+			return nil
+		}
+		elem, found := indexed[u.ElemKey]
+		if !found {
+			return nil
+		}
+		return cloneAnyMap(elem)
+	default:
+		return raw
 	}
 }
 

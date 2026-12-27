@@ -816,6 +816,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleGetPush(w, r, dev)
 		return
 	case path == "/v1/app/device/push" && r.Method == http.MethodPut:
+		if !requireOwnerDevice(w, dev) {
+			return
+		}
 		if !requireCap(w, dev, appdevice.CapabilityNotifications) {
 			return
 		}

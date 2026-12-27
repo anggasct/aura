@@ -183,7 +183,7 @@ func TestSettingsEndpointsPermissionsErrorsAndWSBroadcast(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 
-	_, devStore, identity := openWebAdminTestDB(t)
+	db, devStore, identity := openWebAdminTestDB(t)
 	_, adminToken := registerTestWebDevice(t, devStore, appdevice.PlatformAndroid, []string{
 		appdevice.CapabilityChat,
 		appdevice.CapabilityNotifications,
@@ -430,5 +430,19 @@ func TestSettingsEndpointsPermissionsErrorsAndWSBroadcast(t *testing.T) {
 	})
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("DELETE webauthn last_signin_method = %d, want 409 (%s)", rec.Code, rec.Body.String())
+	}
+
+	trustedDev, trustedToken := registerTestWebDevice(t, devStore, appdevice.PlatformAndroid, []string{
+		appdevice.CapabilityChat,
+		appdevice.CapabilityNotifications,
+	})
+	if _, err := db.ExecContext(ctx, `UPDATE app_device SET principal_class = 'trusted' WHERE id = ?`, trustedDev.ID); err != nil {
+		t.Fatalf("downgrade trusted device: %v", err)
+	}
+	rec = doReq(http.MethodPut, "/v1/app/device/push", trustedToken, map[string]any{
+		"notification_tier": appdevice.NotificationTierAllFinished,
+	})
+	if rec.Code != http.StatusUnauthorized && rec.Code != http.StatusForbidden {
+		t.Fatalf("non-owner PUT /v1/app/device/push = %d, want 401 or 403 (%s)", rec.Code, rec.Body.String())
 	}
 }

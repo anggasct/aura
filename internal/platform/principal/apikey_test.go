@@ -138,3 +138,47 @@ func TestAPIKeyCreateRejects(t *testing.T) {
 		})
 	}
 }
+
+func TestAPIKeyExpiresAtPersistsAndEvaluatesActiveAt(t *testing.T) {
+	ctx := t.Context()
+	keys := NewAPIKeyStore(sqlitetest.OpenMigrated(t, Schema()))
+
+	expiring := testAPIKey("1234567890ab")
+	expiring.ExpiresAt = expiring.CreatedAt.Add(time.Hour)
+	if err := keys.Create(ctx, expiring); err != nil {
+		t.Fatalf("Create expiring: %v", err)
+	}
+	got, err := keys.GetByID(ctx, expiring.ID)
+	if err != nil {
+		t.Fatalf("GetByID expiring: %v", err)
+	}
+	if !got.ExpiresAt.Equal(expiring.ExpiresAt) {
+		t.Fatalf("ExpiresAt = %v, want %v", got.ExpiresAt, expiring.ExpiresAt)
+	}
+	if !got.ActiveAt(expiring.CreatedAt.Add(30 * time.Minute)) {
+		t.Fatal("expected key active before expires_at")
+	}
+	if got.ActiveAt(expiring.ExpiresAt) || got.ActiveAt(expiring.ExpiresAt.Add(time.Second)) {
+		t.Fatal("expected key expired at and after expires_at")
+	}
+
+	nonExpiring := testAPIKey("1234567890cd")
+	nonExpiring.KeySHA256 = strings.Repeat("b", apiKeyDigestLength)
+	if err := keys.Create(ctx, nonExpiring); err != nil {
+		t.Fatalf("Create non-expiring: %v", err)
+	}
+	gotNoExp, err := keys.GetByID(ctx, nonExpiring.ID)
+	if err != nil {
+		t.Fatalf("GetByID non-expiring: %v", err)
+	}
+	if !gotNoExp.ExpiresAt.IsZero() || !gotNoExp.ActiveAt(nonExpiring.CreatedAt.Add(365*24*time.Hour)) {
+		t.Fatalf("non-expiring key should remain active: %+v", gotNoExp)
+	}
+
+	past := testAPIKey("1234567890ef")
+	past.KeySHA256 = strings.Repeat("c", apiKeyDigestLength)
+	past.ExpiresAt = past.CreatedAt
+	if err := keys.Create(ctx, past); !fault.HasCode(err, ErrorCodeAPIKeyInvalid) {
+		t.Fatalf("Create with expires_at <= created_at = %v, want %s", err, ErrorCodeAPIKeyInvalid)
+	}
+}

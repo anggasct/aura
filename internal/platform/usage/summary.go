@@ -241,7 +241,7 @@ func (l *Ledger) Summary(ctx context.Context, month string, isLocalModel func(mo
 	return summary, nil
 }
 
-func (l *Ledger) SummaryTop(ctx context.Context, group, month string, limit int) ([]CostTopItem, error) {
+func (l *Ledger) SummaryTop(ctx context.Context, group, month string, limit int, isLocalModel func(modelDefID string) bool) ([]CostTopItem, error) {
 	if l == nil {
 		return nil, codedError(ErrorCodeInvalidArgument, "usage: ledger must not be nil", nil)
 	}
@@ -256,8 +256,10 @@ func (l *Ledger) SummaryTop(ctx context.Context, group, month string, limit int)
 	if limit < 0 {
 		return nil, codedError(ErrorCodeInvalidArgument, "usage: top limit must not be negative", nil)
 	}
-	if limit == 0 || limit > 50 {
+	if limit == 0 {
 		limit = 10
+	} else if limit > 50 {
+		limit = 50
 	}
 
 	var keyExpr string
@@ -276,6 +278,7 @@ func (l *Ledger) SummaryTop(ctx context.Context, group, month string, limit int)
 		keyExpr = `CASE WHEN r.scope_key <> '' THEN r.scope_key WHEN r.session_id <> '' THEN r.session_id ELSE r.budget_pool END`
 	}
 
+	conn := sqlite.Conn(ctx, l.db)
 	query := `
 		SELECT ` + keyExpr + ` AS item_key,
 		       MAX(r.session_id),
@@ -283,8 +286,7 @@ func (l *Ledger) SummaryTop(ctx context.Context, group, month string, limit int)
 		       MAX(r.group_key),
 		       MAX(COALESCE(r.agent_id, '')),
 		       COALESCE(SUM(e.cost_micros), 0) AS total_micros,
-		       COUNT(*),
-		       MAX(CASE WHEN TRIM(COALESCE(e.price_version, '')) = '' THEN 1 ELSE 0 END)
+		       COUNT(*)
 		FROM usage_entry e
 		JOIN usage_reservation r ON r.id = e.reservation_id
 		WHERE r.window_month = ? AND r.state IN (?, ?) AND (` + costGroupCaseSQL + `) = ?
@@ -292,7 +294,7 @@ func (l *Ledger) SummaryTop(ctx context.Context, group, month string, limit int)
 		ORDER BY total_micros DESC, item_key ASC
 		LIMIT ?`
 
-	rows, err := sqlite.Conn(ctx, l.db).QueryContext(ctx, query,
+	rows, err := conn.QueryContext(ctx, query,
 		targetMonth, stateSettled, stateReconciled, normalizedGroup, limit,
 	)
 	if err != nil {
@@ -301,21 +303,54 @@ func (l *Ledger) SummaryTop(ctx context.Context, group, month string, limit int)
 	defer func() { _ = rows.Close() }()
 
 	items := make([]CostTopItem, 0, limit)
+	itemIdx := make(map[string]int, limit)
 	for rows.Next() {
 		var item CostTopItem
-		var unpricedInt int
 		if scanErr := rows.Scan(
 			&item.Key, &item.SessionID, &item.ScopeKey, &item.GroupKey, &item.AgentID,
-			&item.SettledMicros, &item.CallCount, &unpricedInt,
+			&item.SettledMicros, &item.CallCount,
 		); scanErr != nil {
 			return nil, fmt.Errorf("usage: scan top item: %w", scanErr)
 		}
 		item.Group = normalizedGroup
-		item.HasUnpriced = unpricedInt == 1
+		itemIdx[item.Key] = len(items)
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("usage: iterate top items: %w", err)
+	}
+	if len(items) == 0 {
+		return items, nil
+	}
+
+	unpricedQuery := `
+		SELECT DISTINCT ` + keyExpr + ` AS item_key, r.model_definition_id
+		FROM usage_entry e
+		JOIN usage_reservation r ON r.id = e.reservation_id
+		WHERE r.window_month = ? AND r.state IN (?, ?) AND (` + costGroupCaseSQL + `) = ? AND TRIM(COALESCE(e.price_version, '')) = ''`
+	uRows, err := conn.QueryContext(ctx, unpricedQuery,
+		targetMonth, stateSettled, stateReconciled, normalizedGroup,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("usage: query unpriced top items for %s: %w", normalizedGroup, err)
+	}
+	defer func() { _ = uRows.Close() }()
+	for uRows.Next() {
+		var key, modelID string
+		if scanErr := uRows.Scan(&key, &modelID); scanErr != nil {
+			return nil, fmt.Errorf("usage: scan unpriced top item: %w", scanErr)
+		}
+		idx, ok := itemIdx[key]
+		if !ok {
+			continue
+		}
+		if isLocalModel != nil && isLocalModel(modelID) {
+			continue
+		}
+		items[idx].HasUnpriced = true
+	}
+	if err := uRows.Err(); err != nil {
+		return nil, fmt.Errorf("usage: iterate unpriced top items: %w", err)
 	}
 	return items, nil
 }

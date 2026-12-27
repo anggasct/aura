@@ -590,3 +590,47 @@ func TestNewHandlerValidatesOptions(t *testing.T) {
 		t.Fatalf("NewHandler(valid): %v", err)
 	}
 }
+
+func TestHandlerRejectsExpiredAPIKeyAndAllowsFutureAndNonExpiringKeys(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	keys := &memoryKeys{keys: map[string]Key{}}
+	expired := keys.add(t, principal.ClassTrusted, "main")
+	kExp := keys.keys[expired.ID]
+	kExp.ExpiresAt = now.Add(-time.Second)
+	keys.keys[expired.ID] = kExp
+
+	future := keys.add(t, principal.ClassTrusted, "main")
+	kFut := keys.keys[future.ID]
+	kFut.ExpiresAt = now.Add(time.Hour)
+	keys.keys[future.ID] = kFut
+
+	permanent := keys.add(t, principal.ClassTrusted, "main")
+
+	handler, err := NewHandler(&Options{
+		Keys:                keys,
+		MaxBodyBytes:        1024,
+		RequestsPerMinute:   60,
+		MaxConcurrentPerKey: 4,
+		Now:                 func() time.Time { return now },
+		Logger:              slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+
+	recExp := httptest.NewRecorder()
+	handler.ServeHTTP(recExp, request(t, http.MethodGet, routeModels, expired.Plaintext, nil))
+	expectError(t, recExp, http.StatusUnauthorized, "authentication_error", "invalid_api_key")
+
+	recFut := httptest.NewRecorder()
+	handler.ServeHTTP(recFut, request(t, http.MethodGet, routeModels, future.Plaintext, nil))
+	if recFut.Code != http.StatusOK {
+		t.Fatalf("future key status = %d, want 200", recFut.Code)
+	}
+
+	recPerm := httptest.NewRecorder()
+	handler.ServeHTTP(recPerm, request(t, http.MethodGet, routeModels, permanent.Plaintext, nil))
+	if recPerm.Code != http.StatusOK {
+		t.Fatalf("non-expiring key status = %d, want 200", recPerm.Code)
+	}
+}
