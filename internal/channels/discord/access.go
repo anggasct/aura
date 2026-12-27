@@ -188,12 +188,16 @@ func (a *Adapter) tryPairing(ctx context.Context, msg *messagePayload) bool {
 }
 
 func (a *Adapter) admitBotTurn(ctx context.Context, msg *messagePayload, envelope *runtimeingress.IngressEnvelope) dropReason {
-	if a.access.Bots == nil || principal.ParseClass(envelope.PrincipalClass) == principal.ClassOwner {
+	class := principal.ParseClass(envelope.PrincipalClass)
+	if a.access.Bots == nil || class == principal.ClassOwner {
 		return ""
 	}
-	definition, ok := a.personaDefinition(envelope.AgentID)
+	definition, botVersionID, ok := a.servingPersonaDefinition(ctx, envelope.AgentID, class)
 	if !ok || !definition.IsBot() {
 		return ""
+	}
+	if botVersionID != "" {
+		envelope.BotVersionID = botVersionID
 	}
 	displayName, username := discordSenderNames(msg)
 	res, err := a.access.Bots.AdmitMessage(ctx, &access.BotAdmitRequest{
@@ -299,9 +303,12 @@ func (a *Adapter) flushCoalescedBotMessage(coalesceKey string, envelope *runtime
 		}
 	}
 	if a.access.Bots != nil {
-		definition, ok := a.personaDefinition(envelope.AgentID)
+		definition, botVersionID, ok := a.servingPersonaDefinition(ctx, envelope.AgentID, principal.ParseClass(envelope.PrincipalClass))
 		if !ok || !definition.IsBot() {
 			return
+		}
+		if botVersionID != "" {
+			envelope.BotVersionID = botVersionID
 		}
 		res, err := a.access.Bots.AdmitMessage(ctx, &access.BotAdmitRequest{
 			BotID:             envelope.AgentID,
@@ -418,8 +425,28 @@ func (a *Adapter) personaDefinition(persona string) (auraagent.Definition, bool)
 	return a.router.Persona(persona)
 }
 
+type servingPersonaRouter interface {
+	PersonaForClass(ctx context.Context, id string, class principal.Class) (auraagent.Definition, string, bool, error)
+}
+
+func (a *Adapter) servingPersonaDefinition(ctx context.Context, persona string, class principal.Class) (auraagent.Definition, string, bool) {
+	if a.router == nil {
+		return auraagent.Definition{}, "", false
+	}
+	if sr, ok := a.router.(servingPersonaRouter); ok && class != "" && class != principal.ClassOwner {
+		def, versionID, found, err := sr.PersonaForClass(ctx, persona, class)
+		if err != nil {
+			a.logger.WarnContext(ctx, "serving persona lookup failed", "component", "discord", "error", err)
+			return auraagent.Definition{}, "", false
+		}
+		return def, versionID, found
+	}
+	def, ok := a.router.Persona(persona)
+	return def, "", ok
+}
+
 func (a *Adapter) personaAdmits(ctx context.Context, persona string, class principal.Class) bool {
-	definition, ok := a.personaDefinition(persona)
+	definition, _, ok := a.servingPersonaDefinition(ctx, persona, class)
 	if ok && definition.Admits(class) {
 		return true
 	}

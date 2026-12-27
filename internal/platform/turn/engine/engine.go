@@ -475,7 +475,7 @@ func (e *Engine) claim(ctx context.Context, req *turn.TurnRequest, sub *subscrib
 	if req.TurnID == "" {
 		req.TurnID = NewTurnID()
 	}
-	if err := e.stampPersona(req); err != nil {
+	if err := e.stampPersonaContext(ctx, req); err != nil {
 		return claimResult{}, err
 	}
 
@@ -797,9 +797,37 @@ func (e *Engine) agentID(req *turn.TurnRequest) string {
 }
 
 func (e *Engine) stampPersona(req *turn.TurnRequest) error {
+	return e.stampPersonaContext(context.Background(), req)
+}
+
+func (e *Engine) stampPersonaContext(ctx context.Context, req *turn.TurnRequest) error {
 	req.AgentID = e.agentID(req)
 	if e.deps.Personas == nil || req.AgentID == "" || req.Persona != nil {
 		return nil
+	}
+	if req.PrincipalClass != "" && req.PrincipalClass != principal.ClassOwner {
+		if vp, ok := e.deps.Personas.(turn.VersionedPersonas); ok {
+			res, found, err := vp.ResolveBotTurn(ctx, req.AgentID, req.PrincipalClass, req.BotVersionID)
+			if err != nil {
+				return err
+			}
+			if found {
+				if req.BotVersionID == "" {
+					req.BotVersionID = res.VersionID
+				}
+				fp := res.Fingerprint
+				req.Persona = &fp
+				if req.WebOnly {
+					req.Knowledge = nil
+					req.KnowledgeContextMode = ""
+					req.ToolRestriction = turn.WebOnlyRestriction()
+					return nil
+				}
+				req.Knowledge = res.Knowledge
+				req.KnowledgeContextMode = res.ContextMode
+				return nil
+			}
+		}
 	}
 	fingerprint, ok := e.deps.Personas.Fingerprint(req.AgentID)
 	if !ok {

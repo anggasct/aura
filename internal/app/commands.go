@@ -269,6 +269,7 @@ func operationCatalogs() []operation.Catalog {
 		attachments.Catalog(),
 		auraCatalog(),
 		agentops.BindingsCatalog(),
+		bots.Catalog(),
 		benchmark.Catalog(),
 		broadcast.Catalog(),
 		browser.Catalog(),
@@ -1379,6 +1380,26 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
+	var cliBotRoute func(string) (string, error)
+	if cfg != nil {
+		_, defaultTarget, _ := model.ResolveDefaultTarget(cfg.Models, cfg.ModelRoutes)
+		defaultModel := cmp.Or(defaultTarget, cfg.Models.Definitions["primary"].Model)
+		cliBotRoute, _ = model.RouteModelName(cfg.Models, cfg.ModelRoutes, defaultModel)
+	}
+	botsMod, err := buildBotsModule(ctx, cfg, a.db, nil, secretVault, usageLedger, a.logger, nil, nil, &botsModuleVersionOptions{
+		registry:   agentRegistry,
+		configPath: a.result.Path,
+		models: budgetedSourceOrNil(newBudgetedModelSource(modelSourceOrNil(a.models), usageLedger, staticModelConfigFunc(cfg), &usage.Attribution{
+			PrincipalID:    principal.OwnerID,
+			PrincipalClass: string(principal.ClassOwner),
+			BudgetPool:     usage.PoolChat,
+		}, a.logger)),
+		prices:     priceReg,
+		routeModel: cliBotRoute,
+	})
+	if err != nil {
+		return nil, err
+	}
 	capabilityEvalRunner, err := newCapabilityEvalRunner(cfg, capabilityEvalStore, agentRegistry, modelSourceOrNil(a.models), priceReg, usageLedger, nil, a.logger)
 	if err != nil {
 		return nil, err
@@ -1831,6 +1852,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	approvalSettlement.BindSelfImprove(&selfImproveApprovalHook{mod: selfImproveMod})
 	bindings := slices.Concat(
 		agentOperations.Bindings(),
+		botsMod.Bindings(),
 		approvalOperations.Bindings(),
 		archiveMod.Bindings(),
 		meshMod.Bindings(),

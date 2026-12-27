@@ -22,6 +22,7 @@ const (
 	dropHandoffCheckFailed    dropReason = "handoff_check_failed"
 	dropHandoffPersistFailed  dropReason = access.DropHandoffPersistFailed
 	dropBlocked               dropReason = access.DropBlocked
+	dropBotDisabled           dropReason = "bot_disabled"
 	dropSilent                dropReason = access.DropSilent
 	dropAuthorNotAllowed      dropReason = access.DropAuthorNotAllowed
 	dropEmptyContent          dropReason = access.DropEmptyContent

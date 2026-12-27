@@ -1,8 +1,12 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"fmt"
+
+	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/principal"
 )
 
 const (
@@ -38,11 +42,12 @@ type routeAccount struct {
 }
 
 type Router struct {
-	defaults map[routeAccount]string
-	accounts map[routeAccount]bool
-	bindings []Binding
-	personas []string
-	registry *Registry
+	defaults  map[routeAccount]string
+	accounts  map[routeAccount]bool
+	bindings  []Binding
+	personas  []string
+	registry  *Registry
+	directory *ServingDirectory
 }
 
 type ChannelAccount struct {
@@ -53,14 +58,26 @@ type ChannelAccount struct {
 }
 
 func NewRouter(registry *Registry, accounts []ChannelAccount, bindings []Binding) (*Router, error) {
+	return newRouter(registry, nil, accounts, bindings)
+}
+
+func NewRouterWithDirectory(directory *ServingDirectory, accounts []ChannelAccount, bindings []Binding) (*Router, error) {
+	if directory == nil || directory.Registry() == nil {
+		return nil, codedError(ErrorCodeBindingInvalid, "agent serving directory must not be nil")
+	}
+	return newRouter(directory.Registry(), directory, accounts, bindings)
+}
+
+func newRouter(registry *Registry, directory *ServingDirectory, accounts []ChannelAccount, bindings []Binding) (*Router, error) {
 	if registry == nil {
 		return nil, codedError(ErrorCodeBindingInvalid, "agent registry must not be nil")
 	}
 	router := &Router{
-		defaults: make(map[routeAccount]string, len(accounts)),
-		accounts: make(map[routeAccount]bool, len(accounts)),
-		bindings: append([]Binding(nil), bindings...),
-		registry: registry,
+		defaults:  make(map[routeAccount]string, len(accounts)),
+		accounts:  make(map[routeAccount]bool, len(accounts)),
+		bindings:  append([]Binding(nil), bindings...),
+		registry:  registry,
+		directory: directory,
 	}
 	defs := registry.Definitions()
 	for i := range defs {
@@ -107,6 +124,17 @@ func (r *Router) Persona(id string) (Definition, bool) {
 		return Definition{}, false
 	}
 	return r.registry.Lookup(id)
+}
+
+func (r *Router) PersonaForClass(ctx context.Context, id string, class principal.Class) (def Definition, versionID string, ok bool, err error) {
+	if r == nil {
+		return Definition{}, "", false, fault.New(ErrorCodeNotFound, "persona router is unavailable")
+	}
+	if r.directory != nil && class != "" && class != principal.ClassOwner {
+		return r.directory.LookupServing(ctx, id, class, "")
+	}
+	def, ok = r.registry.Lookup(id)
+	return def, "", ok, nil
 }
 
 func (r *Router) ServesPublic(channel, account string) bool {

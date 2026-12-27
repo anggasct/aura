@@ -20,7 +20,7 @@ const (
 const kbCollectionVersionsSQL = `SELECT id, generation, coalesce(embedding_fingerprint, '')
 	FROM kb_collection WHERE id IN (SELECT value FROM json_each(?))`
 
-const kbChunksByRowIDSQL = `SELECT k.rowid, k.id, k.source_id, s.collection, s.label, coalesce(k.heading, ''), k.ordinal,
+const kbChunksByRowIDSQL = `SELECT k.rowid, k.id, k.source_id, s.collection, s.uri, s.label, coalesce(k.heading, ''), k.ordinal,
 	(SELECT count(*) FROM kb_chunk tc WHERE tc.source_id = k.source_id),
 	s.ingested_at, k.content, k.content_sha256,
 	(c.trust = 'trusted' AND s.vouched_sha256 IS NOT NULL AND s.vouched_sha256 <> '' AND s.vouched_sha256 = s.content_sha256)
@@ -146,7 +146,7 @@ func (s *SQLiteVectorSource) Chunks(ctx context.Context, rowIDs []int64) ([]Vect
 		var chunk VectorChunk
 		var vouched int
 		if err := rows.Scan(
-			&chunk.RowID, &chunk.Hit.ChunkID, &chunk.Hit.SourceID, &chunk.Hit.Collection,
+			&chunk.RowID, &chunk.Hit.ChunkID, &chunk.Hit.SourceID, &chunk.Hit.Collection, &chunk.Hit.URI,
 			&chunk.Hit.Label, &chunk.Hit.Heading, &chunk.Hit.Ordinal, &chunk.Hit.TotalChunks, &chunk.Hit.IngestedAt, &chunk.Hit.Content, &chunk.SHA256, &vouched,
 		); err != nil {
 			return nil, sqlite.Classify(fmt.Errorf("scan knowledge chunk: %w", err))

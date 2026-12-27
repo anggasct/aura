@@ -126,6 +126,9 @@ func (r *Registry) ApplyInstructionOverlay(agentID string, overlay InstructionOv
 	if !ok {
 		return Definition{}, codedError(ErrorCodeNotFound, fmt.Sprintf("agent %q is not registered", agentID))
 	}
+	if r.definitions[index].IsBot() {
+		return Definition{}, codedError(ErrorCodePersonaInvalid, fmt.Sprintf("bot persona %q cannot receive live instruction overlays", agentID))
+	}
 	base := r.baseInstructions[agentID]
 	composed := composeInstructions(base, overlay.OverlayText)
 	if len(composed) > MaxSoulBytes {
@@ -582,6 +585,9 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 	}
 	if definition.Limits.DefaultBudgetTokens < 0 {
 		return nil, codedError(ErrorCodeDefinitionInvalid, field+".limits.default_budget_tokens must not be negative")
+	}
+	if len(definition.DelegatesTo) > 0 && definition.Audience != AudienceOwner {
+		return nil, codedError(ErrorCodePersonaInvalid, field+".delegates_to: bots cannot delegate to workers")
 	}
 	if err := validateDelegatesTo(&definition, field); err != nil {
 		return nil, err

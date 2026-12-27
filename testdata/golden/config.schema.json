@@ -2864,6 +2864,19 @@
                     "x-aura-reload-tier": "hot",
                     "x-aura-tier": 1,
                     "x-aura-widget": "toggle"
+                  },
+                  "auto_go_live_synced": {
+                    "type": "boolean",
+                    "description": "Allow synced folder or URL document refreshes to go live automatically when secret/PII scanning is clean and all tests pass.",
+                    "x-aura-biometric": "sensitive",
+                    "x-aura-group": "personas",
+                    "x-aura-help": "Allow synced folder or URL document refreshes to go live automatically when secret/PII scanning is clean and all tests pass.",
+                    "x-aura-label": "Auto-Go-Live Synced Docs",
+                    "x-aura-mesh-scope": "global",
+                    "x-aura-reload": "hot",
+                    "x-aura-reload-tier": "hot",
+                    "x-aura-tier": 1,
+                    "x-aura-widget": "toggle"
                   }
                 },
                 "additionalProperties": false,

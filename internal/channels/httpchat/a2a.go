@@ -199,15 +199,22 @@ func (t *A2ATransport) ServeA2A(w http.ResponseWriter, r *http.Request, caller *
 		})
 		return
 	}
-	persona, ok := t.personas.Lookup(caller.PersonaID)
+	persona, botVersionID, ok, fromServing, lErr := lookupServingPersona(r.Context(), t.personas, caller.PersonaID, caller.Class)
+	if lErr != nil {
+		writeError(w, &errInternal)
+		return
+	}
 	if (!ok || !persona.ExposesA2A()) && caller.Delegated && caller.PersonaID == "" {
 		exposed := t.personas.ExposedA2APersonas()
 		if len(exposed) > 0 {
-			persona = exposed[0]
-			ok = true
+			persona, botVersionID, ok, fromServing, lErr = lookupServingPersona(r.Context(), t.personas, exposed[0].ID, caller.Class)
+			if lErr != nil {
+				writeError(w, &errInternal)
+				return
+			}
 		}
 	}
-	if !ok || !persona.ExposesA2A() {
+	if !ok || (fromServing && !persona.Enabled) || !persona.ExposesA2A() {
 		writeJSONStatus(w, http.StatusForbidden, map[string]any{
 			"error": map[string]any{"code": "persona_not_exposed", "message": "persona is not exposed for A2A federation"},
 		})
@@ -326,7 +333,7 @@ func (t *A2ATransport) ServeA2A(w http.ResponseWriter, r *http.Request, caller *
 
 	switch rpcReq.Method {
 	case "tasks/send":
-		t.handleTasksSend(w, r, caller, a2aPrincipalID, &persona, rpcReq.ID, rpcReq.Params)
+		t.handleTasksSend(w, r, caller, a2aPrincipalID, &persona, botVersionID, rpcReq.ID, rpcReq.Params)
 	case "tasks/get":
 		t.handleTasksGet(w, caller, rpcReq.ID, rpcReq.Params)
 	case "tasks/cancel":
@@ -340,7 +347,7 @@ func (t *A2ATransport) ServeA2A(w http.ResponseWriter, r *http.Request, caller *
 	}
 }
 
-func (t *A2ATransport) handleTasksSend(w http.ResponseWriter, r *http.Request, caller *Principal, a2aPrincipalID string, persona *agent.Definition, rpcID, rawParams json.RawMessage) {
+func (t *A2ATransport) handleTasksSend(w http.ResponseWriter, r *http.Request, caller *Principal, a2aPrincipalID string, persona *agent.Definition, botVersionID string, rpcID, rawParams json.RawMessage) {
 	ctx := r.Context()
 	if t.evals != nil {
 		evaluated, err := t.evals.Evaluated(ctx, persona.ID)
@@ -442,6 +449,7 @@ func (t *A2ATransport) handleTasksSend(w http.ResponseWriter, r *http.Request, c
 		PrincipalID:          a2aPrincipalID,
 		PrincipalClass:       caller.Class,
 		AgentID:              persona.ID,
+		BotVersionID:         botVersionID,
 		Origin:               turn.OriginHTTP,
 		Parts:                []runtimeingress.InputPart{{Text: prompt}},
 		InputTainted:         true,

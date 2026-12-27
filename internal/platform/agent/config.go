@@ -131,6 +131,7 @@ type PersonaBot struct {
 	SpendPerDayMicros int64  `json:"spend_per_day_micros,omitempty"`
 	FirstMessage      string `json:"first_message,omitempty"`
 	OwnerAsVisitor    bool   `json:"owner_as_visitor,omitempty"`
+	AutoGoLiveSynced  bool   `json:"auto_go_live_synced,omitempty"`
 }
 
 type PersonaA2A struct {
@@ -362,6 +363,9 @@ func validatePersonaBot(field, audience string, bot *PersonaBot) error {
 	}
 	if bot.OwnerAsVisitor && audience == AudienceOwner {
 		return configkit.Field(field+".owner_as_visitor", fault.New(ErrorCodePersonaInvalid, "requires audience \"trusted\" or \"public\""))
+	}
+	if bot.AutoGoLiveSynced && audience == AudienceOwner {
+		return configkit.Field(field+".auto_go_live_synced", fault.New(ErrorCodePersonaInvalid, "requires audience \"trusted\" or \"public\""))
 	}
 	return nil
 }

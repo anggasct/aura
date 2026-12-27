@@ -55,6 +55,22 @@ type Personas interface {
 	Lookup(id string) (agent.Definition, bool)
 }
 
+type servingPersonas interface {
+	LookupServing(ctx context.Context, id string, class principal.Class, pinnedVersionID string) (agent.Definition, string, bool, error)
+}
+
+func lookupServingPersona(ctx context.Context, personas Personas, id string, class principal.Class) (def agent.Definition, versionID string, ok, fromServing bool, err error) {
+	if personas == nil {
+		return agent.Definition{}, "", false, false, nil
+	}
+	if sp, ok := personas.(servingPersonas); ok && class != "" && class != principal.ClassOwner {
+		def, verID, found, err := sp.LookupServing(ctx, id, class, "")
+		return def, verID, found, true, err
+	}
+	def, ok = personas.Lookup(id)
+	return def, "", ok, false, nil
+}
+
 type SpeechDeps struct {
 	Intake          *speech.Intake
 	STT             speech.SpeechToTextPort
@@ -190,11 +206,11 @@ func (c *Chat) ServeChat(w http.ResponseWriter, r *http.Request, call *Call) {
 			return
 		}
 	}
-	if spec := c.admitPersona(ctx, caller); spec != nil {
+	definition, botVersionID, spec := c.admitPersona(ctx, caller)
+	if spec != nil {
 		c.reject(ctx, w, spec, "persona_gate")
 		return
 	}
-	definition, _ := c.personas.Lookup(caller.PersonaID)
 	tierHint := auramodel.TierHintAuto
 	if rawTier := strings.TrimSpace(r.Header.Get(TierHeader)); rawTier != "" && caller.Class == principal.ClassOwner {
 		parsed, ok := auramodel.ParseTierHint(rawTier)
@@ -252,6 +268,7 @@ func (c *Chat) ServeChat(w http.ResponseWriter, r *http.Request, call *Call) {
 		Origin:               turn.OriginHTTP,
 		Parts:                parts,
 		AgentID:              caller.PersonaID,
+		BotVersionID:         botVersionID,
 		TierHint:             tierHint,
 		EffortHint:           effortHint,
 		BudgetScopeKey:       budgetScopeKey,
@@ -360,25 +377,29 @@ func (c *Chat) buildTurnParts(ctx context.Context, caller *Principal, sessionID 
 	return parts, nil
 }
 
-func (c *Chat) admitPersona(ctx context.Context, caller *Principal) *errorSpec {
-	definition, known := c.personas.Lookup(caller.PersonaID)
-	if !known || !definition.Admits(caller.Class) {
+func (c *Chat) admitPersona(ctx context.Context, caller *Principal) (agent.Definition, string, *errorSpec) {
+	definition, botVersionID, known, fromServing, lErr := lookupServingPersona(ctx, c.personas, caller.PersonaID, caller.Class)
+	if lErr != nil {
+		c.logger.ErrorContext(ctx, "http serving persona lookup failed", "component", "http", "error", lErr)
+		return agent.Definition{}, "", &errInternal
+	}
+	if !known || (fromServing && !definition.Enabled) || !definition.Admits(caller.Class) {
 		c.observeDenied(ctx, access.DeniedReasonAudience)
-		return &errAudienceDenied
+		return agent.Definition{}, "", &errAudienceDenied
 	}
 	if caller.Class == principal.ClassOwner || definition.Audience == agent.AudienceOwner {
-		return nil
+		return definition, botVersionID, nil
 	}
 	evaluated, err := c.evals.Evaluated(ctx, caller.PersonaID)
 	if err != nil {
 		c.logger.ErrorContext(ctx, "http persona eval lookup failed", "component", "http", "error", err)
-		return &errInternal
+		return agent.Definition{}, "", &errInternal
 	}
 	if !evaluated {
 		c.observeDenied(ctx, access.DeniedReasonEvalMissing)
-		return &errEvalGateClosed
+		return agent.Definition{}, "", &errEvalGateClosed
 	}
-	return nil
+	return definition, botVersionID, nil
 }
 
 func (c *Chat) observeDenied(ctx context.Context, reason string) {

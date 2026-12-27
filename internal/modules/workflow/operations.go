@@ -119,9 +119,9 @@ func callerFor(call *operation.Call) *Caller {
 	}
 }
 
-func (o *Operations) permitsCaller(caller *Caller, id string) bool {
+func (o *Operations) permitsCaller(ctx context.Context, caller *Caller, id string) bool {
 	if o.controller != nil {
-		return o.controller.permits(caller, id)
+		return o.controller.permits(ctx, caller, id)
 	}
 	return caller.PrincipalClass == principal.ClassOwner
 }
@@ -209,7 +209,7 @@ func (o *Operations) validate(ctx context.Context, call *operation.Call) (operat
 	})
 }
 
-func (o *Operations) definitions(_ context.Context, call *operation.Call) (operation.Result, error) {
+func (o *Operations) definitions(ctx context.Context, call *operation.Call) (operation.Result, error) {
 	if err := o.requireInterpreter(); err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
@@ -217,7 +217,7 @@ func (o *Operations) definitions(_ context.Context, call *operation.Call) (opera
 	specs := o.interpreter.Definitions()
 	rows := make([]map[string]any, 0, len(specs))
 	for _, spec := range specs {
-		if !o.permitsCaller(caller, spec.ID) {
+		if !o.permitsCaller(ctx, caller, spec.ID) {
 			continue
 		}
 		stepIDs := make([]string, 0, len(spec.Steps))

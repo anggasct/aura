@@ -35,6 +35,7 @@ type Hit struct {
 	ChunkID     string
 	SourceID    string
 	Collection  string
+	URI         string
 	Label       string
 	Heading     string
 	Ordinal     int
@@ -49,6 +50,7 @@ type OutlineHit struct {
 	ChunkID     string
 	SourceID    string
 	Collection  string
+	URI         string
 	Label       string
 	Heading     string
 	Ordinal     int
@@ -57,6 +59,8 @@ type OutlineHit struct {
 	IngestedAt  string
 	Trusted     bool
 }
+
+type DocumentExclusion func(ctx context.Context, collection, uri, label string) (bool, error)
 
 type Index interface {
 	ScopeChunks(ctx context.Context, collections []string) (int, error)
@@ -120,11 +124,19 @@ func WithReranker(cfg *RerankWiringConfig) RetrieverOption {
 	}
 }
 
+func WithDocumentExclusion(fn DocumentExclusion) RetrieverOption {
+	return func(r *Retriever) error {
+		r.excluded = fn
+		return nil
+	}
+}
+
 type Retriever struct {
-	index   Index
-	secrets SecretSource
-	vectors *vectorPath
-	rerank  *rerankPath
+	index    Index
+	secrets  SecretSource
+	vectors  *vectorPath
+	rerank   *rerankPath
+	excluded DocumentExclusion
 }
 
 func (r *Retriever) Budget() time.Duration {
@@ -375,6 +387,12 @@ func (r *Retriever) screenOutline(ctx context.Context, entries []OutlineHit, col
 		if !slices.Contains(collections, entry.Collection) {
 			continue
 		}
+		if r.excluded != nil {
+			excluded, eErr := r.excluded(ctx, entry.Collection, entry.URI, entry.Label)
+			if eErr != nil || excluded {
+				continue
+			}
+		}
 		if vault != nil && vault.Contains(entry.Label+"\n"+entry.Heading) {
 			continue
 		}
@@ -510,6 +528,12 @@ func (r *Retriever) screen(ctx context.Context, hits []Hit, collections []string
 		hit := &hits[i]
 		if !slices.Contains(collections, hit.Collection) {
 			continue
+		}
+		if r.excluded != nil {
+			excluded, eErr := r.excluded(ctx, hit.Collection, hit.URI, hit.Label)
+			if eErr != nil || excluded {
+				continue
+			}
 		}
 		if labelPrefix != "" && !hasLabelPrefix(hit.Label, labelPrefix) {
 			continue

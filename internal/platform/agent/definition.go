@@ -489,6 +489,10 @@ func (d *Definition) OwnerAsVisitor() bool {
 	return d != nil && d.IsBot() && d.Bot != nil && d.Bot.OwnerAsVisitor
 }
 
+func (d *Definition) AutoGoLiveSynced() bool {
+	return d != nil && d.IsBot() && d.Bot != nil && d.Bot.AutoGoLiveSynced
+}
+
 func (d *Definition) BotMessagesPerPerson() int {
 	if d != nil && d.Bot != nil && d.Bot.MessagesPerPerson > 0 {
 		return d.Bot.MessagesPerPerson
@@ -511,11 +515,11 @@ func (d *Definition) BotFirstMessage() string {
 }
 
 func (d *Definition) HasExplicitDelegation() bool {
-	return d != nil && len(d.DelegatesTo) > 0
+	return d != nil && !d.IsBot() && len(d.DelegatesTo) > 0
 }
 
 func (d *Definition) MayDelegateTo(targetID string) bool {
-	if d == nil || len(d.DelegatesTo) == 0 {
+	if d == nil || d.IsBot() || len(d.DelegatesTo) == 0 {
 		return false
 	}
 	trimmed := strings.TrimSpace(targetID)

@@ -81,6 +81,7 @@ type InputPart struct {
 type IngressEnvelope struct {
 	Source               string
 	AgentID              string
+	BotVersionID         string
 	ExternalID           string
 	PrincipalID          string
 	PrincipalClass       string

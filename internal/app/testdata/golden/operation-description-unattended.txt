@@ -12,6 +12,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - backup: Create, list, verify, and restore Aura backups: create (host), list (host), verify (host), restore (host)
 - benchmarks: Capture replay trajectory fixtures and run A/B regression benchmarks: capture (owner), activate (owner), list, show, run (owner), compare, retire (owner)
 - bindings: Inspect persona channel bindings: explain
+- bot: Test and activate frozen bot versions: test (owner), use-version (owner)
 - broadcast: Inspect and send proactive owner notifications: notify, reconcile (owner), status
 - browser: Manage pinned headless browser runtime and active browser sessions: status, install (owner), remove (host), close?
 - canvas: Render and manage interactive native HUD panels: present?, present-a2ui?, present-mcp-app?, interact (owner), update?, dismiss?, list

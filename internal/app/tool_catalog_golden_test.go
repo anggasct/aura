@@ -20,6 +20,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/artifacts"
 	"github.com/anggasct/aura/internal/modules/attachments"
 	"github.com/anggasct/aura/internal/modules/avatar"
+	"github.com/anggasct/aura/internal/modules/bots"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/browser/dist"
@@ -522,6 +523,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 	bindings := slices.Concat(
 		auraBindings(nil, nil, capability.Report{}, nil),
 		agentOps.Bindings(),
+		bots.UnavailableOperations().Bindings(),
 		approvalOps.Bindings(),
 		archiveMod.Bindings(),
 		meshMod.Bindings(),

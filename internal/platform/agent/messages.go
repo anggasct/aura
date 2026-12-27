@@ -165,6 +165,7 @@ const (
 	MessageCommandSummaryNodes         = "command_summary_nodes"
 	MessageCommandSummaryImprove       = "command_summary_improve"
 	MessageCommandSummaryReviewer      = "command_summary_reviewer"
+	MessageCommandSummaryBot           = "command_summary_bot"
 	MessageApprovalSummary             = "approval_summary"
 	MessageApprovalActionExec          = "approval_action_exec"
 	MessageApprovalActionCodeExecute   = "approval_action_code_execute"
@@ -381,6 +382,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryNodes:         "Use paired phone and desktop device capabilities",
 		MessageCommandSummaryImprove:       "Inspect and control Aura's measured runtime self-improvement loop",
 		MessageCommandSummaryReviewer:      "Manage independent action reviewer rules and digests",
+		MessageCommandSummaryBot:           "Manage bot versions, tests, and documents",
 		MessageApprovalSummary:             PersonaPlaceholder + " wants to " + ActionPlaceholder + ":",
 		MessageApprovalActionExec:          "run a command",
 		MessageApprovalActionCodeExecute:   "run code",
@@ -540,6 +542,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryImprove:       "Periksa dan kendalikan loop self-improvement runtime terukur Aura",
 		MessageCommandSummaryProjects:      "Kelola proyek pemilik dan folder ruang kerja yang terpasang",
 		MessageCommandSummaryReviewer:      "Kelola aturan dan ringkasan peninjau aksi independen",
+		MessageCommandSummaryBot:           "Kelola versi, pengujian, dan dokumen bot",
 		MessageApprovalSummary:             PersonaPlaceholder + " mau " + ActionPlaceholder + ":",
 		MessageApprovalActionExec:          "menjalankan perintah",
 		MessageApprovalActionCodeExecute:   "menjalankan kode",

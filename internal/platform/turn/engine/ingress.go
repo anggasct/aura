@@ -90,6 +90,7 @@ func turnRequestFromEnvelope(env *runtimeingress.IngressEnvelope) (*turn.TurnReq
 		IdempotencyKey:       env.ExternalID,
 		TraceParent:          env.TraceParent,
 		AgentID:              env.AgentID,
+		BotVersionID:         env.BotVersionID,
 		Skill:                env.Skill,
 		TierHint:             env.TierHint,
 		EffortHint:           env.EffortHint,

@@ -49,6 +49,7 @@ func requestWithEveryFieldSet() *turn.TurnRequest {
 		Budget:           turn.Budget{MaxTokens: 1000, MaxCost: 2.5, MaxTools: 8},
 		TraceParent:      "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
 		AgentID:          "main",
+		BotVersionID:     "bv_test_1",
 		Persona:          &turn.PersonaFingerprint{AgentID: "main", SoulSHA256: "soul", ToolsSHA256: "tools", ModelRoute: "primary"},
 		Skill:            &turn.SkillPin{SkillID: "skill-1", Digest: "digest", InvocationID: "invocation", PolicyVersion: "policy"},
 		TierHint:         runtimeingress.TierHintFast,

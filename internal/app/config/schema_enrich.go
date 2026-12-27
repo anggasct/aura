@@ -311,6 +311,7 @@ func schemaEnrichmentRegistry() map[string]schemaEnrichment {
 		"agents.definitions[].bot.spend_per_day_micros":       {Label: "Bot Daily Spending Limit", Help: "Maximum daily model spend for this bot in USD micros.", Unit: "usd_micros", Widget: "usd_micros", Min: numPtr(0), Max: numPtr(float64(auraagent.MaxBotSpendPerDayMicros))},
 		"agents.definitions[].bot.first_message":              {Label: "First Message Disclosure", Help: "Automated assistant and privacy disclosure sent once to each new visitor."},
 		"agents.definitions[].bot.owner_as_visitor":           {Label: "Treat Me Like Everyone Else", Help: "Map owner messages to this bot as an isolated visitor preview without owner tools or memory."},
+		"agents.definitions[].bot.auto_go_live_synced":        {Label: "Auto-Go-Live Synced Docs", Help: "Allow synced folder or URL document refreshes to go live automatically when secret/PII scanning is clean and all tests pass."},
 		"bindings[].channel":                                  {Label: "Channel", Enum: []string{auraagent.BindingChannelDiscord, auraagent.BindingChannelTelegram, auraagent.BindingChannelEmail}},
 		"staff.max_fan_out":                                   {Label: "Max Parallel Delegations", Help: "Maximum personas delegated concurrently in one request.", Min: numPtr(1), Max: numPtr(8)},
 		"staff.max_clarifications_per_child":                  {Label: "Max Clarifications / Run", Min: numPtr(1), Max: numPtr(10)},
