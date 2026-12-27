@@ -3,21 +3,23 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import manifestRaw from '../../../../testdata/golden/app-contracts.json?raw';
 import { App } from '../App';
-import { AuraWorkspaceClient } from '../api/client';
+import { AuraApiError, AuraWorkspaceClient } from '../api/client';
 import type { ApprovalCard, SessionListItem, TeamGroup, TeamTask } from '../api/types';
 import { OtherChatNotice } from '../features/team/OtherChatNotice';
 import { TeamScreen } from '../features/team/TeamScreen';
 import { TeamTaskDetail } from '../features/team/TeamTaskDetail';
 import { WorkCard } from '../features/team/WorkCard';
 import {
+  BANNED_EVERYDAY_RE,
   compareRfc3339,
   formatTeamFocusTool,
   mergeTeamGroup,
   mergeTeamGroups,
+  reconcileTeamGroups,
 } from '../features/team/teamUtils';
 import { MockRuntimeBridge } from './mockBridge';
 
-const BANNED_EVERYDAY_TERMS = /command center|command runs|live agents|delegated|\bstaff\b|sub-?agent/i;
+const BANNED_EVERYDAY_TERMS = BANNED_EVERYDAY_RE;
 
 function assertNoBannedEverydayCopy(container: HTMLElement) {
   const clone = container.cloneNode(true) as HTMLElement;
@@ -165,10 +167,13 @@ describe('Team Work contracts, monotonic sync, anchoring, notice, Team screen, a
     }
   });
 
-  it('enforces monotonic updated_at merging with nanosecond precision and never lets older updates overwrite newer ones', () => {
+  it('enforces monotonic updated_at merging with nanosecond & timezone precision and reconciles pruned server groups', () => {
     expect(
       compareRfc3339('2026-12-26T09:02:00.000000100Z', '2026-12-26T09:02:00.000000200Z'),
     ).toBeLessThan(0);
+    expect(
+      compareRfc3339('2026-12-26T16:02:00+07:00', '2026-12-26T09:02:00Z'),
+    ).toBe(0);
 
     const newer = makeGroup({
       id: 'sg-mono',
@@ -182,6 +187,8 @@ describe('Team Work contracts, monotonic sync, anchoring, notice, Team screen, a
       counts: { total: 2, done: 1, failed: 0 },
       updated_at: '2026-12-26T09:05:00.000100000Z',
     });
+    const pruned = makeGroup({ id: 'sg-pruned', updated_at: '2026-12-26T08:00:00Z' });
+    const anchoredOld = makeGroup({ id: 'sg-old-anchored', updated_at: '2026-12-20T08:00:00Z' });
 
     const afterNewer = mergeTeamGroup([], newer);
     const afterOlder = mergeTeamGroup(afterNewer, older);
@@ -191,6 +198,14 @@ describe('Team Work contracts, monotonic sync, anchoring, notice, Team screen, a
 
     const afterOlderList = mergeTeamGroups(afterNewer, [older]);
     expect(afterOlderList[0].state).toBe('done');
+
+    const reconciled = reconcileTeamGroups(
+      [newer, pruned, anchoredOld],
+      [older],
+      new Set(['sg-old-anchored']),
+    );
+    expect(reconciled.map((g) => g.id)).toEqual(['sg-mono', 'sg-old-anchored']);
+    expect(reconciled[0].state).toBe('done');
 
     expect(formatTeamFocusTool('read_file')).toBe('Read file');
     expect(formatTeamFocusTool('unknown_custom_tool')).toBe('Working');
@@ -367,6 +382,7 @@ describe('Team Work contracts, monotonic sync, anchoring, notice, Team screen, a
         session_id: sessionId,
         payload: {
           command_id: 'cmd-del-1',
+          operation_id: 'staff.delegate',
           lines: ['Started team work'],
           data: { group_id: liveGroupWorking.id },
         },
@@ -1054,6 +1070,7 @@ describe('Team Work contracts, monotonic sync, anchoring, notice, Team screen, a
     expect(screen.getByText('Measured the photo page')).toBeInTheDocument();
     expect(screen.getByText('Reduced image size from 6 MB to 320 KB.')).toBeInTheDocument();
     expect(screen.getByText('What Aura asked for')).toBeInTheDocument();
+    expect(screen.getByTestId('team-detail-check-banner')).toHaveTextContent('Checked all 3 files');
     assertNoBannedEverydayCopy(detailView.container);
 
     const input = screen.getByPlaceholderText('Tell Engineer something');
@@ -1075,8 +1092,20 @@ describe('Team Work contracts, monotonic sync, anchoring, notice, Team screen, a
       ),
     );
 
+    const menuBtn = screen.getByTestId('team-followup-menu-btn');
+    expect(menuBtn).toHaveAttribute('aria-haspopup', 'menu');
+    expect(menuBtn).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(menuBtn);
+    expect(menuBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('Send next')).toBeInTheDocument();
+    expect(screen.getByText('Interrupt now')).toBeInTheDocument();
+    assertNoBannedEverydayCopy(detailView.container);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByTestId('team-followup-menu')).not.toBeInTheDocument();
+
     fireEvent.change(input, { target: { value: 'Stop and switch to WebP' } });
-    fireEvent.click(screen.getByTestId('team-followup-menu-btn'));
+    fireEvent.click(menuBtn);
     fireEvent.click(screen.getByTestId('team-followup-interrupt-option'));
     await waitFor(() =>
       expect(ops).toContainEqual(
@@ -1093,9 +1122,10 @@ describe('Team Work contracts, monotonic sync, anchoring, notice, Team screen, a
         }),
       ),
     );
+    expect(screen.getByTestId('team-followup-send')).toHaveTextContent('Send');
 
     fireEvent.click(screen.getByTestId('team-detail-diff'));
-    expect(onInspectDiff).toHaveBeenCalledWith('aura/child/ch-eng-1');
+    expect(onInspectDiff).toHaveBeenCalledWith('aura/child/ch-eng-1', 'main/app/sess-1');
 
     fireEvent.change(screen.getByLabelText('Merge strategy'), { target: { value: 'cherry-pick' } });
     fireEvent.click(screen.getByTestId('team-detail-merge'));
@@ -1114,7 +1144,7 @@ describe('Team Work contracts, monotonic sync, anchoring, notice, Team screen, a
     expect(onOpenChat).toHaveBeenCalledWith('main/app/sess-1');
   });
 
-  it('renders OtherChatNotice cleanly without banned terms', () => {
+  it('renders OtherChatNotice with Review for limits, suppresses when activeSessionId is empty, and stays free of banned terms', () => {
     const sessions: SessionListItem[] = [
       {
         id: 's-other',
@@ -1135,6 +1165,18 @@ describe('Team Work contracts, monotonic sync, anchoring, notice, Team screen, a
       max_cost_micros: 2000000,
     });
     const onJump = vi.fn();
+
+    const emptyActive = render(
+      <OtherChatNotice
+        groups={[waiting]}
+        activeSessionId=""
+        sessions={sessions}
+        onJumpToChat={onJump}
+      />,
+    );
+    expect(screen.queryByTestId('other-chat-notice')).not.toBeInTheDocument();
+    emptyActive.unmount();
+
     const view = render(
       <OtherChatNotice
         groups={[waiting]}
@@ -1145,8 +1187,362 @@ describe('Team Work contracts, monotonic sync, anchoring, notice, Team screen, a
     );
     expect(screen.getByTestId('other-chat-notice')).toHaveTextContent('Paused at $2.00');
     expect(screen.getByTestId('other-chat-notice')).toHaveTextContent('In Client contract');
+    expect(screen.getByTestId('other-chat-answer-btn')).toHaveTextContent('Review');
     fireEvent.click(screen.getByTestId('other-chat-answer-btn'));
     expect(onJump).toHaveBeenCalledWith('s-other', 'sg-notice');
     assertNoBannedEverydayCopy(view.container);
+  });
+
+  it('prevents 404 anchor fetch storms, suppresses paired delegate tool pills, keeps /staff retry output visible, and prunes groups on session.deleted', async () => {
+    const sessionId = 'main/app/sess-reg';
+    window.history.replaceState({}, '', `/chat/${encodeURIComponent(sessionId)}`);
+    let missingFetchCount = 0;
+
+    const liveGroup = makeGroup({
+      id: 'sg-paired-1',
+      session_id: sessionId,
+      title: 'Paired job',
+      state: 'working',
+      updated_at: '2026-12-26T09:15:00Z',
+    });
+
+    const bridge = new MockRuntimeBridge(
+      baseAppRoutes((path) => {
+        if (path.startsWith('/v1/app/sessions?')) {
+          return {
+            sessions: [
+              {
+                id: sessionId,
+                agent_id: 'main',
+                origin: 'app',
+                title: 'Regression Chat',
+                created_at: '2026-12-26T09:00:00Z',
+                updated_at: '2026-12-26T09:05:00Z',
+                delivery_mode: 'queue',
+              },
+            ],
+          };
+        }
+        if (path.includes('/events')) {
+          return {
+            session_id: sessionId,
+            latest_seq: 4,
+            events: [
+              {
+                ID: 'e1',
+                Sequence: 1,
+                Author: 'aura',
+                Kind: 'turn.message',
+                Payload: {
+                  content: {
+                    role: 'model',
+                    parts: [{ functionCall: { id: 'fc-del', name: 'aura_staff_delegate', args: { task: 'x' } } }],
+                  },
+                },
+              },
+              {
+                ID: 'e2',
+                Sequence: 2,
+                Author: 'user',
+                Kind: 'turn.message',
+                Payload: {
+                  content: {
+                    role: 'user',
+                    parts: [
+                      {
+                        functionResponse: {
+                          id: 'fc-del',
+                          name: 'aura_staff_delegate',
+                          response: { group_id: liveGroup.id },
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+              {
+                ID: 'e3',
+                Sequence: 3,
+                Author: 'user',
+                Kind: 'turn.message',
+                Payload: {
+                  content: {
+                    role: 'user',
+                    parts: [
+                      {
+                        functionResponse: {
+                          id: 'fc-old-pruned',
+                          name: 'aura_staff_delegate',
+                          response: { group_id: 'sg-pruned-404' },
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            ],
+          };
+        }
+        if (path === '/v1/app/team/groups/sg-pruned-404') {
+          missingFetchCount += 1;
+          return new AuraApiError(404, 'not_found', 'team group not found');
+        }
+        if (path.startsWith('/v1/app/team/groups?')) {
+          return { generated_at: '2026-12-26T09:15:00Z', groups: [liveGroup] };
+        }
+        return undefined;
+      }),
+    );
+
+    render(<App initialClient={new AuraWorkspaceClient(bridge)} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId(`team-work-card-${liveGroup.id}`)).toBeInTheDocument();
+      expect(missingFetchCount).toBe(1);
+    });
+    expect(screen.queryByTestId('tool-activity-group')).not.toBeInTheDocument();
+
+    act(() => {
+      bridge.emitFrame({
+        ws_seq: 30,
+        stream: 'chat',
+        type: 'model.delta',
+        session_id: sessionId,
+        turn_id: 't-stream',
+        payload: { delta: 'chunk 1 ' },
+      });
+      bridge.emitFrame({
+        ws_seq: 31,
+        stream: 'chat',
+        type: 'model.delta',
+        session_id: sessionId,
+        turn_id: 't-stream',
+        payload: { delta: 'chunk 2' },
+      });
+      bridge.emitFrame({
+        ws_seq: 32,
+        stream: 'chat',
+        type: 'command.result',
+        session_id: sessionId,
+        payload: {
+          command_id: 'cmd-retry-1',
+          operation_id: 'staff.retry',
+          lines: ['Retried group sg-paired-1 (round 2)'],
+          data: { group_id: liveGroup.id, round: 2 },
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Retried group sg-paired-1 (round 2)')).toBeInTheDocument();
+    });
+    expect(missingFetchCount).toBe(1);
+
+    act(() => {
+      bridge.emitFrame({
+        ws_seq: 33,
+        stream: 'chat',
+        type: 'session.deleted',
+        session_id: sessionId,
+        payload: { deleted_session_ids: [sessionId] },
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId(`team-work-card-${liveGroup.id}`)).not.toBeInTheDocument();
+    });
+  });
+
+  it('blocks double-submit on staff.extend, sanitizes raw backend action errors, falls back to children.cancel when staff is unavailable, and scopes chat-drawer Stop all', async () => {
+    let resolveExtend: (() => void) | null = null;
+    const ops: Array<{ path: string; body: unknown }> = [];
+
+    const bridge = new MockRuntimeBridge((path, method, body) => {
+      if (method === 'POST') {
+        ops.push({ path, body });
+      }
+      if (path === '/v1/app/operations/staff.extend') {
+        return new Promise((resolve) => {
+          resolveExtend = () => resolve({ ok: true, lines: [] });
+        });
+      }
+      if (path === '/v1/app/operations/staff.retry') {
+        return new AuraApiError(500, 'internal', 'only owner principals may steer delegations in child_run worktree');
+      }
+      if (path === '/v1/app/operations/staff.cancel') {
+        const inp = (body as { input?: { child_id?: string } })?.input;
+        if (inp?.child_id === 'ch-fallback') {
+          return new AuraApiError(503, 'staff_unavailable', 'staff service is unavailable');
+        }
+      }
+      return { ok: true, lines: [] };
+    });
+    const client = new AuraWorkspaceClient(bridge);
+
+    const limitGroup = makeGroup({
+      id: 'sg-double',
+      state: 'paused_limit',
+      needs_you: true,
+      counts: { total: 4, done: 2, failed: 0 },
+      max_cost_micros: 2000000,
+    });
+    const limView = render(<WorkCard group={limitGroup} client={client} />);
+    const extendBtn = screen.getByTestId('work-card-extend-sg-double');
+    const finishBtn = screen.getByTestId('work-card-finish-sg-double');
+
+    fireEvent.click(extendBtn);
+    fireEvent.click(extendBtn);
+    expect(finishBtn).toBeDisabled();
+    expect(ops.filter((o) => o.path === '/v1/app/operations/staff.extend')).toHaveLength(1);
+    act(() => {
+      resolveExtend?.();
+    });
+    await waitFor(() => expect(finishBtn).not.toBeDisabled());
+    limView.unmount();
+
+    const failGroup = makeGroup({
+      id: 'sg-err-sanitize',
+      state: 'failed',
+      counts: { total: 1, done: 0, failed: 1 },
+    });
+    const errView = render(<WorkCard group={failGroup} client={client} />);
+    fireEvent.click(screen.getByTestId('work-card-retry-sg-err-sanitize'));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('Something went wrong. Try again.');
+    });
+    expect(screen.getByTestId('team-technical-details')).toHaveTextContent('child_run worktree');
+    assertNoBannedEverydayCopy(errView.container);
+    errView.unmount();
+
+    const synthGroup = makeGroup({
+      id: 'child:ch-fallback',
+      state: 'working',
+      tasks: [makeTask({ child_id: 'ch-fallback', state: 'running', private: true, preview: '' })],
+    });
+    const synthView = render(<WorkCard group={synthGroup} client={client} />);
+    expect(screen.queryByRole('button', { name: 'Read' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('work-card-stop-child:ch-fallback'));
+    await waitFor(() =>
+      expect(ops).toContainEqual(
+        expect.objectContaining({
+          path: '/v1/app/operations/children.cancel',
+          body: expect.objectContaining({ input: { id: 'ch-fallback' } }),
+        }),
+      ),
+    );
+    synthView.unmount();
+
+    const scopedView = render(
+      <TeamScreen
+        client={client}
+        groups={[makeGroup({ id: 'sg-s1', session_id: 'sess-scoped', state: 'working' })]}
+        loading={false}
+        loadError="refresh failed"
+        sessionFilterId="sess-scoped"
+        onSelectTask={vi.fn()}
+        onClearSelectedTask={vi.fn()}
+        onOpenChat={vi.fn()}
+        onStartChat={vi.fn()}
+        onOpenPersonas={vi.fn()}
+        onReload={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('team-reload-error')).toBeInTheDocument();
+    expect(screen.getByTestId('team-stop-everything')).toHaveTextContent('Stop all in this chat');
+    fireEvent.click(screen.getByTestId('team-stop-everything'));
+    await waitFor(() =>
+      expect(ops).toContainEqual({
+        path: '/v1/app/operations/staff.cancel',
+        body: { input: { all: true }, session_id: 'sess-scoped' },
+      }),
+    );
+    assertNoBannedEverydayCopy(scopedView.container);
+    scopedView.unmount();
+  });
+
+  it('fetches deep-linked TeamTaskDetail once, shows check verdict without worktree, surfaces detail load errors, and labels waiting group stop as Stop job', async () => {
+    let groupFetches = 0;
+    let detailFetches = 0;
+    let failDetail = true;
+
+    const deepGroup = makeGroup({
+      id: 'sg-deep',
+      state: 'working',
+      tasks: [
+        makeTask({
+          position: 1,
+          title: 'Queued step',
+          state: 'waiting',
+          child_id: '',
+          changes: { state: 'none', branch: '', files: 0 },
+        }),
+        makeTask({
+          position: 2,
+          title: 'Running step',
+          state: 'running',
+          child_id: 'ch-deep-2',
+          changes: { state: 'none', branch: '', files: 0 },
+        }),
+      ],
+      check: { state: 'changes_requested', summary: 'Found a missing signature', findings: [] },
+    });
+
+    const bridge = new MockRuntimeBridge((path) => {
+      if (path === '/v1/app/team/groups/sg-deep') {
+        groupFetches += 1;
+        return deepGroup;
+      }
+      if (path.startsWith('/v1/app/team/tasks/ch-deep-2')) {
+        detailFetches += 1;
+        if (failDetail) {
+          return new AuraApiError(500, 'unavailable', 'raw staff backend down');
+        }
+        return {
+          group_id: 'sg-deep',
+          task: deepGroup.tasks[1],
+          asked: 'Check contract signature',
+          output: 'Signature missing on page 9',
+          events: [],
+        };
+      }
+      return {};
+    });
+    const client = new AuraWorkspaceClient(bridge);
+
+    const view1 = render(
+      <TeamTaskDetail
+        groupId="sg-deep"
+        position={1}
+        groups={[]}
+        client={client}
+        onBack={vi.fn()}
+        onOpenChat={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText('Queued step')).toBeInTheDocument());
+    expect(groupFetches).toBe(1);
+    expect(screen.getByTestId('team-detail-stop')).toHaveTextContent('Stop job');
+    expect(screen.getByTestId('team-detail-check-banner')).toHaveTextContent('Found a missing signature');
+    assertNoBannedEverydayCopy(view1.container);
+    view1.unmount();
+
+    const view2 = render(
+      <TeamTaskDetail
+        groupId="sg-deep"
+        position={2}
+        groups={[deepGroup]}
+        client={client}
+        onBack={vi.fn()}
+        onOpenChat={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(screen.getByTestId('team-detail-load-error')).toBeInTheDocument());
+    expect(detailFetches).toBe(1);
+    assertNoBannedEverydayCopy(view2.container);
+
+    failDetail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.getByText('Signature missing on page 9')).toBeInTheDocument());
+    expect(detailFetches).toBe(2);
+    view2.unmount();
   });
 });

@@ -1,16 +1,36 @@
-import type { AuraWorkspaceClient } from '../../api/client';
+import { AuraApiError, type AuraWorkspaceClient } from '../../api/client';
 import type { ApprovalCard, ApprovalResolveAction, TeamGroup, TeamTask } from '../../api/types';
 import { extractChildIdFromSyntheticGroup } from './teamUtils';
 
 export const DEFAULT_EXTEND_MICROS = 1_000_000;
 
+function isStaffUnavailableError(err: unknown): boolean {
+  if (!(err instanceof AuraApiError)) return false;
+  const code = (err.code || '').toLowerCase();
+  return (
+    code === 'staff_unavailable' ||
+    code === 'operation_not_exposed' ||
+    code === 'operation_not_found' ||
+    err.status === 503 ||
+    err.status === 403
+  );
+}
+
 export async function stopTeamGroup(client: AuraWorkspaceClient, group: TeamGroup): Promise<void> {
   const synthChildId = extractChildIdFromSyntheticGroup(group.id);
   if (synthChildId) {
-    await client.executeOperation('staff.cancel', {
-      input: { child_id: synthChildId },
-      session_id: group.session_id || undefined,
-    });
+    try {
+      await client.executeOperation('staff.cancel', {
+        input: { child_id: synthChildId },
+        session_id: group.session_id || undefined,
+      });
+    } catch (err) {
+      if (!isStaffUnavailableError(err)) throw err;
+      await client.executeOperation('children.cancel', {
+        input: { id: synthChildId },
+        session_id: group.session_id || undefined,
+      });
+    }
     return;
   }
   await client.executeOperation('staff.cancel', {
@@ -25,16 +45,34 @@ export async function stopTeamTask(
   task: TeamTask,
 ): Promise<void> {
   if (task.child_id) {
-    await client.executeOperation('staff.cancel', {
-      input: { child_id: task.child_id },
-      session_id: group.session_id || undefined,
-    });
+    try {
+      await client.executeOperation('staff.cancel', {
+        input: { child_id: task.child_id },
+        session_id: group.session_id || undefined,
+      });
+    } catch (err) {
+      if (!extractChildIdFromSyntheticGroup(group.id) || !isStaffUnavailableError(err)) throw err;
+      await client.executeOperation('children.cancel', {
+        input: { id: task.child_id },
+        session_id: group.session_id || undefined,
+      });
+    }
     return;
   }
   await stopTeamGroup(client, group);
 }
 
-export async function stopAllTeamWork(client: AuraWorkspaceClient): Promise<void> {
+export async function stopAllTeamWork(
+  client: AuraWorkspaceClient,
+  sessionId?: string,
+): Promise<void> {
+  if (sessionId) {
+    await client.executeOperation('staff.cancel', {
+      input: { all: true },
+      session_id: sessionId,
+    });
+    return;
+  }
   await client.executeOperation('staff.cancel', {
     input: { all: true, everywhere: true },
   });

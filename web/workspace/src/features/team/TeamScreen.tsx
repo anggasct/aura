@@ -7,9 +7,11 @@ import { TeamTaskDetail } from './TeamTaskDetail';
 import { WorkCard } from './WorkCard';
 import { stopAllTeamWork } from './teamActions';
 import {
+  formatTeamActionError,
   formatTeamClockTime,
   isActiveTeamGroup,
   isSettledTeamGroup,
+  type FormattedTeamActionError,
 } from './teamUtils';
 
 export interface TeamScreenProps {
@@ -28,7 +30,7 @@ export interface TeamScreenProps {
   onOpenChat: (sessionId: string) => void;
   onStartChat: () => void;
   onOpenPersonas: () => void;
-  onInspectWorktreeDiff?: (branch: string) => void;
+  onInspectWorktreeDiff?: (branch: string, sessionId?: string) => void;
   onResolveApproval?: (card: ApprovalCard, action: ApprovalResolveAction) => Promise<void>;
   onReload: () => Promise<void> | void;
 }
@@ -56,7 +58,7 @@ export function TeamScreen({
   onReload,
 }: TeamScreenProps) {
   const [stoppingAll, setStoppingAll] = useState(false);
-  const [stopAllError, setStopAllError] = useState<string | null>(null);
+  const [stopAllError, setStopAllError] = useState<FormattedTeamActionError | null>(null);
 
   if (selectedTask) {
     return (
@@ -91,10 +93,10 @@ export function TeamScreen({
     setStoppingAll(true);
     setStopAllError(null);
     try {
-      await stopAllTeamWork(client);
+      await stopAllTeamWork(client, sessionFilterId);
       await onReload();
     } catch (err) {
-      setStopAllError(err instanceof Error ? err.message : 'Something went wrong.');
+      setStopAllError(formatTeamActionError(err));
     } finally {
       setStoppingAll(false);
     }
@@ -119,7 +121,7 @@ export function TeamScreen({
             testId="team-stop-everything"
             onClick={handleStopEverything}
           >
-            Stop everything
+            {sessionFilterId ? 'Stop all in this chat' : 'Stop everything'}
           </Button>
         ) : null}
       </header>
@@ -141,7 +143,16 @@ export function TeamScreen({
 
       {stopAllError ? (
         <div className="team-action-error" role="alert">
-          {stopAllError}
+          {stopAllError.userMessage}
+        </div>
+      ) : null}
+
+      {loadError && scopedGroups.length > 0 && !disconnected ? (
+        <div className="team-reload-banner" role="alert" data-testid="team-reload-error">
+          <span>Couldn't refresh the work list.</span>
+          <Button variant="line" size="sm" onClick={onReload}>
+            Try again
+          </Button>
         </div>
       ) : null}
 

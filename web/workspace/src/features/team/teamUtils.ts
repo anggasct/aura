@@ -1,3 +1,4 @@
+import { AuraApiError } from '../../platform/bridge';
 import type {
   SessionListItem,
   SessionTeamCounts,
@@ -11,7 +12,8 @@ import type { WorkCardCheckStatus, WorkCardState, WorkTaskState } from '../../co
 const SETTLED_GROUP_STATES = new Set(['done', 'partial', 'failed', 'cancelled']);
 const ACTIVE_GROUP_STATES = new Set(['working', 'checking', 'paused_limit']);
 
-const BANNED_EVERYDAY_RE = /command center|command runs|live agents|delegated|\bstaff\b|sub-?agent/i;
+export const BANNED_EVERYDAY_RE =
+  /command center|command runs|live agents|delegated?|\bstaff\b|sub-?agent|worktree|child_run|staff_group|\bsteer\b/i;
 
 export const TEAM_FOCUS_TOOL_LABELS: Record<string, string> = {
   web_search: 'Web search',
@@ -66,19 +68,38 @@ interface ParsedTimestamp {
   subMsNanos: number;
 }
 
+const RFC3339_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:([Zz])|([+-])(\d{2}):?(\d{2}))$/;
+
 function parseRfc3339(raw?: string | null): ParsedTimestamp | null {
   if (!raw || typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
+  const m = RFC3339_RE.exec(trimmed);
+  if (m) {
+    const year = Number.parseInt(m[1], 10);
+    const month = Number.parseInt(m[2], 10);
+    const day = Number.parseInt(m[3], 10);
+    const hour = Number.parseInt(m[4], 10);
+    const minute = Number.parseInt(m[5], 10);
+    const second = Number.parseInt(m[6], 10);
+    const frac = m[7] ? m[7].slice(0, 9).padEnd(9, '0') : '000000000';
+    const msPart = Number.parseInt(frac.slice(0, 3), 10) || 0;
+    const subMsNanos = Number.parseInt(frac.slice(3), 10) || 0;
+    let offsetMs = 0;
+    if (!m[8] && m[9]) {
+      const sign = m[9] === '+' ? 1 : -1;
+      const offH = Number.parseInt(m[10], 10) || 0;
+      const offM = Number.parseInt(m[11], 10) || 0;
+      offsetMs = sign * (offH * 60 + offM) * 60_000;
+    }
+    const ms = Date.UTC(year, month - 1, day, hour, minute, second, msPart) - offsetMs;
+    if (!Number.isFinite(ms)) return null;
+    return { ms, subMsNanos };
+  }
   const ms = Date.parse(trimmed);
   if (!Number.isFinite(ms)) return null;
-  const fracMatch = /\.(\d+)/.exec(trimmed);
-  let subMsNanos = 0;
-  if (fracMatch) {
-    const padded = fracMatch[1].slice(0, 9).padEnd(9, '0');
-    subMsNanos = Number.parseInt(padded.slice(3), 10) || 0;
-  }
-  return { ms, subMsNanos };
+  return { ms, subMsNanos: 0 };
 }
 
 export function compareRfc3339(a?: string | null, b?: string | null): number {
@@ -132,6 +153,36 @@ export function mergeTeamGroups(
     byId.set(g.id, g);
   }
   return sortTeamGroups(Array.from(byId.values()));
+}
+
+export function reconcileTeamGroups(
+  prev: readonly TeamGroup[],
+  authoritative: readonly TeamGroup[],
+  retainedIds?: ReadonlySet<string>,
+): TeamGroup[] {
+  const prevById = new Map<string, TeamGroup>();
+  for (const g of prev) {
+    if (g && g.id) prevById.set(g.id, g);
+  }
+  const nextById = new Map<string, TeamGroup>();
+  for (const g of authoritative) {
+    if (!g || !g.id) continue;
+    const existing = prevById.get(g.id);
+    if (existing && compareRfc3339(g.updated_at, existing.updated_at) < 0) {
+      nextById.set(g.id, existing);
+    } else {
+      nextById.set(g.id, g);
+    }
+  }
+  if (retainedIds && retainedIds.size > 0) {
+    for (const id of retainedIds) {
+      if (!nextById.has(id)) {
+        const existing = prevById.get(id);
+        if (existing) nextById.set(id, existing);
+      }
+    }
+  }
+  return sortTeamGroups(Array.from(nextById.values()));
 }
 
 export function isSettledTeamGroup(group: TeamGroup): boolean {
@@ -212,6 +263,69 @@ export function formatTeamErrorMessage(err?: TeamTaskError | null): {
     return { text: msg, isUnknownCode: false };
   }
   return { text: knownFallback, isUnknownCode: false };
+}
+
+export interface FormattedTeamActionError {
+  userMessage: string;
+  rawDetail: string;
+}
+
+export function formatTeamActionError(err: unknown): FormattedTeamActionError {
+  if (err instanceof AuraApiError) {
+    const code = (err.code || '').trim().toLowerCase();
+    const rawDetail = [err.code, err.message].filter(Boolean).join(': ');
+    let userMessage = 'Something went wrong. Try again.';
+    switch (code) {
+      case 'staff_group_paused':
+        userMessage = 'Paused at its limit. Allow more or finish first.';
+        break;
+      case 'staff_group_closed':
+        userMessage = 'This work has already finished.';
+        break;
+      case 'staff_task_not_messageable':
+        userMessage = 'This part cannot take new notes.';
+        break;
+      case 'staff_check_required':
+        userMessage = 'Changes need a check first.';
+        break;
+      case 'approval_expired':
+      case 'clarification_expired':
+        userMessage = 'That request expired.';
+        break;
+      case 'rate_limited':
+        userMessage = 'Too many requests. Try again in a moment.';
+        break;
+      case 'unauthorized':
+        userMessage = 'Sign in again to continue.';
+        break;
+      case 'staff_unavailable':
+      case 'operation_not_exposed':
+      case 'unavailable':
+        userMessage = 'Not available right now.';
+        break;
+      case 'staff_permission_denied':
+        userMessage = 'Not allowed.';
+        break;
+      case 'staff_group_not_found':
+      case 'staff_not_found':
+      case 'not_found':
+        userMessage = 'No longer available.';
+        break;
+      case 'conflict':
+        userMessage = 'Already updated. Try again.';
+        break;
+      default:
+        if (err.status === 409) userMessage = 'Already updated. Try again.';
+        else if (err.status === 404) userMessage = 'No longer available.';
+        else if (err.status === 401 || err.status === 403) userMessage = 'Not allowed.';
+        break;
+    }
+    return { userMessage, rawDetail };
+  }
+  return {
+    userMessage: 'Something went wrong. Try again.',
+    rawDetail: err instanceof Error ? err.message.trim() : 'unknown error',
+  };
 }
 
 export function formatTeamCheckStatus(

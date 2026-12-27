@@ -33,6 +33,7 @@ import {
 import {
   describeTeamGroup,
   formatMicrosUsd,
+  formatTeamActionError,
   formatTeamCheckStatus,
   formatTeamClockTime,
   formatTeamDuration,
@@ -42,6 +43,7 @@ import {
   isSettledTeamGroup,
   isSyntheticChildGroup,
   visibleTaskPersonaName,
+  type FormattedTeamActionError,
 } from './teamUtils';
 
 type MergeStrategy = 'squash' | 'merge' | 'ff' | 'cherry-pick';
@@ -57,7 +59,7 @@ export interface TeamTaskDetailProps {
   lastUpdatedAt?: string | null;
   onBack: () => void;
   onOpenChat: (sessionId: string) => void;
-  onInspectWorktreeDiff?: (branch: string) => void;
+  onInspectWorktreeDiff?: (branch: string, sessionId?: string) => void;
   onResolveApproval?: (card: ApprovalCard, action: ApprovalResolveAction) => Promise<void>;
   onGroupMutated?: () => Promise<void> | void;
 }
@@ -78,12 +80,20 @@ export function TeamTaskDetail({
   onGroupMutated,
 }: TeamTaskDetailProps) {
   const cachedGroup = groups.find((g) => g.id === groupId) || null;
+  const cachedGroupRef = useRef<TeamGroup | null>(cachedGroup);
+  cachedGroupRef.current = cachedGroup;
+  const cachedTaskChildId =
+    cachedGroup?.tasks?.find((t) => t.position === position)?.child_id ||
+    cachedGroup?.tasks?.[0]?.child_id ||
+    '';
+
   const [fetchedGroup, setFetchedGroup] = useState<TeamGroup | null>(cachedGroup);
   const [detail, setDetail] = useState<TeamTaskDetailResponse | null>(null);
   const [loading, setLoading] = useState(!cachedGroup);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<FormattedTeamActionError | null>(null);
+  const [detailError, setDetailError] = useState<FormattedTeamActionError | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<FormattedTeamActionError | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [followUpText, setFollowUpText] = useState('');
   const [sendMenuOpen, setSendMenuOpen] = useState(false);
@@ -91,6 +101,11 @@ export function TeamTaskDetail({
   const [questionAnswer, setQuestionAnswer] = useState('');
   const [mergeStrategy, setMergeStrategy] = useState<MergeStrategy>('squash');
   const [copiedDiag, setCopiedDiag] = useState(false);
+
+  const busyRef = useRef(false);
+  const loadSeqRef = useRef(0);
+  const sendMenuRef = useRef<HTMLDivElement | null>(null);
+  const sendMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -98,6 +113,39 @@ export function TeamTaskDetail({
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    setFetchedGroup(cachedGroupRef.current);
+    setDetail(null);
+    setLoadError(null);
+    setDetailError(null);
+    setActionError(null);
+    setActionNotice(null);
+    setSendMenuOpen(false);
+    setInterruptMode(false);
+    setLoading(!cachedGroupRef.current);
+  }, [groupId, position]);
+
+  useEffect(() => {
+    if (!sendMenuOpen) return;
+    const onMouseDown = (event: MouseEvent) => {
+      if (sendMenuRef.current && !sendMenuRef.current.contains(event.target as Node)) {
+        setSendMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setSendMenuOpen(false);
+        sendMenuBtnRef.current?.focus();
+      }
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [sendMenuOpen]);
 
   const group = cachedGroup || fetchedGroup;
   const matchedTask: TeamTask | null =
@@ -107,38 +155,57 @@ export function TeamTaskDetail({
     null;
 
   const loadData = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoadError(null);
-    if (!cachedGroup) {
+    setDetailError(null);
+    const currentCached = cachedGroupRef.current;
+    if (!currentCached) {
       setLoading(true);
     }
-    try {
-      let resolvedGroup = cachedGroup;
-      if (!resolvedGroup) {
+    let resolvedGroup = currentCached;
+    if (!resolvedGroup) {
+      try {
         resolvedGroup = await client.getTeamGroup(groupId);
+        if (seq !== loadSeqRef.current) return;
         setFetchedGroup(resolvedGroup);
+      } catch (err) {
+        if (seq !== loadSeqRef.current) return;
+        setLoadError(formatTeamActionError(err));
+        setLoading(false);
+        return;
       }
-      const targetTask =
-        resolvedGroup.tasks?.find((t) => t.position === position) || resolvedGroup.tasks?.[0];
-      if (targetTask?.child_id) {
-        const taskDetail = await client.getTeamTaskDetail(targetTask.child_id, 200);
-        setDetail(taskDetail);
-      } else {
-        setDetail(null);
-      }
-    } catch (err) {
-      if (!cachedGroup) {
-        setLoadError(err instanceof Error ? err.message : 'Could not load this work.');
-      }
-    } finally {
-      setLoading(false);
     }
-  }, [cachedGroup, client, groupId, position]);
+    const targetTask =
+      resolvedGroup.tasks?.find((t) => t.position === position) || resolvedGroup.tasks?.[0];
+    if (!targetTask?.child_id) {
+      if (seq !== loadSeqRef.current) return;
+      setDetail(null);
+      setLoading(false);
+      return;
+    }
+    try {
+      const taskDetail = await client.getTeamTaskDetail(targetTask.child_id, 200);
+      if (seq !== loadSeqRef.current) return;
+      setDetail(taskDetail);
+    } catch (err) {
+      if (seq !== loadSeqRef.current) return;
+      setDetailError(formatTeamActionError(err));
+    } finally {
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
+    }
+  }, [client, groupId, position]);
 
   useEffect(() => {
     void loadData();
-  }, [loadData, matchedTask?.child_id, group?.updated_at]);
+  }, [loadData, cachedGroup?.updated_at, cachedTaskChildId]);
+
+  const isAnyBusy = busyKey !== null;
 
   const runAction = async (key: string, fn: () => Promise<void>, successText?: string) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusyKey(key);
     setActionError(null);
     setActionNotice(null);
@@ -148,8 +215,9 @@ export function TeamTaskDetail({
       await onGroupMutated?.();
       await loadData();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Something went wrong.');
+      setActionError(formatTeamActionError(err));
     } finally {
+      busyRef.current = false;
       setBusyKey(null);
     }
   };
@@ -189,6 +257,7 @@ export function TeamTaskDetail({
       async () => {
         await messageTeamTask(client, group, matchedTask.child_id, message, interrupt);
         setFollowUpText('');
+        setInterruptMode(false);
       },
       interrupt ? 'Interrupted with your note.' : 'Sent your note.',
     );
@@ -198,7 +267,7 @@ export function TeamTaskDetail({
     if (!matchedTask?.question) return;
     const answer = questionAnswer.trim();
     if (!answer) {
-      setActionError('Write an answer first.');
+      setActionError({ userMessage: 'Write an answer first.', rawDetail: '' });
       return;
     }
     const tokenId = matchedTask.question.token_id;
@@ -261,57 +330,33 @@ export function TeamTaskDetail({
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => setCopiedDiag(false), 1600);
     } catch {
-      setActionError('Could not copy diagnostics.');
+      setActionError({ userMessage: 'Could not copy diagnostics.', rawDetail: '' });
     }
   };
-
-  if (loading && !group) {
-    return (
-      <section className="team-page" data-testid="team-task-detail">
-        <div className="team-detail-back">
-          <Button variant="ghost" size="sm" onClick={onBack}>
-            Team
-          </Button>
-        </div>
-        <Skeleton rows={3} label="Loading" />
-      </section>
-    );
-  }
-
-  if (loadError && !group) {
-    return (
-      <section className="team-page" data-testid="team-task-detail">
-        <div className="team-detail-back">
-          <Button variant="ghost" size="sm" onClick={onBack}>
-            Team
-          </Button>
-        </div>
-        <LoadError
-          variant="failed"
-          title="Couldn't load the work"
-          description="The work itself is not affected. This is only the list."
-          retryLabel="Try again"
-          onRetry={loadData}
-        />
-      </section>
-    );
-  }
 
   if (!group || !matchedTask) {
     return (
       <section className="team-page" data-testid="team-task-detail">
         <div className="team-detail-back">
-          <Button variant="ghost" size="sm" onClick={onBack}>
-            Team
+          <Button variant="ghost" size="sm" testId="team-detail-back-btn" onClick={onBack}>
+            ← Team
           </Button>
         </div>
-        <LoadError
-          variant="failed"
-          title="Couldn't load the work"
-          description="This item is no longer available."
-          retryLabel="Try again"
-          onRetry={loadData}
-        />
+        {loading ? (
+          <Skeleton rows={3} label="Loading" />
+        ) : (
+          <LoadError
+            variant="failed"
+            title="Couldn't load the work"
+            description={
+              loadError
+                ? 'The work itself is not affected. This is only the list.'
+                : 'This item is no longer available.'
+            }
+            retryLabel="Try again"
+            onRetry={loadData}
+          />
+        )}
       </section>
     );
   }
@@ -324,8 +369,12 @@ export function TeamTaskDetail({
     matchedTask.state === 'waiting';
   const personaName = visibleTaskPersonaName(matchedTask);
   const targetLabel = personaName || 'this worker';
-  const elapsed = formatTeamDuration(matchedTask.started_at || group.created_at, matchedTask.completed_at || group.completed_at);
-  const costText = group.cost_known && matchedTask.cost_micros > 0 ? formatMicrosUsd(matchedTask.cost_micros) : '';
+  const elapsed = formatTeamDuration(
+    matchedTask.started_at || group.created_at,
+    matchedTask.completed_at || group.completed_at,
+  );
+  const costText =
+    group.cost_known && matchedTask.cost_micros > 0 ? formatMicrosUsd(matchedTask.cost_micros) : '';
   const metaParts = [
     personaName,
     group.session_title ? `for ${group.session_title}` : '',
@@ -348,6 +397,7 @@ export function TeamTaskDetail({
       (group.state || '').toLowerCase() === 'cancelled');
   const presentation = describeTeamGroup(group);
   const doneCount = group.counts?.done ?? group.tasks.filter((t) => t.state === 'done').length;
+  const stopLabel = !matchedTask.child_id && group.tasks.length > 1 ? 'Stop job' : 'Stop';
 
   return (
     <section className="team-page" data-testid="team-task-detail">
@@ -392,10 +442,11 @@ export function TeamTaskDetail({
               size="sm"
               icon={<StopCircleIcon size={15} />}
               busy={busyKey === 'stop'}
+              disabled={isAnyBusy && busyKey !== 'stop'}
               testId="team-detail-stop"
               onClick={handleStop}
             >
-              Stop
+              {stopLabel}
             </Button>
           ) : null}
         </div>
@@ -410,6 +461,7 @@ export function TeamTaskDetail({
           primaryAction={{
             label: 'Allow $1 more',
             busy: busyKey === 'extend',
+            disabled: isAnyBusy && busyKey !== 'extend',
             testId: 'team-detail-extend',
             onClick: handleExtendLimit,
           }}
@@ -418,6 +470,7 @@ export function TeamTaskDetail({
               label: doneCount > 0 ? `Finish with these ${doneCount}` : 'Finish now',
               variant: 'line',
               busy: busyKey === 'finish',
+              disabled: isAnyBusy && busyKey !== 'finish',
               testId: 'team-detail-finish',
               onClick: handleFinishGroup,
             },
@@ -433,6 +486,7 @@ export function TeamTaskDetail({
           inputLabel="Write your answer"
           value={questionAnswer}
           busy={busyKey === 'answer'}
+          disabled={isAnyBusy && busyKey !== 'answer'}
           wrapTestId={`team-detail-question-${matchedTask.question.token_id}`}
           submitTestId="team-detail-answer-submit"
           onChange={setQuestionAnswer}
@@ -450,6 +504,7 @@ export function TeamTaskDetail({
           sourceName={personaName || matchedTask.title}
           allowBusy={busyKey === 'approval:approve'}
           denyBusy={busyKey === 'approval:reject'}
+          disabled={isAnyBusy && !busyKey?.startsWith('approval:')}
           allowTestId="team-detail-approve"
           denyTestId="team-detail-deny"
           onAllow={() => void handleResolveTaskApproval('approve')}
@@ -457,39 +512,59 @@ export function TeamTaskDetail({
         />
       ) : null}
 
+      {checkStatus ? (
+        <div
+          className={`ui-work-check ${
+            checkStatus === 'approved'
+              ? 'ui-work-check-approved'
+              : checkStatus === 'changes_requested'
+                ? 'ui-work-check-changes'
+                : 'ui-work-check-unavailable'
+          }`}
+          data-testid="team-detail-check-banner"
+        >
+          {checkStatus === 'approved' ? <CheckCircleIcon size={16} /> : <AlertTriangleIcon size={16} />}
+          <div className="ui-work-check-body">
+            <span className="ui-work-check-label">
+              {checkStatus === 'approved'
+                ? 'Checked'
+                : checkStatus === 'changes_requested'
+                  ? 'Check found issues'
+                  : 'Not checked'}
+            </span>
+            {group.check?.summary ? (
+              <span className="ui-work-check-summary">{group.check.summary}</span>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
       {matchedTask.changes?.state === 'ready' && matchedTask.child_id ? (
         <div className="team-detail-card" data-testid="team-detail-worktree-card">
-          {checkStatus ? (
-            <div className={`ui-work-check ${checkStatus === 'approved' ? 'ui-work-check-approved' : checkStatus === 'changes_requested' ? 'ui-work-check-changes' : 'ui-work-check-unavailable'}`}>
-              {checkStatus === 'approved' ? <CheckCircleIcon size={16} /> : <AlertTriangleIcon size={16} />}
-              <div className="ui-work-check-body">
-                <span className="ui-work-check-label">
-                  {checkStatus === 'approved'
-                    ? 'Checked'
-                    : checkStatus === 'changes_requested'
-                      ? 'Check found issues'
-                      : 'Not checked'}
-                </span>
-                {group.check?.summary ? (
-                  <span className="ui-work-check-summary">{group.check.summary}</span>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
           <TeamWorktreeActions
             files={matchedTask.changes.files}
             branch={matchedTask.changes.branch}
             size="md"
             mergeBusy={busyKey === 'merge'}
             discardBusy={busyKey === 'discard'}
+            disabled={isAnyBusy && busyKey !== 'merge' && busyKey !== 'discard'}
             testId="team-detail-worktree-actions"
             mergeTestId="team-detail-merge"
             diffTestId="team-detail-diff"
             discardTestId="team-detail-discard"
             onMerge={() => void handleMerge()}
-            onDiff={onInspectWorktreeDiff}
+            onDiff={onInspectWorktreeDiff ? (branch) => onInspectWorktreeDiff(branch, group.session_id) : undefined}
             onDiscard={() => void handleDiscard()}
           />
+        </div>
+      ) : null}
+
+      {detailError ? (
+        <div className="team-reload-banner" role="alert" data-testid="team-detail-load-error">
+          <span>Couldn't load the full details.</span>
+          <Button variant="line" size="sm" onClick={loadData}>
+            Try again
+          </Button>
         </div>
       ) : null}
 
@@ -554,6 +629,7 @@ export function TeamTaskDetail({
                 variant="solid"
                 size="md"
                 busy={busyKey === 'retry'}
+                disabled={isAnyBusy && busyKey !== 'retry'}
                 testId="team-detail-retry"
                 onClick={handleRetryTask}
               >
@@ -570,6 +646,7 @@ export function TeamTaskDetail({
             className="team-followup-form"
             onSubmit={(e) => {
               e.preventDefault();
+              if (isAnyBusy) return;
               void handleSendFollowUp(interruptMode);
             }}
           >
@@ -580,6 +657,7 @@ export function TeamTaskDetail({
                 className="team-text-input"
                 aria-label={`Tell ${targetLabel} something`}
                 placeholder={`Tell ${targetLabel} something`}
+                disabled={isAnyBusy}
                 value={followUpText}
                 onChange={(e) => setFollowUpText(e.target.value)}
               />
@@ -591,23 +669,25 @@ export function TeamTaskDetail({
                 size="md"
                 icon={<SendIcon size={14} />}
                 busy={busyKey === 'message'}
-                disabled={!followUpText.trim()}
+                disabled={!followUpText.trim() || (isAnyBusy && busyKey !== 'message')}
                 testId="team-followup-send"
               >
                 {interruptMode ? 'Interrupt' : 'Send'}
               </Button>
-              <div className="team-send-menu-wrap">
-                <Button
+              <div className="team-send-menu-wrap" ref={sendMenuRef}>
+                <button
+                  ref={sendMenuBtnRef}
                   type="button"
-                  variant="line"
-                  size="md"
-                  icon={<ChevronDownIcon size={14} />}
-                  ariaLabel="Send options"
-                  testId="team-followup-menu-btn"
+                  className="ui-btn ui-btn-line ui-btn-md"
+                  aria-label="Send options"
+                  aria-haspopup="menu"
+                  aria-expanded={sendMenuOpen}
+                  disabled={isAnyBusy}
+                  data-testid="team-followup-menu-btn"
                   onClick={() => setSendMenuOpen((v) => !v)}
                 >
-                  Mode
-                </Button>
+                  <ChevronDownIcon size={14} />
+                </button>
                 {sendMenuOpen ? (
                   <div className="team-send-menu" role="menu" data-testid="team-followup-menu">
                     <button
@@ -620,7 +700,7 @@ export function TeamTaskDetail({
                         setSendMenuOpen(false);
                       }}
                     >
-                      <span>Steer (default)</span>
+                      <span>Send next</span>
                     </button>
                     <button
                       type="button"
@@ -661,7 +741,7 @@ export function TeamTaskDetail({
 
       {actionError ? (
         <div className="team-action-error" role="alert">
-          {actionError}
+          {actionError.userMessage}
         </div>
       ) : null}
 
@@ -693,6 +773,18 @@ export function TeamTaskDetail({
                 <span className="team-mono">{matchedTask.error.code || 'unknown'}</span>
                 <span>Error detail</span>
                 <span>{matchedTask.error.message || 'none'}</span>
+              </>
+            ) : null}
+            {actionError?.rawDetail ? (
+              <>
+                <span>Last action error</span>
+                <span>{actionError.rawDetail}</span>
+              </>
+            ) : null}
+            {detailError?.rawDetail ? (
+              <>
+                <span>Detail load error</span>
+                <span>{detailError.rawDetail}</span>
               </>
             ) : null}
           </div>

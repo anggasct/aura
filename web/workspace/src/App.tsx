@@ -112,7 +112,7 @@ import {
   extractDelegatedGroupId,
   isActiveTeamGroup,
   mergeTeamGroup,
-  mergeTeamGroups,
+  reconcileTeamGroups,
 } from './features/team/teamUtils';
 import type { WorkbenchTab } from './features/workbench/CodingWorkbench';
 import { generateNativeSessionId } from './platform/crypto';
@@ -188,6 +188,32 @@ function readInitialPalette(): AuraPalette {
   return 'graphite';
 }
 
+function safeDecodePathSegment(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function extractCommandDelegatedGroupId(obj?: Record<string, unknown> | null): string | undefined {
+  if (!obj || typeof obj !== 'object') return undefined;
+  if (Boolean(obj.diagnostic)) return undefined;
+  const opId = typeof obj.operation_id === 'string' ? obj.operation_id.trim() : '';
+  const cmd = typeof obj.command === 'string' ? obj.command.trim().toLowerCase() : '';
+  if (opId !== 'staff.delegate' && cmd !== 'staff delegate') {
+    return undefined;
+  }
+  return extractDelegatedGroupId(obj);
+}
+
+function isStaffCommandPayload(obj?: Record<string, unknown> | null): boolean {
+  if (!obj || typeof obj !== 'object') return false;
+  const opId = typeof obj.operation_id === 'string' ? obj.operation_id.trim() : '';
+  const cmd = typeof obj.command === 'string' ? obj.command.trim().toLowerCase() : '';
+  return opId.startsWith('staff.') || cmd === 'staff' || cmd.startsWith('staff ');
+}
+
 function parsePath(pathname: string): {
   authRoute: AuthRoute;
   nav: WorkspaceNav;
@@ -197,6 +223,7 @@ function parsePath(pathname: string): {
   inboxTab?: InboxTabId;
   inboxItem?: { kind: string; id: string } | null;
   teamTask?: { groupId: string; position: number } | null;
+  redirectPath?: string;
 } {
   let clean = (pathname || '/').split(/[?#]/)[0] || '/';
   if (clean === '/admin' || clean.startsWith('/admin/')) {
@@ -218,23 +245,39 @@ function parsePath(pathname: string): {
     return { authRoute: 'login', nav: 'chat', settingsSection: 'models', opsTab: 'schedules' };
   }
   if (clean === '/agents' || clean.startsWith('/agents/')) {
-    if (typeof window !== 'undefined') {
-      window.history.replaceState({}, '', '/team');
-    }
-    return { authRoute: null, nav: 'team', settingsSection: 'models', opsTab: 'schedules', teamTask: null };
+    return {
+      authRoute: null,
+      nav: 'team',
+      settingsSection: 'models',
+      opsTab: 'schedules',
+      teamTask: null,
+      redirectPath: '/team',
+    };
   }
   if (clean === '/team' || clean.startsWith('/team/')) {
     const rest = clean.replace(/^\/team\/?/, '').split('/').filter(Boolean);
     if (rest.length >= 2) {
-      const parsedPos = Number.parseInt(decodeURIComponent(rest[1]), 10);
+      const parsedPos = Number.parseInt(safeDecodePathSegment(rest[1]), 10);
       return {
         authRoute: null,
         nav: 'team',
         settingsSection: 'models',
         opsTab: 'schedules',
         teamTask: {
-          groupId: decodeURIComponent(rest[0]),
+          groupId: safeDecodePathSegment(rest[0]),
           position: Number.isFinite(parsedPos) && parsedPos >= 0 ? parsedPos : 1,
+        },
+      };
+    }
+    if (rest.length === 1) {
+      return {
+        authRoute: null,
+        nav: 'team',
+        settingsSection: 'models',
+        opsTab: 'schedules',
+        teamTask: {
+          groupId: safeDecodePathSegment(rest[0]),
+          position: 1,
         },
       };
     }
@@ -908,6 +951,7 @@ function extractTurnMessageItems(params: {
           id: seq > 0 ? `ev-${seq}-team-${idx}` : `${fallbackId}-team-${idx}`,
           role: 'team_work',
           teamGroupId: delegatedGroupId,
+          toolCallId: typeof fr.id === 'string' && fr.id ? fr.id : undefined,
           content: '',
           sequence,
           turnId,
@@ -1175,7 +1219,7 @@ function mapSessionEventsToTimeline(events: SessionEvent[]): ChatTimelineItem[] 
         createdAt,
       });
     } else if (kind === 'command.result') {
-      const groupId = extractDelegatedGroupId(payload);
+      const groupId = extractCommandDelegatedGroupId(payload);
       if (groupId) {
         out.push({
           id: `ev-${seq}`,
@@ -1304,7 +1348,10 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [teamGroupsError, setTeamGroupsError] = useState<string | null>(null);
   const [teamLastUpdatedAt, setTeamLastUpdatedAt] = useState<string | null>(null);
   const [highlightedTeamGroupId, setHighlightedTeamGroupId] = useState<string | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fetchedTeamGroupIdsRef = useRef<Set<string>>(new Set());
+  const missingTeamGroupIdsRef = useRef<Set<string>>(new Set());
+  const teamLoadReqIdRef = useRef(0);
   const teamGroupsRef = useRef<TeamGroup[]>(teamGroups);
   teamGroupsRef.current = teamGroups;
   const [inboxNeedsCount, setInboxNeedsCount] = useState<number | null>(null);
@@ -1356,6 +1403,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [renameDraft, setRenameDraft] = useState('');
 
   const [timeline, setTimeline] = useState<ChatTimelineItem[]>([]);
+  const timelineRef = useRef<ChatTimelineItem[]>(timeline);
+  timelineRef.current = timeline;
   const [latestSeq, setLatestSeq] = useState(0);
   const [activeTurnSessionId, setActiveTurnSessionId] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<CommandCatalogResponse>({ commands: [], groups: [] });
@@ -1649,15 +1698,46 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     return installGlobalTelemetry(client);
   }, [me, client]);
 
+  useEffect(() => {
+    if (initialRoute.redirectPath && typeof window !== 'undefined' && window.location.pathname !== initialRoute.redirectPath) {
+      window.history.replaceState({}, '', initialRoute.redirectPath);
+    }
+  }, [initialRoute.redirectPath]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    };
+  }, []);
+
+  const highlightTeamGroup = useCallback((groupId: string | null) => {
+    if (highlightTimerRef.current) {
+      clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+    setHighlightedTeamGroupId(groupId);
+    if (groupId) {
+      highlightTimerRef.current = setTimeout(() => {
+        setHighlightedTeamGroupId(null);
+        highlightTimerRef.current = null;
+      }, 2500);
+    }
+  }, []);
+
   const navigate = useCallback((path: string) => {
+    const parsed = parsePath(path);
+    const targetPath = parsed.redirectPath || path;
     if (typeof window !== 'undefined') {
       const currentFull = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-      if (currentFull !== path) {
-        window.history.pushState({}, '', path);
+      if (currentFull !== targetPath) {
+        if (parsed.redirectPath) {
+          window.history.replaceState({}, '', targetPath);
+        } else {
+          window.history.pushState({}, '', targetPath);
+        }
       }
     }
-    addTelemetryBreadcrumb('navigation', path);
-    const parsed = parsePath(path);
+    addTelemetryBreadcrumb('navigation', targetPath);
     setAuthRoute(parsed.authRoute);
     setNav(parsed.nav);
     setSettingsSection(parsed.settingsSection);
@@ -1717,6 +1797,9 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   useEffect(() => {
     const onPopState = () => {
       const parsed = parsePath(window.location.pathname);
+      if (parsed.redirectPath && window.location.pathname !== parsed.redirectPath) {
+        window.history.replaceState({}, '', parsed.redirectPath);
+      }
       setAuthRoute(parsed.authRoute);
       setNav(parsed.nav);
       setSettingsSection(parsed.settingsSection);
@@ -1740,20 +1823,31 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   }, [client]);
 
   const loadTeamGroups = useCallback(async () => {
+    const reqId = ++teamLoadReqIdRef.current;
     setTeamGroupsLoading(true);
     setTeamGroupsError(null);
     try {
       const res = await client.listTeamGroups({ view: 'all', limit: 100 });
-      setTeamGroups((prev) => mergeTeamGroups(prev, res.groups || []));
+      if (reqId !== teamLoadReqIdRef.current) return;
+      const retainedAnchored = new Set<string>();
+      for (const item of timelineRef.current) {
+        if (item.role === 'team_work' && item.teamGroupId) {
+          retainedAnchored.add(item.teamGroupId);
+        }
+      }
+      setTeamGroups((prev) => reconcileTeamGroups(prev, res.groups || [], retainedAnchored));
       setTeamLastUpdatedAt(res.generated_at || new Date().toISOString());
     } catch (err) {
+      if (reqId !== teamLoadReqIdRef.current) return;
       if (err instanceof AuraApiError && err.status === 503) {
         setTeamGroupsError(null);
       } else {
         setTeamGroupsError(err instanceof Error ? err.message : 'Failed to load team work');
       }
     } finally {
-      setTeamGroupsLoading(false);
+      if (reqId === teamLoadReqIdRef.current) {
+        setTeamGroupsLoading(false);
+      }
     }
   }, [client]);
 
@@ -1763,6 +1857,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       if (item.role !== 'team_work' || !item.teamGroupId) continue;
       const gid = item.teamGroupId;
       if (teamGroupsRef.current.some((g) => g.id === gid)) continue;
+      if (missingTeamGroupIdsRef.current.has(gid)) continue;
       if (fetchedTeamGroupIdsRef.current.has(gid)) continue;
       fetchedTeamGroupIdsRef.current.add(gid);
       missingIds.push(gid);
@@ -1773,11 +1868,16 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         .getTeamGroup(gid)
         .then((group) => {
           if (group && group.id) {
+            missingTeamGroupIdsRef.current.delete(gid);
             setTeamGroups((prev) => mergeTeamGroup(prev, group));
             setTeamLastUpdatedAt(new Date().toISOString());
           }
         })
-        .catch(() => {
+        .catch((err) => {
+          if (err instanceof AuraApiError && err.status === 404) {
+            missingTeamGroupIdsRef.current.add(gid);
+            return;
+          }
           fetchedTeamGroupIdsRef.current.delete(gid);
         });
     }
@@ -2309,6 +2409,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             const removedIds = new Set([sid, ...(deleted ?? [])]);
             const remaining = sessionsRef.current.filter((s) => !removedIds.has(s.id));
             setSessions((prev) => prev.filter((s) => !removedIds.has(s.id)));
+            setTeamGroups((prev) => prev.filter((g) => !removedIds.has(g.session_id)));
             if (activeSessionRef.current && removedIds.has(activeSessionRef.current)) {
               clearPendingDeltas();
               setActiveTurnSessionId((curr) => (curr && removedIds.has(curr) ? null : curr));
@@ -2517,7 +2618,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             const lines = Array.isArray(payload.lines)
               ? (payload.lines as string[]).join('\n')
               : String(payload.message || '');
-            const delegatedGroupId = extractDelegatedGroupId(payload);
+            const delegatedGroupId = extractCommandDelegatedGroupId(payload);
             setTimeline((prev) =>
               upsertCommandTimelineItem(prev, cmdId, lines || frame.type, {
                 isError: Boolean(payload.diagnostic),
@@ -2525,7 +2626,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                 teamGroupId: delegatedGroupId,
               }),
             );
-            if (delegatedGroupId) {
+            if (delegatedGroupId || isStaffCommandPayload(payload)) {
               void loadTeamGroups();
             }
             if (payload.confirmation_required && typeof payload.operation_id === 'string') {
@@ -2722,6 +2823,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           if (frame.type === 'team.group.updated') {
             const incoming = payload as unknown as TeamGroup;
             if (incoming && typeof incoming.id === 'string' && incoming.id) {
+              missingTeamGroupIdsRef.current.delete(incoming.id);
               setTeamGroups((prev) => mergeTeamGroup(prev, incoming));
               setTeamLastUpdatedAt(new Date().toISOString());
               setTeamGroupsError(null);
@@ -3277,7 +3379,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     clearPendingDeltas();
     setPendingAskAbout(null);
     if (!keepTeamHighlight) {
-      setHighlightedTeamGroupId(null);
+      highlightTeamGroup(null);
     }
     setActiveSessionId(sid);
     const chosen = sessions.find((s) => s.id === sid);
@@ -3478,6 +3580,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
     }
     const remaining = sessions.filter((s) => !removed.has(s.id));
     setSessions(remaining);
+    setTeamGroups((prev) => prev.filter((g) => !removed.has(g.session_id)));
     closeDeletePrompt();
     if (activeSessionId && removed.has(activeSessionId)) {
       if (remaining[0]) {
@@ -3541,7 +3644,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       if (res.kind === 'command') {
         setActiveTurnSessionId((curr) => (curr === sid ? null : curr));
         const cmdId = res.command_id ? `cmd-${res.command_id}` : `cmd-res-${Date.now()}`;
-        const delegatedGroupId = extractDelegatedGroupId(res.data);
+        const cmdObj = res as unknown as Record<string, unknown>;
+        const delegatedGroupId = extractCommandDelegatedGroupId(cmdObj);
         setTimeline((prev) =>
           upsertCommandTimelineItem(prev, cmdId, (res.lines || []).join('\n'), {
             isError: Boolean(res.diagnostic),
@@ -3549,7 +3653,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             teamGroupId: delegatedGroupId,
           }),
         );
-        if (delegatedGroupId) {
+        if (delegatedGroupId || isStaffCommandPayload(cmdObj)) {
           void loadTeamGroups();
         }
         if (res.confirmation_required && res.operation_id) {
@@ -5273,10 +5377,13 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
               navigate(`/team/${encodeURIComponent(gid)}/${pos}`);
             }}
             onJumpToTeamChat={(sid, gid) => {
-              setHighlightedTeamGroupId(gid);
+              highlightTeamGroup(gid);
               void handleSelectSession(sid, true);
             }}
-            onInspectWorktreeDiff={(branch) => {
+            onInspectWorktreeDiff={(branch, sid) => {
+              if (sid && sid !== activeSessionId) {
+                void handleSelectSession(sid);
+              }
               setWorkbenchWorktree(branch);
               setWorkbenchTab('diff');
               setDrawerTab('workbench');
@@ -5310,12 +5417,16 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                     }}
                     onStartChat={() => navigate('/chat')}
                     onOpenPersonas={() => navigate('/settings/personas')}
-                    onInspectWorktreeDiff={(branch) => {
+                    onInspectWorktreeDiff={(branch, sid) => {
                       setWorkbenchWorktree(branch);
                       setWorkbenchTab('diff');
                       setDrawerTab('workbench');
                       setDrawerOpen(true);
-                      navigate('/chat');
+                      if (sid) {
+                        void handleSelectSession(sid);
+                      } else {
+                        navigate('/chat');
+                      }
                     }}
                     onResolveApproval={handleResolveApproval}
                     onReload={loadTeamGroups}
@@ -5549,7 +5660,10 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                   }}
                   onStartChat={() => setDrawerOpen(false)}
                   onOpenPersonas={() => navigate('/settings/personas')}
-                  onInspectWorktreeDiff={(branch) => {
+                  onInspectWorktreeDiff={(branch, sid) => {
+                    if (sid && sid !== activeSessionId) {
+                      void handleSelectSession(sid);
+                    }
                     setWorkbenchWorktree(branch);
                     setWorkbenchTab('diff');
                     setDrawerTab('workbench');

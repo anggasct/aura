@@ -16,6 +16,7 @@ export function OtherChatNotice({
   sessions,
   onJumpToChat,
 }: OtherChatNoticeProps) {
+  if (!activeSessionId) return null;
   const waitingGroups = groups.filter(
     (g) => Boolean(g.session_id) && g.session_id !== activeSessionId && g.needs_you,
   );
@@ -30,6 +31,7 @@ export function OtherChatNotice({
     : attention?.prompt || `${first.title || 'Work'} needs you`;
   const subline =
     extraCount > 0 ? `In ${chatTitle} · ${extraCount} more waiting` : `In ${chatTitle}`;
+  const actionLabel = attention?.kind === 'limit' || attention?.kind === 'approval' ? 'Review' : 'Answer';
 
   return (
     <div
@@ -55,7 +57,7 @@ export function OtherChatNotice({
         testId="other-chat-answer-btn"
         onClick={() => onJumpToChat(first.session_id, first.id)}
       >
-        Answer
+        {actionLabel}
       </Button>
     </div>
   );

@@ -1042,6 +1042,21 @@
   color: var(--ink-primary);
 }
 
+.team-reload-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  flex-wrap: wrap;
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-md);
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line);
+}
+
 .team-tech-details {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);

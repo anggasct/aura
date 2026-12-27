@@ -41,6 +41,7 @@ import { BudgetLimitCard, type BudgetFailureInfo } from './BudgetLimitCard';
 import { Composer, type ComposerSkillOption, type ComposerSubmitPayload } from './Composer';
 import { OtherChatNotice } from '../team/OtherChatNotice';
 import { WorkCard } from '../team/WorkCard';
+import { TEAM_FOCUS_TOOL_LABELS } from '../team/teamUtils';
 
 const SAFE_RASTER_IMAGE_MIMES = new Set([
   'image/png',
@@ -56,35 +57,10 @@ const TOOL_PREVIEW_MAX_LINES = 16;
 const TOOL_PREVIEW_MAX_CHARS = 1200;
 
 const HUMAN_TOOL_NAMES: Record<string, string> = {
-  web_search: 'Web search',
-  web_fetch: 'Read webpage',
-  read_file: 'Read file',
-  write_file: 'Write file',
-  edit_file: 'Edit file',
-  multi_edit: 'Edit files',
-  delete_file: 'Delete file',
-  move_file: 'Move file',
-  list_dir: 'List folder',
-  grep_search: 'Search files',
-  find_files: 'Find files',
-  exec: 'Run command',
-  shell_exec: 'Run command',
-  code_execute: 'Run code',
-  code_mode_run: 'Run code',
-  memory_search: 'Search memory',
-  memory_save: 'Save memory',
-  kb_search: 'Search knowledge',
-  inspect_image: 'Inspect image',
-  browser_navigate: 'Open webpage',
-  browser_snapshot: 'Inspect webpage',
-  browser_click: 'Interact with page',
+  ...TEAM_FOCUS_TOOL_LABELS,
   spawn_child: 'Start team work',
   aura_staff_delegate: 'Start team work',
   aura_staff_message: 'Message worker',
-  todo_update: 'Update checklist',
-  plan_submit: 'Create plan',
-  plan_step: 'Update plan',
-  aura_operation_search: 'Check Aura tools',
 };
 
 export function formatHumanToolName(rawName?: string): string {
@@ -224,6 +200,26 @@ function groupTimelineEntries(items: ChatTimelineItem[]): TimelineRenderEntry[] 
       }
       toolBuffer.push(item);
     } else if (item.role === 'team_work' && item.teamGroupId) {
+      if (toolBuffer.length > 0) {
+        const matchIdx = item.toolCallId
+          ? toolBuffer.findIndex(
+              (t) =>
+                t.toolKind === 'call' &&
+                t.toolName === 'aura_staff_delegate' &&
+                t.toolCallId === item.toolCallId,
+            )
+          : (() => {
+              for (let i = toolBuffer.length - 1; i >= 0; i -= 1) {
+                if (toolBuffer[i].toolKind === 'call' && toolBuffer[i].toolName === 'aura_staff_delegate') {
+                  return i;
+                }
+              }
+              return -1;
+            })();
+        if (matchIdx >= 0) {
+          toolBuffer.splice(matchIdx, 1);
+        }
+      }
       flushTools();
       if (!seenTeamGroups.has(item.teamGroupId)) {
         seenTeamGroups.add(item.teamGroupId);
@@ -890,7 +886,7 @@ interface ChatWorkspaceProps {
   highlightedTeamGroupId?: string | null;
   onOpenTeamTask?: (groupId: string, position: number) => void;
   onJumpToTeamChat?: (sessionId: string, groupId: string) => void;
-  onInspectWorktreeDiff?: (branch: string) => void;
+  onInspectWorktreeDiff?: (branch: string, sessionId?: string) => void;
   onTeamMutated?: () => Promise<void> | void;
 }
 
@@ -1021,6 +1017,7 @@ export function ChatWorkspace({
   }, []);
 
   useEffect(() => {
+    if (highlightedTeamGroupId) return;
     isNearBottomRef.current = true;
     programmaticScrollRef.current = false;
     setShowScrollBottom(false);
@@ -1028,14 +1025,15 @@ export function ChatWorkspace({
     if (el && typeof el.scrollTo === 'function') {
       el.scrollTo({ top: el.scrollHeight, behavior: 'auto' });
     }
-  }, [sessionId]);
+  }, [sessionId, highlightedTeamGroupId]);
 
   const lastItemContentLen = items.length > 0 ? items[items.length - 1].content.length : 0;
 
   useEffect(() => {
+    if (highlightedTeamGroupId) return;
     if (!isNearBottomRef.current) return;
     scrollToBottom(turnActive ? 'auto' : 'smooth');
-  }, [sessionId, items.length, lastItemContentLen, turnActive, scrollToBottom]);
+  }, [sessionId, items.length, lastItemContentLen, turnActive, scrollToBottom, highlightedTeamGroupId]);
 
   const entries = useMemo(() => groupTimelineEntries(items), [items]);
 

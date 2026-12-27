@@ -23,6 +23,7 @@ import {
 import {
   describeTeamGroup,
   formatMicrosUsd,
+  formatTeamActionError,
   formatTeamCheckStatus,
   formatTeamDuration,
   formatTeamErrorMessage,
@@ -31,6 +32,7 @@ import {
   isSyntheticChildGroup,
   mapTeamTaskState,
   visibleTaskPersonaName,
+  type FormattedTeamActionError,
 } from './teamUtils';
 
 export interface TeamWorkCardProps {
@@ -42,7 +44,7 @@ export interface TeamWorkCardProps {
   highlighted?: boolean;
   onOpenTask?: (groupId: string, position: number) => void;
   onOpenChat?: (sessionId: string) => void;
-  onInspectWorktreeDiff?: (branch: string) => void;
+  onInspectWorktreeDiff?: (branch: string, sessionId?: string) => void;
   onResolveApproval?: (card: ApprovalCard, action: ApprovalResolveAction) => Promise<void>;
   onGroupMutated?: () => Promise<void> | void;
 }
@@ -54,6 +56,7 @@ export interface TeamQuestionBlockProps {
   inputLabel: string;
   value: string;
   busy: boolean;
+  disabled?: boolean;
   submitTestId: string;
   wrapTestId: string;
   onChange: (value: string) => void;
@@ -66,11 +69,13 @@ export function TeamQuestionBlock({
   inputLabel,
   value,
   busy,
+  disabled = false,
   submitTestId,
   wrapTestId,
   onChange,
   onSubmit,
 }: TeamQuestionBlockProps) {
+  const locked = busy || disabled;
   return (
     <div className="team-inline-question" data-testid={wrapTestId}>
       <AttentionCard kind="question" title={questionText} source={sourceName} />
@@ -78,6 +83,7 @@ export function TeamQuestionBlock({
         className="team-inline-answer-form"
         onSubmit={(e) => {
           e.preventDefault();
+          if (locked) return;
           onSubmit();
         }}
       >
@@ -86,10 +92,11 @@ export function TeamQuestionBlock({
           className="team-text-input"
           aria-label={inputLabel}
           placeholder="Write your answer..."
+          disabled={locked}
           value={value}
           onChange={(e) => onChange(e.target.value)}
         />
-        <Button type="submit" variant="solid" size="md" busy={busy} testId={submitTestId}>
+        <Button type="submit" variant="solid" size="md" busy={busy} disabled={disabled} testId={submitTestId}>
           Answer
         </Button>
       </form>
@@ -103,6 +110,7 @@ export interface TeamApprovalBlockProps {
   sourceName: string;
   allowBusy: boolean;
   denyBusy: boolean;
+  disabled?: boolean;
   testId?: string;
   allowTestId: string;
   denyTestId: string;
@@ -116,6 +124,7 @@ export function TeamApprovalBlock({
   sourceName,
   allowBusy,
   denyBusy,
+  disabled = false,
   testId,
   allowTestId,
   denyTestId,
@@ -132,6 +141,7 @@ export function TeamApprovalBlock({
       primaryAction={{
         label: 'Allow',
         busy: allowBusy,
+        disabled: disabled || denyBusy,
         testId: allowTestId,
         onClick: onAllow,
       }}
@@ -140,6 +150,7 @@ export function TeamApprovalBlock({
           label: "Don't allow",
           variant: 'line',
           busy: denyBusy,
+          disabled: disabled || allowBusy,
           testId: denyTestId,
           onClick: onDeny,
         },
@@ -153,6 +164,7 @@ export interface TeamWorktreeActionsProps {
   branch: string;
   mergeBusy: boolean;
   discardBusy: boolean;
+  disabled?: boolean;
   size?: 'sm' | 'md';
   testId: string;
   mergeTestId: string;
@@ -168,6 +180,7 @@ export function TeamWorktreeActions({
   branch,
   mergeBusy,
   discardBusy,
+  disabled = false,
   size = 'sm',
   testId,
   mergeTestId,
@@ -193,15 +206,29 @@ export function TeamWorktreeActions({
         </span>
       </div>
       <div className="ui-card-actions">
-        <Button variant="solid" size={size} busy={mergeBusy} testId={mergeTestId} onClick={onMerge}>
+        <Button
+          variant="solid"
+          size={size}
+          busy={mergeBusy}
+          disabled={disabled || discardBusy}
+          testId={mergeTestId}
+          onClick={onMerge}
+        >
           Use these changes
         </Button>
         {onDiff && branch ? (
-          <Button variant="line" size={size} testId={diffTestId} onClick={() => onDiff(branch)}>
+          <Button variant="line" size={size} disabled={disabled} testId={diffTestId} onClick={() => onDiff(branch)}>
             See them first
           </Button>
         ) : null}
-        <Button variant="danger" size={size} busy={discardBusy} testId={discardTestId} onClick={onDiscard}>
+        <Button
+          variant="danger"
+          size={size}
+          busy={discardBusy}
+          disabled={disabled || mergeBusy}
+          testId={discardTestId}
+          onClick={onDiscard}
+        >
           Throw away
         </Button>
       </div>
@@ -223,6 +250,7 @@ export function WorkCard({
   onGroupMutated,
 }: TeamWorkCardProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const busyRef = useRef(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   useEffect(() => {
@@ -230,7 +258,7 @@ export function WorkCard({
       wrapRef.current?.scrollIntoView?.({ block: 'nearest' });
     }
   }, [highlighted]);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<FormattedTeamActionError | null>(null);
   const [answersByToken, setAnswersByToken] = useState<Record<string, string>>({});
   const [inlinePrivateOutput, setInlinePrivateOutput] = useState<{
     title: string;
@@ -243,19 +271,26 @@ export function WorkCard({
   const tasks = group.tasks || [];
   const firstPosition = tasks[0]?.position ?? 1;
   const privateTasks = tasks.filter((t) => t.private);
+  const readablePrivateTasks = privateTasks.filter(
+    (t) => Boolean(t.preview) || t.state === 'done' || t.state === 'failed' || t.state === 'cancelled',
+  );
   const allPrivate = tasks.length > 0 && privateTasks.length === tasks.length;
   const readyWorktreeTasks = tasks.filter((t) => t.changes?.state === 'ready' && Boolean(t.child_id));
   const checkStatus = formatTeamCheckStatus(group.check, settled);
+  const isAnyBusy = busyKey !== null;
 
   const runAction = async (key: string, fn: () => Promise<void>) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusyKey(key);
     setActionError(null);
     try {
       await fn();
       await onGroupMutated?.();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Something went wrong.');
+      setActionError(formatTeamActionError(err));
     } finally {
+      busyRef.current = false;
       setBusyKey(null);
     }
   };
@@ -270,7 +305,7 @@ export function WorkCard({
     const tokenId = task.question.token_id;
     const answer = (answersByToken[tokenId] || '').trim();
     if (!answer) {
-      setActionError('Write an answer first.');
+      setActionError({ userMessage: 'Write an answer first.', rawDetail: '' });
       return;
     }
     await runAction(`answer:${tokenId}`, async () => {
@@ -363,6 +398,7 @@ export function WorkCard({
       label: 'Stop',
       variant: 'line',
       busy: busyKey === 'stop',
+      disabled: isAnyBusy && busyKey !== 'stop',
       testId: `work-card-stop-${group.id}`,
       onClick: handleStopGroup,
     });
@@ -371,6 +407,7 @@ export function WorkCard({
       label: 'Show it now',
       variant: 'line',
       busy: busyKey === 'finish',
+      disabled: isAnyBusy && busyKey !== 'finish',
       testId: `work-card-finish-${group.id}`,
       onClick: handleFinishNow,
     });
@@ -378,6 +415,7 @@ export function WorkCard({
       label: 'Stop',
       variant: 'line',
       busy: busyKey === 'stop',
+      disabled: isAnyBusy && busyKey !== 'stop',
       testId: `work-card-stop-${group.id}`,
       onClick: handleStopGroup,
     });
@@ -386,6 +424,7 @@ export function WorkCard({
       label: 'Stop',
       variant: 'line',
       busy: busyKey === 'stop',
+      disabled: isAnyBusy && busyKey !== 'stop',
       testId: `work-card-stop-${group.id}`,
       onClick: handleStopGroup,
     });
@@ -393,6 +432,7 @@ export function WorkCard({
     primaryAction = {
       label: 'Allow $1 more',
       busy: busyKey === 'extend',
+      disabled: isAnyBusy && busyKey !== 'extend',
       testId: `work-card-extend-${group.id}`,
       onClick: handleExtendLimit,
     };
@@ -400,6 +440,7 @@ export function WorkCard({
       label: doneCount > 0 ? `Finish with these ${doneCount}` : 'Finish now',
       variant: 'line',
       busy: busyKey === 'finish',
+      disabled: isAnyBusy && busyKey !== 'finish',
       testId: `work-card-finish-${group.id}`,
       onClick: handleFinishNow,
     });
@@ -408,6 +449,7 @@ export function WorkCard({
       primaryAction = {
         label: 'Try again',
         busy: busyKey === 'retry',
+        disabled: isAnyBusy && busyKey !== 'retry',
         testId: `work-card-retry-${group.id}`,
         onClick: handleRetryGroup,
       };
@@ -418,18 +460,20 @@ export function WorkCard({
         label: 'Continue',
         variant: 'line',
         busy: busyKey === 'retry',
+        disabled: isAnyBusy && busyKey !== 'retry',
         testId: `work-card-continue-${group.id}`,
         onClick: handleRetryGroup,
       });
     }
   }
 
-  if (privateTasks.length > 0) {
-    const targetPrivate = privateTasks[0];
+  if (readablePrivateTasks.length > 0) {
+    const targetPrivate = readablePrivateTasks[0];
     secondaryActions.push({
       label: 'Read',
       variant: 'line',
       busy: busyKey === `read:${targetPrivate.child_id}`,
+      disabled: isAnyBusy && busyKey !== `read:${targetPrivate.child_id}`,
       testId: `work-card-read-private-${group.id}`,
       onClick: () => handleReadPrivate(targetPrivate),
     });
@@ -462,7 +506,10 @@ export function WorkCard({
   const questionTasks = tasks.filter((t) => Boolean(t.question));
   const approvalTasks = tasks.filter((t) => Boolean(t.approval));
   const failedWithError = tasks.filter((t) => Boolean(t.error));
-  const showTechDetails = presentation.hasUnknownError || (settled && failedWithError.length > 0);
+  const showTechDetails =
+    presentation.hasUnknownError ||
+    (settled && failedWithError.length > 0) ||
+    Boolean(actionError?.rawDetail);
 
   const wrapClasses = ['team-work-card-wrap', highlighted ? 'team-work-card-highlight' : '']
     .filter(Boolean)
@@ -511,6 +558,7 @@ export function WorkCard({
             inputLabel={`Answer for ${task.title}`}
             value={answersByToken[tokenId] || ''}
             busy={busyKey === `answer:${tokenId}`}
+            disabled={isAnyBusy && busyKey !== `answer:${tokenId}`}
             wrapTestId={`team-question-${tokenId}`}
             submitTestId={`team-question-submit-${tokenId}`}
             onChange={(val) => setAnswersByToken((prev) => ({ ...prev, [tokenId]: val }))}
@@ -531,6 +579,7 @@ export function WorkCard({
             sourceName={visibleTaskPersonaName(task) || task.title}
             allowBusy={busyKey === `approval:${tokenId}:approve`}
             denyBusy={busyKey === `approval:${tokenId}:reject`}
+            disabled={isAnyBusy && !busyKey?.startsWith(`approval:${tokenId}:`)}
             testId={`team-approval-${tokenId}`}
             allowTestId={`team-approval-allow-${tokenId}`}
             denyTestId={`team-approval-deny-${tokenId}`}
@@ -547,12 +596,13 @@ export function WorkCard({
           branch={task.changes.branch}
           mergeBusy={busyKey === `merge:${task.child_id}`}
           discardBusy={busyKey === `discard:${task.child_id}`}
+          disabled={isAnyBusy && !busyKey?.endsWith(`:${task.child_id}`)}
           testId={`team-worktree-${task.child_id}`}
           mergeTestId={`team-merge-${task.child_id}`}
           diffTestId={`team-diff-${task.child_id}`}
           discardTestId={`team-discard-${task.child_id}`}
           onMerge={() => void handleMergeWorktree(task)}
-          onDiff={onInspectWorktreeDiff}
+          onDiff={onInspectWorktreeDiff ? (branch) => onInspectWorktreeDiff(branch, group.session_id) : undefined}
           onDiscard={() => void handleDiscardWorktree(task)}
         />
       ))}
@@ -578,7 +628,7 @@ export function WorkCard({
 
       {actionError ? (
         <div className="team-action-error" role="alert">
-          {actionError}
+          {actionError.userMessage}
         </div>
       ) : null}
 
@@ -592,6 +642,7 @@ export function WorkCard({
                 {t.title}: {t.error?.code || 'unknown'} — {t.error?.message || 'no detail'}
               </div>
             ))}
+            {actionError?.rawDetail ? <div>Last error: {actionError.rawDetail}</div> : null}
           </div>
         </details>
       ) : null}
