@@ -27,6 +27,7 @@ type Caller struct {
 	PrincipalID    string
 	PrincipalClass principal.Class
 	AgentID        string
+	BotVersionID   string
 	Tainted        bool
 }
 
@@ -97,6 +98,7 @@ type ControllerDeps struct {
 	Interpreter *Interpreter
 	Runs        *Store
 	Registry    *auraagent.Registry
+	Directory   *auraagent.ServingDirectory
 	Quarantined []string
 	Targets     []ReplyTargeter
 	Offerers    []ProposalOfferer
@@ -109,6 +111,7 @@ type Controller struct {
 	interpreter *Interpreter
 	runs        *Store
 	registry    *auraagent.Registry
+	directory   *auraagent.ServingDirectory
 	targets     []ReplyTargeter
 	cards       *proposalCards
 	showCall    ToolCallText
@@ -142,6 +145,7 @@ func NewController(deps *ControllerDeps) (*Controller, error) {
 		interpreter: deps.Interpreter,
 		runs:        deps.Runs,
 		registry:    deps.Registry,
+		directory:   deps.Directory,
 		targets:     slices.Clone(deps.Targets),
 		showCall:    deps.ShowCall,
 		now:         now,
@@ -247,21 +251,28 @@ func (p *proposalCards) servingFirst(sessionID string) []ProposalOfferer {
 	return ordered
 }
 
-func (c *Controller) permits(caller *Caller, id string) bool {
+func (c *Controller) permits(ctx context.Context, caller *Caller, id string) bool {
 	if caller.PrincipalClass == principal.ClassOwner {
 		return true
+	}
+	if c.directory != nil {
+		definition, _, ok, err := c.directory.LookupServing(ctx, caller.AgentID, caller.PrincipalClass, caller.BotVersionID)
+		if err != nil || !ok {
+			return false
+		}
+		return slices.Contains(definition.Workflows, id)
 	}
 	definition, ok := c.registry.Lookup(caller.AgentID)
 	return ok && slices.Contains(definition.Workflows, id)
 }
 
-func (c *Controller) List(_ context.Context, caller *Caller) ([]Info, error) {
+func (c *Controller) List(ctx context.Context, caller *Caller) ([]Info, error) {
 	if caller == nil {
 		return nil, codedError(ErrorCodeInvalidArgument, "caller must not be nil")
 	}
 	var workflows []Info
 	for _, spec := range c.interpreter.Definitions() {
-		if c.permits(caller, spec.ID) {
+		if c.permits(ctx, caller, spec.ID) {
 			workflows = append(workflows, Info{ID: spec.ID, Version: spec.Version, Goal: spec.Goal})
 		}
 	}
@@ -273,14 +284,20 @@ func (c *Controller) Start(ctx context.Context, caller *Caller, id, objective st
 	if caller == nil {
 		return RunState{}, codedError(ErrorCodeInvalidArgument, "caller must not be nil")
 	}
-	if !c.permits(caller, id) {
+	if !c.permits(ctx, caller, id) {
 		return RunState{}, codedError(ErrorCodeNotPermitted, "this workflow is not available here")
 	}
 	if _, ok := c.interpreter.Spec(id); !ok {
 		return RunState{}, fmt.Errorf("workflow %q is not loaded", id)
 	}
+	botVersionID := caller.BotVersionID
+	if botVersionID == "" && c.directory != nil && caller.PrincipalClass != principal.ClassOwner {
+		if _, resolvedID, ok, err := c.directory.LookupServing(ctx, caller.AgentID, caller.PrincipalClass, ""); err == nil && ok {
+			botVersionID = resolvedID
+		}
+	}
 	origin := &RunOrigin{
-		PrincipalID: caller.PrincipalID, PrincipalClass: string(caller.PrincipalClass), AgentID: caller.AgentID, SessionID: caller.SessionID, Tainted: caller.Tainted,
+		PrincipalID: caller.PrincipalID, PrincipalClass: string(caller.PrincipalClass), AgentID: caller.AgentID, BotVersionID: botVersionID, SessionID: caller.SessionID, Tainted: caller.Tainted,
 	}
 	origin.Reply = c.replyTarget(caller.SessionID)
 	summary, err := c.interpreter.Start(ctx, id, &RunInput{Objective: strings.TrimSpace(objective)}, origin)

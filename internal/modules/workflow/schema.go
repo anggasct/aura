@@ -269,6 +269,12 @@ BEGIN
 END;
 `
 
+const botVersionOriginStepVersion = 177
+
+const botVersionOriginStepSQL = `
+ALTER TABLE workflow_run ADD COLUMN bot_version_id TEXT NOT NULL DEFAULT '';
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "workflow",
@@ -279,6 +285,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: stepLabelsStepVersion, SQL: stepLabelsStepSQL},
 			{Version: goalWorkflowStepVersion, SQL: goalWorkflowStepSQL},
 			{Version: selfImproveWorkflowStepVersion, SQL: selfImproveWorkflowStepSQL, DisableForeignKeys: true},
+			{Version: botVersionOriginStepVersion, SQL: botVersionOriginStepSQL},
 		},
 	}
 }

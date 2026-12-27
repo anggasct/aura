@@ -43,6 +43,7 @@ type ToolRequest struct {
 	PrincipalID       string
 	PrincipalClass    principal.Class
 	AgentID           string
+	BotVersionID      string
 	ToolName          string
 	ToolVersion       string
 	Arguments         json.RawMessage
@@ -197,6 +198,11 @@ type ApprovalDecider func(ctx context.Context, prompt *ApprovalPrompt) (bool, er
 type AccessPolicy interface {
 	ToolCeiling(agentID string, class principal.Class) (tools []string, known bool)
 	StandingGrant(ctx context.Context, principalID, agentID, toolName, server string) (bool, error)
+}
+
+type VersionedAccessPolicy interface {
+	ToolCeilingForVersion(ctx context.Context, agentID, botVersionID string, class principal.Class) (tools []string, known bool)
+	StandingGrantForVersion(ctx context.Context, principalID, agentID, botVersionID, toolName, server string) (bool, error)
 }
 
 type OwnerToolAccessPolicy interface {
@@ -546,6 +552,13 @@ func (b *Broker) ClearReadCache() {
 	if b != nil && b.readCache != nil {
 		b.readCache.Clear()
 	}
+}
+
+func (b *Broker) InvalidateReadCacheDomains(ctx context.Context, domains ...string) int {
+	if b == nil || b.readCache == nil || len(domains) == 0 {
+		return 0
+	}
+	return b.readCache.InvalidateDomains(ctx, "", "", domains)
 }
 
 func (b *Broker) ReliefLimits() (WebOnlyLimits, TaintedLimits) {
@@ -1169,7 +1182,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 			return ToolResult{}, err
 		}
 	}
-	if err := b.enforceToolTier(&canonical, class, definition); err != nil {
+	if err := b.enforceToolTier(ctx, &canonical, class, definition); err != nil {
 		policyOutcome = PolicyOutcomeDeny
 		return ToolResult{}, err
 	}
@@ -2373,7 +2386,7 @@ func requestClass(request *ToolRequest) principal.Class {
 	return principal.ParseClass(string(request.PrincipalClass))
 }
 
-func (b *Broker) enforceToolTier(request *ToolRequest, class principal.Class, definition *tools.Definition) error {
+func (b *Broker) enforceToolTier(ctx context.Context, request *ToolRequest, class principal.Class, definition *tools.Definition) error {
 	if class == principal.ClassOwner {
 		if b.access == nil || request.AgentID == "" {
 			return nil
@@ -2400,7 +2413,13 @@ func (b *Broker) enforceToolTier(request *ToolRequest, class principal.Class, de
 	if b.access == nil {
 		return errorf(ResultToolTierDenied, "tool %q is not available to %s principals", request.ToolName, class)
 	}
-	ceiling, known := b.access.ToolCeiling(request.AgentID, class)
+	var ceiling []string
+	var known bool
+	if versioned, ok := b.access.(VersionedAccessPolicy); ok {
+		ceiling, known = versioned.ToolCeilingForVersion(ctx, request.AgentID, request.BotVersionID, class)
+	} else {
+		ceiling, known = b.access.ToolCeiling(request.AgentID, class)
+	}
 	if !known || !tools.ListedInCeiling(ceiling, request.ToolName, definition) {
 		return errorf(ResultToolTierDenied, "tool %q is not available to %s principals", request.ToolName, class)
 	}
@@ -2529,7 +2548,13 @@ func (b *Broker) standingGrant(ctx context.Context, slot *toolcall.Slot, call *a
 		}
 		callCtx, cancel := b.withCallDeadline(ctx, request.Deadline)
 		defer cancel()
-		active, err := b.access.StandingGrant(callCtx, request.PrincipalID, request.AgentID, request.ToolName, call.definition.Server)
+		var active bool
+		var err error
+		if versioned, ok := b.access.(VersionedAccessPolicy); ok {
+			active, err = versioned.StandingGrantForVersion(callCtx, request.PrincipalID, request.AgentID, request.BotVersionID, request.ToolName, call.definition.Server)
+		} else {
+			active, err = b.access.StandingGrant(callCtx, request.PrincipalID, request.AgentID, request.ToolName, call.definition.Server)
+		}
 		if err != nil {
 			return nil, err
 		}

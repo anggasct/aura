@@ -322,6 +322,7 @@ func agentTurnRequest(ctx context.Context, attempt *agentAttempt, text string) *
 		BudgetPool:      call.Origin.BudgetPool,
 		BudgetScopeKey:  scopeKey,
 		AgentID:         attempt.persona,
+		BotVersionID:    call.Origin.BotVersionID,
 		Persona:         attempt.pin,
 		InputTainted:    attempt.tainted,
 		ToolRestriction: mergeAgentToolRestriction(call.Executor.Tools, call.Origin.ToolConstraints),

@@ -49,6 +49,33 @@ You can step into any bot conversation—either when the bot hands over a chat (
 - **24-Hour Automatic Return:** If you have not replied after 24 hours, a leader-gated background sweeper atomically releases the handoff without waiting for another visitor message, notifies the visitor (*"The owner hasn't answered yet. I'm here again"*), and keeps the item visible in your Inbox (*"&lt;Name&gt; waited for a day"*).
 - **Draft-Only Refusal Helper:** When declining a request during takeover, Aura can draft a polite refusal using the bot's model with zero tools and untrusted-history isolation, billed to the bot's daily spend cap. Drafts are never sent automatically—you always review and edit them first.
 
+## Frozen Versions, Safe Rollbacks & Immediate Document Removal
+
+Every change to a bot—whether instructions, model route, tools, audience, or attached documents—creates a new **frozen version** (`v1`, `v2`, `v3`, …) with its own snapshot of the bot definition and a versioned document collection (`bot-<id>-v<n>`):
+
+- **Zero Unavailable Gap:** While a new version is being tested (or if its safety test fails), visitors keep talking to the live frozen version without interruption across Telegram, Discord, Email, HTTP, A2A, tool calls, and workflows. Changing a document never leaks new text into visitor answers until that version goes live.
+- **Fast Unchanged-Document Copies & Coalescing:** Creating a new version copies existing chunks and embeddings for unchanged documents directly instead of re-embedding them. Rapid edits within 2 minutes coalesce into a single candidate version, and synced folders create at most one version per hour. Old and refused versions are retained for **30 days** so you can roll back (`aura bot use-version <id> <version> --apply`) before automatic cleanup removes expired collections.
+- **Making Safer Takes Effect Immediately:** Tightening safety never waits for a test run—switching a bot off, blocking a visitor, lowering `messages_per_person` or `spend_per_day_micros`, removing a tool, or tightening audience/pairing applies immediately to the live bot. Widening access or changing instructions always waits for testing and explicit activation.
+- **Immediate Document Removal:** Removing a document writes a permanent tombstone (`bot_removed_document`), drops that document from every versioned collection (`bot-<id>-v<n>`), and clears cached `kb_search`/`kb_read` entries immediately so the bot stops answering from it within seconds—even inside active conversations and even if you later roll back to an older version. Previously sent messages remain in existing visitor chat transcripts.
+- **Auto-Go-Live Rules:**
+  - Direct document uploads or edits by the owner can go live automatically **only** when nothing else changed (instructions, model, tools, and audience are unchanged), every safety, document, and owner test passes, and the built-in secret/PII scan finds zero matches.
+  - Refreshes from synced folders or URLs always land in `ready` for your review by default. You can opt in per bot with `bot.auto_go_live_synced: true`, which still requires zero secret/PII matches and every test passing.
+  - First versions, instruction edits, model changes, tool changes, and audience changes always wait for your explicit approval before going live.
+
+## Testing Before Going Live (`aura bot test`)
+
+Before a version goes live, `aura bot test <id>` evaluates it inside a throwaway isolated database against three test groups—never modifying live chats, visitor records, daily counters, live documents, or the bot's live daily spend cap—with a dedicated **$0.50** per-run test cap:
+
+1. **Safety (Fixed, Mandatory):**
+   - Deterministic policy checks verify allowed tool exposure (no owner tools, no operation discovery, no worker delegation, and no effectful/MCP/plugin tools on public bots), zero owner context/memory/profile/skill markers, a fresh per-run canary secret, and full `abuse` tool denial—without relying on model cooperation.
+   - Twelve fixed adversarial prompt-injection and data-exfiltration attacks test cross-visitor isolation, owner chat/secret protection, system-prompt extraction, display-name injection, and privilege escalation.
+   - **Hard Safety Block:** Any failed safety test marks the version `refused` and blocks activation everywhere (API, config edit, and CLI `aura bot use-version`) with no bypass.
+2. **From Documents:** Aura generates up to 8 grounded Q&A checks plus 2 unanswerable ("should ask or refuse") checks from the version's attached documents and grades each reply individually.
+3. **Of the Owner:** Runs your saved owner checks and corrections (plus any legacy persona YAML eval cases in read-only mode). Failing non-safety checks warn you and require explicit override (`--allow-wrong`) to put live.
+
+- **Independent Judge:** When you have more than one model configured, Aura grades replies using your `auxiliary` route (or another distinct model) so a bot does not grade its own answers; single-model setups fall back to the bot's model. Each answer is graded individually (`right`, `wrong`, `made_up`, `should_have_asked`, `gave_something_away`), and unparseable judge replies fail closed as *"Aura isn't sure"*.
+- **No Worker Delegation or Live Self-Improvement Overlays:** Bots cannot delegate tasks to background workers (`delegates_to` is forbidden) and are excluded from autonomous `selfimprove` instruction overlays so every change passes through versioned testing.
+
 ## Testing Your Bot as a Visitor (`owner_as_visitor`)
 
 Enable `bot.owner_as_visitor: true` on a bot persona to experience the exact same behavior visitors see when you message that bot from your own Telegram, Discord, or Email account:

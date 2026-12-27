@@ -115,7 +115,7 @@ func TestResolveDefinitionPassesRequestedID(t *testing.T) {
 	executor := &Executor{}
 	resolver := &stubResolver{definition: auraagent.Definition{ID: "reviewer"}}
 	executor.agents = resolver
-	definition, err := executor.resolveDefinition(&turn.TurnRequest{AgentID: "reviewer"})
+	definition, _, err := executor.resolveDefinition(context.Background(), &turn.TurnRequest{AgentID: "reviewer"})
 	if err != nil {
 		t.Fatalf("resolveDefinition: %v", err)
 	}
@@ -125,7 +125,7 @@ func TestResolveDefinitionPassesRequestedID(t *testing.T) {
 	if resolver.resolved == nil || *resolver.resolved != "reviewer" {
 		t.Fatalf("preferID = %v, want reviewer", resolver.resolved)
 	}
-	if _, err := executor.resolveDefinition(&turn.TurnRequest{}); err != nil {
+	if _, _, err := executor.resolveDefinition(context.Background(), &turn.TurnRequest{}); err != nil {
 		t.Fatalf("default resolution: %v", err)
 	}
 	if resolver.resolved != nil {

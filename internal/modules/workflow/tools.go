@@ -184,6 +184,7 @@ func workflowToolAdapter(controller ToolController, call workflowToolCall) toolb
 			PrincipalID:    request.PrincipalID,
 			PrincipalClass: class,
 			AgentID:        request.AgentID,
+			BotVersionID:   request.BotVersionID,
 			Tainted:        request.Tainted,
 		}, args)
 		switch {

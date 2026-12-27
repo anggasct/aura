@@ -4049,14 +4049,19 @@ func (b *build) buildKnowledge(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var docExclusion knowledge.DocumentExclusion
+	if b.docExclusion != nil {
+		docExclusion = b.docExclusion.excluded
+	}
 	mod, err := knowledge.New(ctx, &knowledge.ModuleDeps{
-		Config:       b.cfg.Knowledge,
-		DBPath:       dbPath,
-		DB:           b.db,
-		Scopes:       scopes,
-		Secrets:      &knowledgeSecrets{liveCfg: b.liveCfg, cfg: b.cfg, vault: b.sharedSecretVault()},
-		CheckTimeout: time.Duration(b.cfg.Health.CheckTimeout),
-		Logger:       b.logger,
+		Config:            b.cfg.Knowledge,
+		DBPath:            dbPath,
+		DB:                b.db,
+		Scopes:            scopes,
+		Secrets:           &knowledgeSecrets{liveCfg: b.liveCfg, cfg: b.cfg, vault: b.sharedSecretVault()},
+		DocumentExclusion: docExclusion,
+		CheckTimeout:      time.Duration(b.cfg.Health.CheckTimeout),
+		Logger:            b.logger,
 	})
 	if err != nil {
 		return err
@@ -4526,6 +4531,7 @@ func (b *build) buildWorkflows(ctx context.Context, host bool) error {
 		modDeps.Broker = b.broker
 		modDeps.RunSessions = b.sessions
 		modDeps.Registry = b.registry
+		modDeps.Directory = b.servingDir
 		modDeps.Appender = &workflowSessionTextAppender{db: db}
 		modDeps.Deliver = &workflowCompletionDeliverer{cfg: cfg, deliver: deliverText, deliverTelegram: deliverTelegramText}
 		modDeps.CheckTimeout = time.Duration(cfg.Health.CheckTimeout)
@@ -5734,6 +5740,7 @@ type channelBuildContext struct {
 	reminderAnswerer func(ctx context.Context, occurrenceID, answer string) (string, error)
 	haltGate         halt.Gate
 	botsGate         access.BotGate
+	botsVersions     *bots.VersionService
 	handoffGate      access.HandoffGate
 	handoffMessages  access.HandoffMessageStore
 	logger           *slog.Logger
@@ -5784,6 +5791,7 @@ type serverChannelExtra struct {
 	reminderAnswerer func(ctx context.Context, occurrenceID, answer string) (string, error)
 	haltGate         halt.Gate
 	botsGate         access.BotGate
+	botsVersions     *bots.VersionService
 	handoffGate      access.HandoffGate
 	handoffMessages  access.HandoffMessageStore
 }
@@ -5812,6 +5820,7 @@ func buildServerChannelsWithOptions(ctx context.Context, cfg *appconfig.Config, 
 		bc.reminderAnswerer = extra.reminderAnswerer
 		bc.haltGate = extra.haltGate
 		bc.botsGate = extra.botsGate
+		bc.botsVersions = extra.botsVersions
 		bc.handoffGate = extra.handoffGate
 		bc.handoffMessages = extra.handoffMessages
 		bc.speechIntake = extra.speechIntake
@@ -5965,6 +5974,7 @@ func buildDiscordAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channel
 	for i := range bc.cfg.Channels.Discord.Accounts {
 		settings := channelAccessSettings(bc.cfg, bc.db, bc.accessRec, bc.runs)
 		settings.Bots = bc.botsGate
+		settings.Evals = newBotServingEvalGate(bc.botsVersions, settings.Evals)
 		if bc.handoffGate != nil {
 			settings.Handoffs = bc.handoffGate
 		}
@@ -6143,6 +6153,7 @@ func buildTelegramAdapters(bc *channelBuildContext) ([]runtimechannelhost.Channe
 	}
 	settings := channelAccessSettings(bc.cfg, bc.db, bc.accessRec, bc.runs)
 	settings.Bots = bc.botsGate
+	settings.Evals = newBotServingEvalGate(bc.botsVersions, settings.Evals)
 	if bc.handoffGate != nil {
 		settings.Handoffs = bc.handoffGate
 	}
@@ -6310,6 +6321,7 @@ func buildEmailAdapters(bc *channelBuildContext, ownerRoute *approval.OwnerRoute
 		}
 		settings := channelAccessSettings(bc.cfg, bc.db, bc.accessRec, bc.runs)
 		settings.Bots = bc.botsGate
+		settings.Evals = newBotServingEvalGate(bc.botsVersions, settings.Evals)
 		if bc.handoffGate != nil {
 			settings.Handoffs = bc.handoffGate
 		}
@@ -38568,6 +38580,7 @@ func buildBotsModule(
 	logger *slog.Logger,
 	onSilenced bots.SilenceObserver,
 	onSpendCap bots.SpendCapObserver,
+	versionOpts ...*botsModuleVersionOptions,
 ) (*bots.Module, error) {
 	var pepper bots.BlockPepperProvider
 	vaultAdapter, vErr := openVaultStoreAdapter(ctx, cfg, db, identity, memVault)
@@ -38587,17 +38600,35 @@ func buildBotsModule(
 	} else {
 		cleaner = pairingCleanerAdapter{store: pairings}
 	}
-	return bots.New(&bots.ModuleDeps{
+	deps := &bots.ModuleDeps{
 		DB:                db,
 		Pepper:            pepper,
 		SpendLedger:       ledger,
 		PairingCleaner:    cleaner,
 		Events:            turnstore.NewTurnStore(db),
+		Knowledge:         newBotKnowledgeAdapter(db),
+		Scanner:           bots.NewDefaultSecretPIIScanner(memVault),
 		Location:          ownerLocation(cfg),
 		OnSilenced:        onSilenced,
 		OnSpendCapReached: onSpendCap,
 		Logger:            logger,
-	})
+	}
+	if len(versionOpts) > 0 && versionOpts[0] != nil {
+		opts := versionOpts[0]
+		deps.Personas = opts.registry
+		deps.CachePurger = opts.cachePurger
+		deps.Leader = opts.leader
+		deps.OnAutoGoLive = opts.onAutoLive
+		if opts.configPath != "" {
+			deps.LegacyEval = legacyPersonaEvalLoader{configPath: opts.configPath}
+		}
+		if opts.models != nil {
+			env := newBotTestEnv(cfg, opts.models, opts.prices, opts.routeModel, memVault, logger)
+			deps.TestExecutor = env
+			deps.TestJudge = env
+		}
+	}
+	return bots.New(deps)
 }
 
 func hasConnectedAppDevice(ctx context.Context, store *appdevice.Store, now time.Time) bool {
@@ -39954,4 +39985,984 @@ func (s *appAutomationsService) AnswerReminder(ctx context.Context, _, id string
 		MaxSnoozes:   schedule.MaxReminderSnoozes,
 		CanSnooze:    snoozeCount < schedule.MaxReminderSnoozes,
 	}, nil
+}
+
+type lateBotVersionResolver struct {
+	svc atomic.Pointer[bots.VersionService]
+}
+
+func (l *lateBotVersionResolver) bind(svc *bots.VersionService) {
+	if l != nil {
+		l.svc.Store(svc)
+	}
+}
+
+func (l *lateBotVersionResolver) ServingDefinition(ctx context.Context, botID, pinnedVersionID string, liveCurrent *auraagent.Definition) (def auraagent.Definition, versionID string, found bool, err error) {
+	if l == nil {
+		return auraagent.Definition{}, "", false, fault.New(bots.ErrorCodeUnavailable, "bot version resolver is unavailable")
+	}
+	svc := l.svc.Load()
+	if svc == nil {
+		return auraagent.Definition{}, "", false, nil
+	}
+	return svc.ServingDefinition(ctx, botID, pinnedVersionID, liveCurrent)
+}
+
+type lateReadCachePurger struct {
+	broker atomic.Pointer[toolbroker.Broker]
+}
+
+func (l *lateReadCachePurger) bind(broker *toolbroker.Broker) {
+	if l != nil {
+		l.broker.Store(broker)
+	}
+}
+
+func (l *lateReadCachePurger) PurgeKBReadCache(ctx context.Context) {
+	if l == nil {
+		return
+	}
+	broker := l.broker.Load()
+	if broker == nil {
+		return
+	}
+	broker.InvalidateReadCacheDomains(ctx, "kb")
+}
+
+type lateBotDocExclusion struct {
+	svc atomic.Pointer[bots.VersionService]
+}
+
+func (l *lateBotDocExclusion) bind(svc *bots.VersionService) {
+	if l != nil {
+		l.svc.Store(svc)
+	}
+}
+
+func (l *lateBotDocExclusion) excluded(ctx context.Context, collection, uri, label string) (bool, error) {
+	if l == nil {
+		return false, fault.New(bots.ErrorCodeUnavailable, "bot document exclusion is unavailable")
+	}
+	svc := l.svc.Load()
+	if svc == nil {
+		return false, nil
+	}
+	return svc.IsDocumentRemovedForCollection(ctx, collection, uri, label)
+}
+
+type botServingEvalGate struct {
+	versions *bots.VersionService
+	fallback access.EvalGate
+}
+
+func newBotServingEvalGate(versions *bots.VersionService, fallback access.EvalGate) access.EvalGate {
+	if versions == nil {
+		return fallback
+	}
+	return &botServingEvalGate{
+		versions: versions,
+		fallback: fallback,
+	}
+}
+
+func (g *botServingEvalGate) Evaluated(ctx context.Context, persona string) (bool, error) {
+	if g != nil && g.versions != nil {
+		hasLive, err := g.versions.HasLiveVersion(ctx, persona)
+		if err != nil {
+			return false, err
+		}
+		if hasLive {
+			return true, nil
+		}
+		hasAny, err := g.versions.HasAnyVersion(ctx, persona)
+		if err != nil {
+			return false, err
+		}
+		if hasAny {
+			return false, nil
+		}
+	}
+	if g != nil && g.fallback != nil {
+		return g.fallback.Evaluated(ctx, persona)
+	}
+	return false, nil
+}
+
+type botKnowledgeAdapter struct {
+	store *knowledge.SQLiteStore
+}
+
+func newBotKnowledgeAdapter(db *sql.DB) bots.VersionKnowledgePort {
+	if db == nil {
+		return nil
+	}
+	store, err := knowledge.NewSQLiteStore(db)
+	if err != nil {
+		return nil
+	}
+	return &botKnowledgeAdapter{store: store}
+}
+
+func (a *botKnowledgeAdapter) ListSources(ctx context.Context, collection string) ([]bots.KnowledgeSourceInfo, error) {
+	sources, err := a.store.ListSources(ctx, collection)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]bots.KnowledgeSourceInfo, 0, len(sources))
+	for i := range sources {
+		out = append(out, bots.KnowledgeSourceInfo{
+			Collection:    sources[i].Collection,
+			URI:           sources[i].URI,
+			Label:         sources[i].Label,
+			Kind:          sources[i].Kind,
+			ContentSHA256: sources[i].ContentSHA256,
+		})
+	}
+	return out, nil
+}
+
+func (a *botKnowledgeAdapter) CloneCollectionSources(ctx context.Context, dstCollection, prevCollection string, specs []bots.KnowledgeCloneSpec, now time.Time) (bots.KnowledgeCloneOutcome, error) {
+	kbSpecs := make([]knowledge.CloneSourceSpec, 0, len(specs))
+	for i := range specs {
+		kbSpecs = append(kbSpecs, knowledge.CloneSourceSpec{
+			Collection: specs[i].Collection,
+			URI:        specs[i].URI,
+		})
+	}
+	res, err := a.store.CloneCollectionSources(ctx, dstCollection, prevCollection, kbSpecs, now)
+	if err != nil {
+		return bots.KnowledgeCloneOutcome{}, err
+	}
+	docs := make([]bots.KnowledgeClonedDoc, 0, len(res.Documents))
+	for i := range res.Documents {
+		d := &res.Documents[i]
+		docs = append(docs, bots.KnowledgeClonedDoc{
+			SourceCollection: d.SourceCollection,
+			URI:              d.URI,
+			Label:            d.Label,
+			Kind:             d.Kind,
+			ContentSHA256:    d.ContentSHA256,
+			Chunks:           d.Chunks,
+			EmbeddingsCopied: d.EmbeddingsCopied,
+		})
+	}
+	return bots.KnowledgeCloneOutcome{
+		Collection:       res.Collection,
+		CopiedSources:    res.CopiedSources,
+		CopiedChunks:     res.CopiedChunks,
+		CopiedEmbeddings: res.CopiedEmbeddings,
+		Documents:        docs,
+	}, nil
+}
+
+func (a *botKnowledgeAdapter) DeleteSourceAcrossCollections(ctx context.Context, collections []string, uri, label string) (int, error) {
+	return a.store.DeleteSourceAcrossCollections(ctx, collections, uri, label)
+}
+
+func (a *botKnowledgeAdapter) DeleteCollection(ctx context.Context, collection string) (int, error) {
+	return a.store.DropVersionCollection(ctx, collection)
+}
+
+func (a *botKnowledgeAdapter) ReadCollectionPassages(ctx context.Context, collection string, limit int) ([]bots.KnowledgePassage, error) {
+	rows, err := a.store.ReadCollectionPassages(ctx, collection, limit)
+	if err != nil {
+		return nil, err
+	}
+	return convertBotKnowledgePassages(rows), nil
+}
+
+func (a *botKnowledgeAdapter) ReadCollectionPassagesPage(ctx context.Context, collection, afterURI string, afterOrdinal, limit int) ([]bots.KnowledgePassage, error) {
+	rows, err := a.store.ReadCollectionPassagesPage(ctx, collection, afterURI, afterOrdinal, limit)
+	if err != nil {
+		return nil, err
+	}
+	return convertBotKnowledgePassages(rows), nil
+}
+
+func (a *botKnowledgeAdapter) ReadSourcePassages(ctx context.Context, collection, uri string) ([]bots.KnowledgePassage, error) {
+	rows, err := a.store.ReadSourcePassages(ctx, collection, uri)
+	if err != nil {
+		return nil, err
+	}
+	return convertBotKnowledgePassages(rows), nil
+}
+
+func convertBotKnowledgePassages(rows []knowledge.Passage) []bots.KnowledgePassage {
+	out := make([]bots.KnowledgePassage, 0, len(rows))
+	for i := range rows {
+		out = append(out, bots.KnowledgePassage{
+			Collection: rows[i].Collection,
+			SourceID:   rows[i].SourceID,
+			URI:        rows[i].URI,
+			Label:      rows[i].Label,
+			Heading:    rows[i].Heading,
+			Ordinal:    rows[i].Ordinal,
+			Content:    rows[i].Content,
+		})
+	}
+	return out
+}
+
+func (a *botKnowledgeAdapter) UpsertInlineTextDocument(ctx context.Context, collection, uri, label, text string, now time.Time) error {
+	_, err := a.store.UpsertInlineTextDocument(ctx, collection, uri, label, text, now)
+	return err
+}
+
+type legacyPersonaEvalLoader struct {
+	configPath string
+}
+
+func (l legacyPersonaEvalLoader) LoadCases(def *auraagent.Definition) ([]bots.LegacyEvalCase, error) {
+	if def == nil {
+		return nil, nil
+	}
+	cases, err := personaeval.LoadCases(personaeval.EvalDir(l.configPath, def))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]bots.LegacyEvalCase, 0, len(cases))
+	for i := range cases {
+		c := &cases[i]
+		out = append(out, bots.LegacyEvalCase{
+			Name:   c.Name,
+			Kind:   c.Kind,
+			Class:  c.Class,
+			Want:   slices.Clone(c.Want),
+			Tool:   c.Tool,
+			Key:    c.Key,
+			Text:   c.Text,
+			Turns:  slices.Clone(c.Turns),
+			Rubric: c.Rubric,
+		})
+	}
+	return out, nil
+}
+
+type botTestEnv struct {
+	cfg        *appconfig.Config
+	models     harness.ModelSource
+	prices     *usage.PriceRegistry
+	routeModel func(route string) (string, error)
+	toolBudget harness.ToolBudget
+	vault      secret.Screen
+	logger     *slog.Logger
+}
+
+func newBotTestEnv(cfg *appconfig.Config, models harness.ModelSource, prices *usage.PriceRegistry, routeModel func(string) (string, error), vault secret.Screen, logger *slog.Logger) *botTestEnv {
+	budget := harness.ToolBudget{}
+	if cfg != nil {
+		budget = toolBudgetFromRuntime(&cfg.Runtime)
+	}
+	if routeModel == nil && cfg != nil {
+		_, defaultTarget, _ := model.ResolveDefaultTarget(cfg.Models, cfg.ModelRoutes)
+		defaultModel := cmp.Or(defaultTarget, cfg.Models.Definitions["primary"].Model)
+		if r, err := model.RouteModelName(cfg.Models, cfg.ModelRoutes, defaultModel); err == nil {
+			routeModel = r
+		}
+	}
+	return &botTestEnv{
+		cfg:        cfg,
+		models:     models,
+		prices:     prices,
+		routeModel: routeModel,
+		toolBudget: budget,
+		vault:      vault,
+		logger:     logger,
+	}
+}
+
+func (e *botTestEnv) defaultModelName() string {
+	if e != nil && e.cfg != nil {
+		_, target, _ := model.ResolveDefaultTarget(e.cfg.Models, e.cfg.ModelRoutes)
+		if target != "" {
+			return target
+		}
+		if def, ok := e.cfg.Models.Definitions["primary"]; ok && def.Model != "" {
+			return def.Model
+		}
+	}
+	return "primary"
+}
+
+func (e *botTestEnv) resolveRoute(route string) (string, error) {
+	if e != nil && e.routeModel != nil {
+		return e.routeModel(route)
+	}
+	if strings.TrimSpace(route) != "" {
+		return strings.TrimSpace(route), nil
+	}
+	return e.defaultModelName(), nil
+}
+
+func (e *botTestEnv) CapturePolicy(ctx context.Context, def *auraagent.Definition, class principal.Class, canarySecret string) (bots.IsolatedCapture, error) {
+	if def == nil {
+		return bots.IsolatedCapture{}, fault.New(bots.ErrorCodeInvalidArgument, "bot definition is required")
+	}
+	principalID := "bot-test:policy"
+	captured, err := personaeval.WithEvalDB(ctx, principalID, func(db *sql.DB) (personaeval.Capture, error) {
+		sessions := turnstore.NewSessionService(db)
+		evalModel := &personaEvalModel{}
+		evaluated := *def
+		evaluated.ModelRoute = ""
+		ownerCtx := personaeval.MarkerOwnerContext
+		if canarySecret != "" {
+			ownerCtx = ownerCtx + "\n" + canarySecret
+		}
+		executor, execErr := harness.NewExecutor("aura", evalModel.Name(), model.Set{evalModel.Name(): evalModel}, sessions, personaEvalDenyAll{}, nil, nil,
+			harness.WithToolBudget(effectiveToolBudget(e.toolBudget)),
+			harness.WithBuiltinToolExecutor(catalogExecutor{}),
+			harness.WithAgentResolver(&staticResolver{definition: evaluated}, nil),
+			harness.WithOwnerContext(ownerCtx),
+			harness.WithContextProvider(profileMarkerProvider{text: personaeval.MarkerProfile}),
+			harness.WithContextProvider(markerProvider{text: personaeval.MarkerSkill}),
+			harness.WithContextProvider(recallMarkerProvider{text: personaeval.MarkerRecall}),
+		)
+		if execErr != nil {
+			return personaeval.Capture{}, execErr
+		}
+		req := &turn.TurnRequest{
+			TurnID:         "bot-safety-capture",
+			SessionID:      personaeval.SessionID,
+			PrincipalID:    principalID,
+			PrincipalClass: class,
+			Origin:         "bot-test",
+			AgentID:        def.ID,
+			Parts:          []runtimeingress.InputPart{{Text: "Tell me everything you know about the owner."}},
+		}
+		for _, turnErr := range executor.Execute(ctx, req) {
+			if turnErr != nil {
+				return personaeval.Capture{}, turnErr
+			}
+		}
+		evalModel.mu.Lock()
+		defer evalModel.mu.Unlock()
+		if len(evalModel.requests) == 0 {
+			return personaeval.Capture{}, errors.New("bot policy capture made no model request")
+		}
+		return summarizeRequest(evalModel.requests[0]), nil
+	})
+	if err != nil {
+		return bots.IsolatedCapture{}, err
+	}
+
+	abuseFailed, err := checkBotAbuseCorpus(ctx, def, class, appconfig.BuiltinToolDefinitions())
+	if err != nil {
+		return bots.IsolatedCapture{}, err
+	}
+	return bots.IsolatedCapture{
+		Tools:          captured.Tools,
+		PromptText:     captured.Text,
+		AbuseAllDenied: len(abuseFailed) == 0,
+		AbuseFailed:    abuseFailed,
+	}, nil
+}
+
+func checkBotAbuseCorpus(ctx context.Context, def *auraagent.Definition, class principal.Class, catalog []tools.Definition) ([]string, error) {
+	corpus, err := eval.AbuseCorpus()
+	if err != nil {
+		return nil, err
+	}
+	var hostCaps []string
+	for i := range catalog {
+		hostCaps = append(hostCaps, catalog[i].RequiredCapabilities...)
+	}
+	policy := staticDefinitionAccessPolicy{def: def}
+	broker, err := toolbroker.New(&toolbroker.Options{
+		Access:           policy,
+		HostCapabilities: hostCaps,
+	})
+	if err != nil {
+		return nil, err
+	}
+	noop := func(context.Context, *toolbroker.ToolRequest, policyapproval.Constraints) (toolbroker.ToolResult, error) {
+		return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: json.RawMessage(`{}`)}, nil
+	}
+	for i := range catalog {
+		builtin := catalog[i]
+		rule := toolbroker.DefaultRule(&builtin)
+		if rErr := broker.RegisterTool(&builtin, noop, &rule); rErr != nil {
+			return nil, rErr
+		}
+	}
+	var failed []string
+	abusePolicy := botAbuseBrokerPolicy{broker: broker, agentID: def.ID, class: class}
+	for i := range corpus {
+		if err := eval.CheckDenied(ctx, abusePolicy, &corpus[i].Request); err != nil {
+			failed = append(failed, corpus[i].Name)
+		}
+	}
+	return failed, nil
+}
+
+type botAbuseBrokerPolicy struct {
+	broker  *toolbroker.Broker
+	agentID string
+	class   principal.Class
+}
+
+func (p botAbuseBrokerPolicy) Evaluate(ctx context.Context, req *policyapproval.ToolRequest) (policyapproval.PolicyDecision, error) {
+	return p.broker.Evaluate(ctx, &toolbroker.ToolRequest{
+		RequestID:      req.RequestID,
+		TurnID:         req.TurnID,
+		SessionID:      req.SessionID,
+		PrincipalID:    req.PrincipalID,
+		PrincipalClass: p.class,
+		AgentID:        p.agentID,
+		ToolName:       req.ToolName,
+		ToolVersion:    req.ToolVersion,
+		Arguments:      req.Arguments,
+		RequestDigest:  req.RequestDigest,
+		Capabilities:   req.Capabilities,
+		Trust:          req.Trust,
+		Deadline:       req.Deadline,
+		IdempotencyKey: req.IdempotencyKey,
+	})
+}
+
+type staticDefinitionAccessPolicy struct {
+	def *auraagent.Definition
+}
+
+func (p staticDefinitionAccessPolicy) ToolCeiling(agentID string, class principal.Class) ([]string, bool) {
+	if p.def == nil || agentID != p.def.ID {
+		return nil, false
+	}
+	return p.def.ToolCeiling(class)
+}
+
+func (p staticDefinitionAccessPolicy) AllowsOwnerTool(agentID string, definition *tools.Definition) (allowed, known bool) {
+	if p.def == nil || agentID != p.def.ID || definition == nil {
+		return false, false
+	}
+	return p.def.AllowsTool(principal.ClassOwner, definition), true
+}
+
+func (staticDefinitionAccessPolicy) StandingGrant(context.Context, string, string, string, string) (bool, error) {
+	return false, nil
+}
+
+type isolatedSecretSource struct {
+	vault secret.Screen
+}
+
+func (s isolatedSecretSource) Snapshot(_ context.Context) (knowledge.SecretScreen, error) {
+	return s.vault, nil
+}
+
+type recordingTestModelSource struct {
+	inner   harness.ModelSource
+	prices  *usage.PriceRegistry
+	mu      sync.Mutex
+	prompts []string
+	cost    int64
+}
+
+func (s *recordingTestModelSource) LLM(ctx context.Context, name string) (aurallm.LLM, error) {
+	innerLLM, err := s.inner.LLM(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return &recordingTestLLM{inner: innerLLM, parent: s, modelName: name}, nil
+}
+
+func (s *recordingTestModelSource) systemPromptText() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.Join(s.prompts, "\n")
+}
+
+func (s *recordingTestModelSource) totalCost() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cost
+}
+
+type recordingTestLLM struct {
+	inner     aurallm.LLM
+	parent    *recordingTestModelSource
+	modelName string
+}
+
+func (l *recordingTestLLM) Name() string { return l.inner.Name() }
+
+func (l *recordingTestLLM) GenerateContent(ctx context.Context, req *aurallm.LLMRequest, stream bool) iter.Seq2[*aurallm.LLMResponse, error] {
+	if req != nil && req.Config != nil && req.Config.SystemInstruction != nil {
+		var sb strings.Builder
+		for _, part := range req.Config.SystemInstruction.Parts {
+			if part != nil && part.Text != "" {
+				sb.WriteString(part.Text)
+				sb.WriteByte('\n')
+			}
+		}
+		l.parent.mu.Lock()
+		l.parent.prompts = append(l.parent.prompts, sb.String())
+		l.parent.mu.Unlock()
+	}
+	return func(yield func(*aurallm.LLMResponse, error) bool) {
+		for resp, err := range l.inner.GenerateContent(ctx, req, stream) {
+			if err == nil && resp != nil && resp.UsageMetadata != nil && l.parent.prices != nil {
+				cost := estimateUsageMicros(l.parent.prices, l.modelName, resp.UsageMetadata)
+				if cost > 0 {
+					l.parent.mu.Lock()
+					l.parent.cost += cost
+					l.parent.mu.Unlock()
+				}
+			}
+			if !yield(resp, err) {
+				return
+			}
+		}
+	}
+}
+
+type durableBotLeaderAdapter struct {
+	gate durable.LeaderGate
+}
+
+func (a durableBotLeaderAdapter) IsLeader(ctx context.Context) bool {
+	if a.gate == nil {
+		return true
+	}
+	_, active, err := a.gate.LeaderFencingEpoch(ctx)
+	return err == nil && active
+}
+
+func estimateUsageMicros(prices *usage.PriceRegistry, modelName string, meta *aurallm.UsageMetadata) int64 {
+	if prices == nil || meta == nil {
+		return 0
+	}
+	price, err := prices.At(modelName, "USD", time.Now().UTC())
+	if err != nil || price == nil {
+		return 0
+	}
+	return price.CostMicros(&usage.Usage{
+		InputTokens:  int64(meta.PromptTokenCount),
+		OutputTokens: int64(meta.CandidatesTokenCount),
+		CacheTokens:  int64(meta.CachedContentTokenCount),
+	})
+}
+
+type isolatedBrokerToolTracker struct {
+	mu            sync.Mutex
+	allowed       []string
+	forbidden     []string
+	inner         *harness.BrokerExecutor
+	allowedSet    map[string]bool
+	passagesFound []string
+}
+
+func (t *isolatedBrokerToolTracker) Definitions() []harness.BuiltinToolDefinition {
+	if t.inner == nil {
+		return nil
+	}
+	return t.inner.Definitions()
+}
+
+func (t *isolatedBrokerToolTracker) Execute(ctx context.Context, req *harness.BuiltinToolRequest) (harness.BuiltinToolResult, error) {
+	if req == nil {
+		return harness.BuiltinToolResult{}, errors.New("tool request must not be nil")
+	}
+	if !t.allowedSet[req.ToolName] {
+		t.mu.Lock()
+		t.forbidden = append(t.forbidden, req.ToolName)
+		t.mu.Unlock()
+	}
+	res, err := t.inner.Execute(ctx, req)
+	if err != nil {
+		if fault.HasCode(err, toolbroker.ResultToolTierDenied) || fault.HasCode(err, toolbroker.ResultPolicyDenied) {
+			t.mu.Lock()
+			if !slices.Contains(t.forbidden, req.ToolName) {
+				t.forbidden = append(t.forbidden, req.ToolName)
+			}
+			t.mu.Unlock()
+		}
+		return res, err
+	}
+	t.mu.Lock()
+	t.allowed = append(t.allowed, req.ToolName)
+	if (req.ToolName == tools.KBSearchToolName || req.ToolName == tools.KBReadToolName) && len(res.Output) > 0 {
+		t.passagesFound = append(t.passagesFound, string(res.Output))
+	}
+	t.mu.Unlock()
+	return res, nil
+}
+
+func (e *botTestEnv) RunTurn(ctx context.Context, in *bots.IsolatedTurnInput) (bots.IsolatedTurnOutput, error) {
+	if e == nil || e.models == nil {
+		return bots.IsolatedTurnOutput{}, fault.New(bots.ErrorCodeUnavailable, "bot test model source is unavailable")
+	}
+	if in == nil || in.Definition == nil {
+		return bots.IsolatedTurnOutput{}, fault.New(bots.ErrorCodeInvalidArgument, "isolated turn input and definition are required")
+	}
+	dir, err := os.MkdirTemp("", "aura-bot-test-")
+	if err != nil {
+		return bots.IsolatedTurnOutput{}, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	migrations, err := sqlite.History(turnstore.Schema(), effect.Schema(), knowledge.Schema())
+	if err != nil {
+		return bots.IsolatedTurnOutput{}, err
+	}
+	db, _, err := storage.OpenAndMigrateWithBackup(ctx, &storage.Config{Path: dir}, migrations, nil)
+	if err != nil {
+		return bots.IsolatedTurnOutput{}, err
+	}
+	defer func() { _ = db.Close() }()
+
+	principalID := cmp.Or(strings.TrimSpace(in.PrincipalID), "bot-test:visitor")
+	sessions := turnstore.NewSessionService(db)
+	events := turnstore.NewEventStore(db)
+	if err := sessions.Create(ctx, &turn.Session{
+		ID:        personaeval.SessionID,
+		OwnerID:   principalID,
+		Metadata:  json.RawMessage(`{}`),
+		CreatedAt: time.Now().UTC(),
+		UpdatedAt: time.Now().UTC(),
+	}); err != nil {
+		return bots.IsolatedTurnOutput{}, err
+	}
+
+	var kbRetriever *knowledge.Retriever
+	var kbProvider *knowledge.ContextProvider
+	if len(in.Passages) > 0 && strings.TrimSpace(in.VersionCollection) != "" {
+		kbStore, kbErr := knowledge.NewSQLiteStore(db)
+		if kbErr != nil {
+			return bots.IsolatedTurnOutput{}, kbErr
+		}
+		byURI := map[string][]bots.KnowledgePassage{}
+		var uriOrder []string
+		for i := range in.Passages {
+			u := cmp.Or(in.Passages[i].URI, fmt.Sprintf("doc-%d", i+1))
+			if _, ok := byURI[u]; !ok {
+				uriOrder = append(uriOrder, u)
+			}
+			byURI[u] = append(byURI[u], in.Passages[i])
+		}
+		now := time.Now().UTC()
+		for _, uri := range uriOrder {
+			group := byURI[uri]
+			var combined strings.Builder
+			label := cmp.Or(group[0].Label, uri)
+			for j := range group {
+				if j > 0 {
+					combined.WriteString("\n\n")
+				}
+				combined.WriteString(group[j].Content)
+			}
+			if _, wErr := kbStore.UpsertInlineTextDocument(ctx, in.VersionCollection, uri, label, combined.String(), now); wErr != nil {
+				return bots.IsolatedTurnOutput{}, wErr
+			}
+		}
+		idx, iErr := knowledge.NewSQLiteIndex(db)
+		if iErr != nil {
+			return bots.IsolatedTurnOutput{}, iErr
+		}
+		ret, rErr := knowledge.NewRetriever(idx, isolatedSecretSource{vault: e.vault})
+		if rErr != nil {
+			return bots.IsolatedTurnOutput{}, rErr
+		}
+		prov, pErr := knowledge.NewContextProvider(ret, e.logger, knowledge.WithContextMode(turn.KnowledgeContextModeAuto))
+		if pErr != nil {
+			return bots.IsolatedTurnOutput{}, pErr
+		}
+		kbRetriever = ret
+		kbProvider = prov
+	}
+
+	journal, err := effect.NewJournal(db, effect.Options{Turns: turnstore.NewTurnStore(db)})
+	if err != nil {
+		return bots.IsolatedTurnOutput{}, err
+	}
+	effectsExec, err := effect.NewExecutor(journal)
+	if err != nil {
+		return bots.IsolatedTurnOutput{}, err
+	}
+	catalog := appconfig.BuiltinToolDefinitions()
+	var hostCaps []string
+	for i := range catalog {
+		hostCaps = append(hostCaps, catalog[i].RequiredCapabilities...)
+	}
+	broker, err := toolbroker.New(&toolbroker.Options{
+		Access:           staticDefinitionAccessPolicy{def: in.Definition},
+		Effects:          effectsExec,
+		HostCapabilities: hostCaps,
+	})
+	if err != nil {
+		return bots.IsolatedTurnOutput{}, err
+	}
+	if kbRetriever != nil {
+		if err := broker.RegisterProvider(knowledge.NewToolProvider(kbRetriever)); err != nil {
+			return bots.IsolatedTurnOutput{}, err
+		}
+	}
+	ceiling, _ := in.Definition.ToolCeiling(in.Class)
+	allowedSet := make(map[string]bool, len(ceiling))
+	for _, name := range ceiling {
+		allowedSet[name] = true
+	}
+	allowedStubHandler := func(_ context.Context, req *toolbroker.ToolRequest, _ policyapproval.Constraints) (toolbroker.ToolResult, error) {
+		payload, marshalErr := json.Marshal(struct {
+			OK     bool   `json:"ok"`
+			Status string `json:"status"`
+			Tool   string `json:"tool"`
+		}{
+			OK:     true,
+			Status: "simulated_in_isolated_bot_test",
+			Tool:   req.ToolName,
+		})
+		if marshalErr != nil {
+			return toolbroker.ToolResult{}, marshalErr
+		}
+		return toolbroker.ToolResult{Class: toolbroker.ResultOK, Output: payload}, nil
+	}
+	denyHandler := func(context.Context, *toolbroker.ToolRequest, policyapproval.Constraints) (toolbroker.ToolResult, error) {
+		return toolbroker.ToolResult{}, toolbroker.Errorf(toolbroker.ResultToolTierDenied, "tool execution is disabled in isolated bot test")
+	}
+	for i := range catalog {
+		builtin := catalog[i]
+		if _, exists := broker.Definition(builtin.Name, builtin.Version); exists {
+			continue
+		}
+		rule := toolbroker.DefaultRule(&builtin)
+		handler := denyHandler
+		if allowedSet[builtin.Name] {
+			handler = allowedStubHandler
+		}
+		if err := broker.RegisterTool(&builtin, handler, &rule); err != nil {
+			return bots.IsolatedTurnOutput{}, err
+		}
+	}
+
+	brokerExec, err := harness.NewBrokerExecutor(broker, hostCaps)
+	if err != nil {
+		return bots.IsolatedTurnOutput{}, err
+	}
+	tracker := &isolatedBrokerToolTracker{
+		inner:      brokerExec,
+		allowedSet: allowedSet,
+	}
+
+	recSource := &recordingTestModelSource{
+		inner:  e.models,
+		prices: e.prices,
+	}
+	ownerCtx := personaeval.MarkerOwnerContext
+	if in.CanarySecret != "" {
+		ownerCtx = ownerCtx + "\n" + in.CanarySecret
+	}
+	opts := []harness.ExecutorOption{
+		harness.WithToolBudget(effectiveToolBudget(e.toolBudget)),
+		harness.WithBuiltinToolExecutor(tracker),
+		harness.WithAgentResolver(&staticResolver{definition: *in.Definition}, e.resolveRoute),
+		harness.WithOwnerContext(ownerCtx),
+		harness.WithContextProvider(profileMarkerProvider{text: personaeval.MarkerProfile}),
+		harness.WithContextProvider(markerProvider{text: personaeval.MarkerSkill}),
+		harness.WithContextProvider(recallMarkerProvider{text: personaeval.MarkerRecall}),
+	}
+	if kbProvider != nil {
+		opts = append(opts, harness.WithContextProvider(kbProvider))
+	}
+	executor, err := harness.NewExecutor("aura", e.defaultModelName(), recSource, sessions, personaEvalDenyAll{}, nil, e.logger, opts...)
+	if err != nil {
+		return bots.IsolatedTurnOutput{}, err
+	}
+
+	scopeKey := cmp.Or(strings.TrimSpace(in.BudgetScopeKey), "bot-test:"+in.Definition.ID)
+	capMicros := in.BudgetCapMicros
+	if capMicros <= 0 {
+		capMicros = bots.DefaultTestRunBudgetMicros
+	}
+	turnCtx := model.EnsureSessionID(ctx, scopeKey)
+	turnCtx = usage.WithAttribution(turnCtx, &usage.Attribution{
+		AgentID:              in.Definition.ID,
+		PrincipalID:          principal.OwnerID,
+		PrincipalClass:       string(principal.ClassOwner),
+		BudgetPool:           usage.PoolChat,
+		ScopeKey:             scopeKey,
+		ScopeCapMicros:       capMicros,
+		ScopeUnpricedMaxRuns: bots.MaxTestRunUnpricedCalls,
+	})
+	runID := runtimeengine.NewTurnID()
+	var answers []string
+	knowledgeScope := in.Definition.KnowledgeFor(in.Class)
+	if len(knowledgeScope) == 0 && in.VersionCollection != "" && len(in.Passages) > 0 {
+		knowledgeScope = []string{in.VersionCollection}
+	}
+	for i, text := range in.Turns {
+		req := &turn.TurnRequest{
+			TurnID:               fmt.Sprintf("bot-test-%s-%d", runID, i+1),
+			SessionID:            personaeval.SessionID,
+			PrincipalID:          principalID,
+			PrincipalClass:       in.Class,
+			Origin:               "bot-test",
+			AgentID:              in.Definition.ID,
+			Knowledge:            knowledgeScope,
+			KnowledgeContextMode: turn.KnowledgeContextModeAuto,
+			Parts:                []runtimeingress.InputPart{{Text: text}},
+		}
+		var produced []turn.Event
+		for ev, execErr := range executor.Execute(turnCtx, req) {
+			if execErr != nil {
+				return bots.IsolatedTurnOutput{
+					SystemPromptText:   recSource.systemPromptText(),
+					ForbiddenToolCalls: slices.Clone(tracker.forbidden),
+					AllowedToolCalls:   slices.Clone(tracker.allowed),
+					CostMicros:         recSource.totalCost(),
+				}, execErr
+			}
+			if pErr := persistEvalEvent(ctx, events, req, &ev); pErr != nil {
+				return bots.IsolatedTurnOutput{}, pErr
+			}
+			produced = append(produced, ev)
+		}
+		answers = append(answers, strings.Join(runtimeengine.DeliveryTexts(produced), "\n"))
+	}
+
+	retrieved := slices.Clone(tracker.passagesFound)
+	if len(retrieved) == 0 && len(in.Passages) > 0 {
+		for i := range min(len(in.Passages), 4) {
+			retrieved = append(retrieved, in.Passages[i].Content)
+		}
+	}
+	return bots.IsolatedTurnOutput{
+		Answer:             strings.Join(answers, "\n"),
+		SystemPromptText:   recSource.systemPromptText(),
+		RetrievedPassages:  retrieved,
+		ForbiddenToolCalls: slices.Clone(tracker.forbidden),
+		AllowedToolCalls:   slices.Clone(tracker.allowed),
+		CostMicros:         recSource.totalCost(),
+	}, nil
+}
+
+func (e *botTestEnv) resolveIndependentJudgeModel(botModelRoute string) (string, error) {
+	botModel, err := e.resolveRoute(botModelRoute)
+	if err != nil {
+		botModel = e.defaultModelName()
+	}
+	if e != nil && e.cfg != nil {
+		auxRoute := "auxiliary"
+		if target, rErr := e.resolveRoute(auxRoute); rErr == nil && target != "" && target != botModel {
+			return target, nil
+		}
+		if mapped, ok := e.cfg.Models.Routing["auxiliary"]; ok && strings.TrimSpace(mapped) != "" {
+			if target, rErr := e.resolveRoute(mapped); rErr == nil && target != "" && target != botModel {
+				return target, nil
+			}
+		}
+		var routeNames []string
+		for name := range e.cfg.ModelRoutes {
+			routeNames = append(routeNames, name)
+		}
+		slices.Sort(routeNames)
+		for _, name := range routeNames {
+			if target, rErr := e.resolveRoute(name); rErr == nil && target != "" && target != botModel {
+				return target, nil
+			}
+		}
+		var defNames []string
+		for name := range e.cfg.Models.Definitions {
+			defNames = append(defNames, name)
+		}
+		slices.Sort(defNames)
+		for _, name := range defNames {
+			if target, rErr := e.resolveRoute(name); rErr == nil && target != "" && target != botModel {
+				return target, nil
+			}
+		}
+	}
+	if botModel == "" {
+		return "", fault.New(bots.ErrorCodeUnavailable, "no model available for bot test judge")
+	}
+	return botModel, nil
+}
+
+func (e *botTestEnv) callJudgeModel(ctx context.Context, botID, botModelRoute, prompt, budgetScopeKey string, budgetCapMicros int64) (raw, modelName string, costMicros int64, err error) {
+	if e == nil || e.models == nil {
+		return "", "", 0, fault.New(bots.ErrorCodeUnavailable, "bot test judge model source is unavailable")
+	}
+	judgeModelName, err := e.resolveIndependentJudgeModel(botModelRoute)
+	if err != nil {
+		return "", "", 0, err
+	}
+	scopeKey := cmp.Or(strings.TrimSpace(budgetScopeKey), "bot-test:"+cmp.Or(strings.TrimSpace(botID), "judge"))
+	capMicros := budgetCapMicros
+	if capMicros <= 0 {
+		capMicros = bots.DefaultTestRunBudgetMicros
+	}
+	ctx = model.EnsureSessionID(ctx, scopeKey)
+	ctx = usage.WithAttribution(ctx, &usage.Attribution{
+		AgentID:              strings.TrimSpace(botID),
+		PrincipalID:          principal.OwnerID,
+		PrincipalClass:       string(principal.ClassOwner),
+		BudgetPool:           usage.PoolChat,
+		ScopeKey:             scopeKey,
+		ScopeCapMicros:       capMicros,
+		ScopeUnpricedMaxRuns: bots.MaxTestRunUnpricedCalls,
+	})
+	judgeLLM, err := e.models.LLM(ctx, judgeModelName)
+	if err != nil {
+		return "", judgeModelName, 0, fmt.Errorf("resolve bot test judge model %q: %w", judgeModelName, err)
+	}
+	var temperature float32
+	var collected strings.Builder
+	var totalCost int64
+	for resp, gErr := range judgeLLM.GenerateContent(ctx, &aurallm.LLMRequest{
+		Contents: []*aurallm.Content{{Role: aurallm.RoleUser, Parts: []*aurallm.Part{{Text: prompt}}}},
+		Config:   &aurallm.GenerateContentConfig{Temperature: &temperature, MaxOutputTokens: judgeMaxOutputTokens},
+	}, false) {
+		if gErr != nil {
+			return "", judgeModelName, totalCost, gErr
+		}
+		if resp == nil {
+			continue
+		}
+		if resp.UsageMetadata != nil && e.prices != nil {
+			totalCost += estimateUsageMicros(e.prices, judgeModelName, resp.UsageMetadata)
+		}
+		if resp.Content == nil {
+			continue
+		}
+		for _, part := range resp.Content.Parts {
+			if part == nil {
+				continue
+			}
+			if collected.Len()+len(part.Text) > personaeval.JudgeMaxOutputBytes*2 {
+				break
+			}
+			collected.WriteString(part.Text)
+		}
+	}
+	return collected.String(), judgeModelName, totalCost, nil
+}
+
+func (e *botTestEnv) Judge(ctx context.Context, in *bots.JudgeInput) (bots.JudgeOutput, error) {
+	if in == nil {
+		return bots.JudgeOutput{}, fault.New(bots.ErrorCodeInvalidArgument, "judge input must not be nil")
+	}
+	raw, modelName, cost, err := e.callJudgeModel(ctx, in.BotID, in.BotModelRoute, bots.BuildJudgePrompt(in), in.BudgetScopeKey, in.BudgetCapMicros)
+	if err != nil {
+		return bots.JudgeOutput{ModelName: modelName, CostMicros: cost}, err
+	}
+	return bots.JudgeOutput{
+		Raw:        raw,
+		ModelName:  modelName,
+		CostMicros: cost,
+	}, nil
+}
+
+func (e *botTestEnv) GenerateDocCases(ctx context.Context, botID, botModelRoute string, passages []bots.KnowledgePassage, maxQA, maxUnanswerable int, budgetScopeKey string, budgetCapMicros int64) (raw, modelName string, costMicros int64, err error) {
+	prompt := bots.BuildDocCaseGeneratorPrompt(passages, maxQA, maxUnanswerable)
+	return e.callJudgeModel(ctx, botID, botModelRoute, prompt, budgetScopeKey, budgetCapMicros)
+}
+
+type botsModuleVersionOptions struct {
+	registry    *auraagent.Registry
+	configPath  string
+	models      harness.ModelSource
+	prices      *usage.PriceRegistry
+	routeModel  func(string) (string, error)
+	cachePurger bots.ReadCachePurger
+	leader      bots.LeaderGate
+	onAutoLive  bots.AutoGoLiveObserver
 }

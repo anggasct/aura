@@ -111,6 +111,10 @@ type AgentResolver interface {
 	Resolve(required []string, preferID *string) (auraagent.Definition, error)
 }
 
+type TurnAgentResolver interface {
+	ResolveForTurn(ctx context.Context, req *turn.TurnRequest) (auraagent.Definition, string, error)
+}
+
 func NewExecutor(appName, modelName string, models ModelSource, sessions SessionPort, broker turn.ToolBroker, tools []Tool, logger *slog.Logger, opts ...ExecutorOption) (*Executor, error) {
 	if appName == "" {
 		return nil, invalidArgument("app name must not be empty")
@@ -393,7 +397,7 @@ func (x *Executor) now() time.Time {
 
 func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2[turn.Event, error] {
 	return func(yield func(turn.Event, error) bool) {
-		definition, err := x.resolveDefinition(req)
+		definition, resolvedBotVersionID, err := x.resolveDefinition(ctx, req)
 		if err != nil {
 			yield(turn.Event{}, err)
 			return
@@ -403,6 +407,15 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 			return
 		}
 		execReq := *req
+		if execReq.BotVersionID == "" && resolvedBotVersionID != "" {
+			execReq.BotVersionID = resolvedBotVersionID
+		}
+		if resolvedBotVersionID != "" && execReq.PrincipalClass != "" && execReq.PrincipalClass != principal.ClassOwner && !execReq.WebOnly {
+			execReq.Knowledge = definition.KnowledgeFor(execReq.PrincipalClass)
+			if definition.KnowledgeContextMode != "" {
+				execReq.KnowledgeContextMode = definition.KnowledgeContextMode
+			}
+		}
 		if x.projectResolver != nil {
 			resolvedTarget, ok, pErr := x.projectResolver.ResolveTurnProject(ctx, &execReq)
 			if pErr != nil {
@@ -893,9 +906,16 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 	}
 }
 
-func (x *Executor) resolveDefinition(req *turn.TurnRequest) (auraagent.Definition, error) {
+func (x *Executor) resolveDefinition(ctx context.Context, req *turn.TurnRequest) (auraagent.Definition, string, error) {
 	if x.agents == nil {
-		return auraagent.Definition{}, nil
+		return auraagent.Definition{}, "", nil
+	}
+	if turnResolver, ok := x.agents.(TurnAgentResolver); ok {
+		definition, versionID, err := turnResolver.ResolveForTurn(ctx, req)
+		if err != nil {
+			return auraagent.Definition{}, "", fmt.Errorf("resolve agent definition: %w", err)
+		}
+		return definition, versionID, nil
 	}
 	var prefer *string
 	if req.AgentID != "" {
@@ -903,9 +923,9 @@ func (x *Executor) resolveDefinition(req *turn.TurnRequest) (auraagent.Definitio
 	}
 	definition, err := x.agents.Resolve(nil, prefer)
 	if err != nil {
-		return auraagent.Definition{}, fmt.Errorf("resolve agent definition: %w", err)
+		return auraagent.Definition{}, "", fmt.Errorf("resolve agent definition: %w", err)
 	}
-	return definition, nil
+	return definition, "", nil
 }
 
 func (x *Executor) checkPersonaPin(req *turn.TurnRequest, definition *auraagent.Definition) error {
@@ -1232,6 +1252,7 @@ func (x *Executor) executeBuiltinToolWithApproval(callCtx context.Context, meta 
 		PrincipalID:         meta.UserID,
 		PrincipalClass:      access.class,
 		AgentID:             access.agentID,
+		BotVersionID:        access.botVersionID,
 		Knowledge:           slices.Clone(access.knowledge),
 		Origin:              access.origin,
 		ReplyContext:        slices.Clone(access.replyContext),

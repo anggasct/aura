@@ -1054,6 +1054,10 @@ type build struct {
 	liveVoiceRouter  *discordLiveVoiceRouter
 
 	registry             *auraagent.Registry
+	servingDir           *auraagent.ServingDirectory
+	botVersionResolver   *lateBotVersionResolver
+	readCachePurger      *lateReadCachePurger
+	docExclusion         *lateBotDocExclusion
 	sessions             turnstore.SessionService
 	events               turnstore.EventStore
 	taintRecorder        *telemetry.TaintRecorder
@@ -1770,6 +1774,10 @@ func (b *build) buildKernel(ctx context.Context) error {
 		return err
 	}
 	b.registry = registry
+	b.botVersionResolver = &lateBotVersionResolver{}
+	b.readCachePurger = &lateReadCachePurger{}
+	b.docExclusion = &lateBotDocExclusion{}
+	b.servingDir = auraagent.NewServingDirectory(registry, b.botVersionResolver)
 	b.sessions = turnstore.NewSessionService(b.db)
 	b.events = turnstore.NewEventStore(b.db)
 	b.liveEvents = turn.NewEventBus(b.logger)
@@ -1977,6 +1985,9 @@ func (b *build) buildKernel(ctx context.Context) error {
 			return err
 		}
 		b.broker = broker
+		if b.readCachePurger != nil {
+			b.readCachePurger.bind(broker)
+		}
 		b.builtin = builtin
 		b.artifacts = artifacts
 	}
@@ -2075,7 +2086,7 @@ func (b *build) buildKernel(ctx context.Context) error {
 	b.effortObserver = effortObserver
 	b.execOpts = append(b.execOpts,
 		harness.WithBudgetLedger(b.ledger, "primary"),
-		harness.WithAgentResolver(registry, routeModel),
+		harness.WithAgentResolver(b.servingDir, routeModel),
 		harness.WithModelDefinitionResolver(routeModelDef),
 		harness.WithAdaptiveModelResolver(adaptiveModelResolver(b.cfg, b.liveCfg, b.liveStrictSecretSource(), b.models, routeModel, b.logger, adaptiveObserver, effortObserver, b.privacyLiveCfg, b.privacyStats, func(ctx context.Context, class string, count int) {
 			privacyRecorder.RecordScrubReplacements(ctx, class, count)
@@ -2093,7 +2104,11 @@ func (b *build) buildKernel(ctx context.Context) error {
 		harness.WithBotBudgetResolver(ownerLocation(b.cfg), func(ctx context.Context, botID string, now time.Time) (int64, int) {
 			if b.server != nil && b.server.botsMod != nil && b.server.botsMod.Service() != nil {
 				baseSpend := auraagent.DefaultBotSpendPerDayMicros
-				if def, ok := registry.Lookup(botID); ok {
+				if b.servingDir != nil {
+					if def, _, ok, err := b.servingDir.LookupServing(ctx, botID, principal.ClassTrusted, ""); err == nil && ok {
+						baseSpend = def.BotSpendPerDayMicros()
+					}
+				} else if def, ok := registry.Lookup(botID); ok {
 					baseSpend = def.BotSpendPerDayMicros()
 				}
 				if capMicros, unpriced, err := b.server.botsMod.Service().EffectiveSpendCap(ctx, botID, baseSpend, now); err == nil {
@@ -2223,7 +2238,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		return toolWiring{}, err
 	}
 	s.personaRecorder = personaRecorder
-	personaRouter, err := auraagent.NewRouter(b.registry, channelAccounts(&cfg.Channels), cfg.Bindings)
+	personaRouter, err := auraagent.NewRouterWithDirectory(b.servingDir, channelAccounts(&cfg.Channels), cfg.Bindings)
 	if err != nil {
 		return toolWiring{}, err
 	}
@@ -2281,6 +2296,13 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 	s.handoffGate = &lateHandoffGate{}
 	s.handoffMessages = &lateHandoffMessageStore{}
 	s.reminderAnswerer = &lateReminderAnswerer{}
+	botLeaderGate, _ := b.meshLeaderGate()
+	liveModelsForBots := b.liveModelConfigFunc()
+	botRouteModel := func(route string) (string, error) {
+		modelsCfg, routesCfg := liveModelsForBots()
+		_, target, rerr := model.ResolveRouteTarget(modelsCfg, routesCfg, route)
+		return target, rerr
+	}
 	botsMod, err := buildBotsModule(
 		ctx,
 		cfg,
@@ -2322,11 +2344,34 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 				})
 			}
 		},
+		&botsModuleVersionOptions{
+			registry:    b.registry,
+			configPath:  b.result.Path,
+			models:      budgetedSourceOrNil(b.budgetedModels()),
+			prices:      b.prices,
+			routeModel:  botRouteModel,
+			cachePurger: b.readCachePurger,
+			leader:      durableBotLeaderAdapter{gate: botLeaderGate},
+			onAutoLive: func(autoCtx context.Context, botID string, version int) {
+				if s.inboxHooks != nil {
+					s.inboxHooks.Emit(principal.OwnerID)
+				}
+				if b.logger != nil {
+					b.logger.InfoContext(autoCtx, "bot document version went live automatically", "component", "bots", "bot_id", botID, "version", version)
+				}
+			},
+		},
 	)
 	if err != nil {
 		return toolWiring{}, err
 	}
 	s.botsMod = botsMod
+	if b.botVersionResolver != nil {
+		b.botVersionResolver.bind(botsMod.Versions())
+	}
+	if b.docExclusion != nil {
+		b.docExclusion.bind(botsMod.Versions())
+	}
 	built, err := buildServerChannelsWithOptions(ctx, cfg, personaRouter, db, b.artifactRoot, meters, s.erasureRuns, dispatcher, b.logger, &serverChannelExtra{
 		sharedVision:     b.sharedVisionService(),
 		speechIntake:     b.speechIntake,
@@ -2337,6 +2382,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		reminderAnswerer: s.reminderAnswerer.Handle,
 		haltGate:         b.haltGate,
 		botsGate:         newBotGateAdapter(botsMod.Service()),
+		botsVersions:     botsMod.Versions(),
 		handoffGate:      s.handoffGate,
 		handoffMessages:  s.handoffMessages,
 	})
@@ -2489,7 +2535,7 @@ func (b *build) serverToolWiring(ctx context.Context) (toolWiring, error) {
 		observer:                 b.fanoutToolObserver(toolObserver(toolRecorder)),
 		decider:                  approval.Decider(approvalTargets),
 		durableApprovals:         s.durableApprovals,
-		access:                   auraagent.NewAccessPolicy(b.registry, principal.NewStandingGrantStore(db), onGrantUsed),
+		access:                   auraagent.NewVersionedAccessPolicy(b.servingDir, principal.NewStandingGrantStore(db), onGrantUsed),
 		reachable:                approval.Reachable(approvalTargets),
 		fullViewLimit:            approval.FullViewLimit(approvalTargets),
 		observeTaintRelief:       toolRecorder.RecordTaintRelief,
@@ -2595,6 +2641,16 @@ func (b *build) buildServerTools(ctx context.Context) error {
 	}
 	if err := b.registerModule("handoff", handoffMod); err != nil {
 		return err
+	}
+	if s.botsMod != nil {
+		if err := b.registerModule("bots", s.botsMod); err != nil {
+			return err
+		}
+		if err := b.group.Add(server.Background("bot_version_retention", func(bgCtx context.Context) {
+			_ = s.botsMod.RunVersionRetention(bgCtx)
+		})); err != nil {
+			return err
+		}
 	}
 	if err := b.broker.RegisterProvider(email.NewToolProvider(s.emailMailboxes...)); err != nil {
 		return err
@@ -2914,6 +2970,7 @@ func (b *build) buildTurnRuntime() error {
 		DefaultAgentID: auraagent.DefaultID,
 		Personas: auraagent.RegistryPersonas{
 			Registry:                    b.registry,
+			Directory:                   b.servingDir,
 			DefaultKnowledgeContextMode: b.cfg.Knowledge.EffectiveContextMode(),
 			DefaultOwnerCollection:      defaultOwnerCollection,
 		},
@@ -4700,8 +4757,12 @@ func (b *build) buildProbe() error {
 	}
 	httpChat, httpChatChecks, err := buildHTTPChat(cfg, b.db, b.engine, b.registry, s.accessRecorder, s.ownerRoute, b.logger, func(deps *httpchat.Deps) {
 		deps.HaltGate = s.constitutionHaltGate
+		if b.servingDir != nil {
+			deps.Personas = b.servingDir
+		}
 		if s.botsMod != nil {
 			deps.Access.Bots = newBotGateAdapter(s.botsMod.Service())
+			deps.Access.Evals = newBotServingEvalGate(s.botsMod.Versions(), deps.Access.Evals)
 		}
 		if s.handoffGate != nil {
 			deps.Access.Handoffs = s.handoffGate
@@ -4737,8 +4798,12 @@ func (b *build) buildProbe() error {
 			}
 		}
 		if cfg.Federation.A2AServerEnabled && s.federationMod != nil {
+			var a2aPersonas httpchat.A2APersonas = b.registry
+			if b.servingDir != nil {
+				a2aPersonas = b.servingDir
+			}
 			if a2aTransport, aErr := httpchat.NewA2ATransport(&httpchat.A2ATransportOptions{
-				Personas:        b.registry,
+				Personas:        a2aPersonas,
 				Runtime:         b.engine,
 				Sessions:        deps.Sessions,
 				Budgets:         deps.Access.Budgets,

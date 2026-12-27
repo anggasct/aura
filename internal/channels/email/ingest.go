@@ -32,6 +32,7 @@ type admission struct {
 	displayName  string
 	class        principal.Class
 	persona      string
+	botVersionID string
 	session      string
 	ownerPreview bool
 	reply        json.RawMessage
@@ -131,8 +132,20 @@ func (a *Adapter) admit(ctx context.Context, sender string, found *admission) dr
 		class = access.VisitorPreviewClass(&definition)
 		found.ownerPreview = true
 	}
-	if class != principal.ClassOwner && a.isBlockedOnBot(ctx, persona, principalID) {
-		return dropBlocked
+	var botVersionID string
+	if class != principal.ClassOwner {
+		if a.isBlockedOnBot(ctx, persona, principalID) {
+			return dropBlocked
+		}
+		serving, verID, ok, fromServing, sErr := a.servingPersonaDefinition(ctx, persona, class)
+		if sErr != nil || !ok {
+			return dropAudience
+		}
+		definition = serving
+		botVersionID = verID
+		if fromServing && !definition.Enabled {
+			return dropBotDisabled
+		}
 	}
 	if !definition.Admits(class) {
 		return dropAudience
@@ -148,6 +161,7 @@ func (a *Adapter) admit(ctx context.Context, sender string, found *admission) dr
 	found.principal = principalID
 	found.class = class
 	found.persona = persona
+	found.botVersionID = botVersionID
 	return ""
 }
 
@@ -166,11 +180,27 @@ func (a *Adapter) routePersona(sender string) (string, bool) {
 	return match.Persona, true
 }
 
+type servingPersonaRouter interface {
+	PersonaForClass(ctx context.Context, id string, class principal.Class) (auraagent.Definition, string, bool, error)
+}
+
 func (a *Adapter) personaDefinition(persona string) (auraagent.Definition, bool) {
 	if a.router == nil {
 		return auraagent.Definition{}, false
 	}
 	return a.router.Persona(persona)
+}
+
+func (a *Adapter) servingPersonaDefinition(ctx context.Context, persona string, class principal.Class) (def auraagent.Definition, versionID string, ok, fromServing bool, err error) {
+	if a.router == nil {
+		return auraagent.Definition{}, "", false, false, nil
+	}
+	if sr, ok := a.router.(servingPersonaRouter); ok && class != "" && class != principal.ClassOwner {
+		def, verID, found, err := sr.PersonaForClass(ctx, persona, class)
+		return def, verID, found, true, err
+	}
+	def, ok = a.router.Persona(persona)
+	return def, "", ok, false, nil
 }
 
 func (a *Adapter) evalDrop(ctx context.Context, definition *auraagent.Definition, persona string, class principal.Class) dropReason {
@@ -230,7 +260,10 @@ func (a *Adapter) deliverToRuntime(ctx context.Context, session Session, info Me
 	}
 	var budgetScopeKey string
 	var budgetScopeCapMicros int64
-	if definition, ok := a.personaDefinition(found.persona); ok && definition.IsBot() && a.access.Bots != nil && found.class != principal.ClassOwner {
+	if definition, verID, ok, _, sErr := a.servingPersonaDefinition(ctx, found.persona, found.class); sErr == nil && ok && definition.IsBot() && a.access.Bots != nil && found.class != principal.ClassOwner {
+		if verID != "" {
+			found.botVersionID = verID
+		}
 		res, bErr := a.access.Bots.AdmitMessage(ctx, &access.BotAdmitRequest{
 			BotID:             found.persona,
 			PrincipalID:       found.principal,
@@ -338,6 +371,7 @@ func (a *Adapter) deliverToRuntime(ctx context.Context, session Session, info Me
 	envelope := &runtimeingress.IngressEnvelope{
 		Source:               a.source(),
 		AgentID:              found.persona,
+		BotVersionID:         found.botVersionID,
 		ExternalID:           a.source() + ":" + found.messageID,
 		PrincipalID:          found.principal,
 		PrincipalClass:       string(found.class),

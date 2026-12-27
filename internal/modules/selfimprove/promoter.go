@@ -270,6 +270,9 @@ func (m *Module) promoteInstructionOverlay(ctx context.Context, p *Proposal, exp
 		if !ok {
 			return errf(ErrorCodeNotFound, "persona %q not found", art.AgentID)
 		}
+		if liveDef.IsBot() {
+			return errf(ErrorCodeProofFailed, "bot persona %q is excluded from live instruction overlays", art.AgentID)
+		}
 		baseHash := SHA256Hex([]byte(base))
 		expectedTarget := SHA256Hex([]byte(baseHash + "|" + liveDef.Fingerprint().SoulSHA256))
 		if p.TargetBaseDigest != "" && p.TargetBaseDigest != expectedTarget && p.TargetBaseDigest != baseHash {

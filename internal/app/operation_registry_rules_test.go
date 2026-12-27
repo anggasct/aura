@@ -23,6 +23,7 @@ import (
 	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/attachments"
 	"github.com/anggasct/aura/internal/modules/avatar"
+	"github.com/anggasct/aura/internal/modules/bots"
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/browser/dist"
@@ -220,7 +221,7 @@ backend:
 
 func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.ApprovalPrompt) (bool, error)) *registryRig {
 	t.Helper()
-	db := operationtest.OpenDatabase(t, ambient.Schema(), appdevice.Schema(), archive.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), constitution.Schema(), desktop.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), benchmark.Schema(), mcp.Schema(), meetings.Schema(), memory.Schema(), mesh.Schema(), model.Schema(), nodes.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), purchases.Schema(), reviewer.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), smarthome.Schema(), talk.Schema(), telephony.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
+	db := operationtest.OpenDatabase(t, ambient.Schema(), appdevice.Schema(), archive.Schema(), bots.Schema(), broadcast.Schema(), canvas.Schema(), child.Schema(), constitution.Schema(), desktop.Schema(), goals.Schema(), handoff.Schema(), schedule.Schema(), knowledge.Schema(), limitation.Schema(), capabilityeval.Schema(), benchmark.Schema(), mcp.Schema(), meetings.Schema(), memory.Schema(), mesh.Schema(), model.Schema(), nodes.Schema(), personaeval.Schema(), plugin.Schema(), proactive.Schema(), profile.Schema(), purchases.Schema(), reviewer.Schema(), security.Schema(), selfimprove.Schema(), shellexec.Schema(), skills.Schema(), smarthome.Schema(), talk.Schema(), telephony.Schema(), usage.Schema(), voice.Schema(), workflow.Schema(), workspace.Schema())
 	broadcastStore, err := broadcast.NewSQLiteStore(db)
 	if err != nil {
 		t.Fatalf("broadcast.NewSQLiteStore: %v", err)
@@ -1487,6 +1488,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			bindings := slices.Concat(
 				auraBindings(nil, nil, capability.Report{}, nil),
 				agentOperations.Bindings(),
+				bots.UnavailableOperations().Bindings(),
 				approvalOperations.Bindings(),
 				archiveMod.Bindings(),
 				meshMod.Bindings(),

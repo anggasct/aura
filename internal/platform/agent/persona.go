@@ -16,8 +16,38 @@ type SessionAgentGetter interface {
 
 type RegistryPersonas struct {
 	Registry                    *Registry
+	Directory                   *ServingDirectory
 	DefaultKnowledgeContextMode string
 	DefaultOwnerCollection      string
+}
+
+func (p RegistryPersonas) ResolveBotTurn(ctx context.Context, agentID string, class principal.Class, pinnedVersionID string) (res turn.BotTurnResolution, ok bool, err error) {
+	if p.Directory == nil || class == "" || class == principal.ClassOwner {
+		return turn.BotTurnResolution{}, false, nil
+	}
+	definition, resolvedVersionID, found, lErr := p.Directory.LookupServing(ctx, agentID, class, pinnedVersionID)
+	if lErr != nil || !found {
+		return turn.BotTurnResolution{}, false, lErr
+	}
+	fingerprint := definition.Fingerprint()
+	mode := definition.KnowledgeContextMode
+	if mode == "" {
+		mode = p.DefaultKnowledgeContextMode
+	}
+	if mode == "" {
+		mode = turn.KnowledgeContextModeAuto
+	}
+	return turn.BotTurnResolution{
+		VersionID: resolvedVersionID,
+		Fingerprint: turn.PersonaFingerprint{
+			AgentID:     fingerprint.AgentID,
+			SoulSHA256:  fingerprint.SoulSHA256,
+			ToolsSHA256: fingerprint.ToolsSHA256,
+			ModelRoute:  fingerprint.ModelRoute,
+		},
+		Knowledge:   definition.KnowledgeFor(class),
+		ContextMode: mode,
+	}, true, nil
 }
 
 func (p RegistryPersonas) Fingerprint(agentID string) (turn.PersonaFingerprint, bool) {

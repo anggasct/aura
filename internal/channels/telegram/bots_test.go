@@ -464,3 +464,100 @@ func TestTelegramCoalesceFlushChecksHandoffHaltAndLimit(t *testing.T) {
 		}
 	})
 }
+
+type servingStubRouter struct {
+	def     auraagent.Definition
+	serving auraagent.Definition
+	verID   string
+}
+
+func (r servingStubRouter) Resolve(*auraagent.RouteScope) (auraagent.RouteMatch, bool) {
+	return auraagent.RouteMatch{Persona: r.def.ID}, true
+}
+
+func (r servingStubRouter) Persona(id string) (auraagent.Definition, bool) {
+	return r.def, id == r.def.ID
+}
+
+func (r servingStubRouter) PersonaForClass(_ context.Context, id string, _ principal.Class) (def auraagent.Definition, versionID string, ok bool, err error) {
+	return r.serving, r.verID, id == r.serving.ID, nil
+}
+
+func (r servingStubRouter) ServesPublic(string, string) bool {
+	return r.serving.Audience == auraagent.AudiencePublic
+}
+
+func (r servingStubRouter) ServesPersona(_, _, persona string) bool {
+	return persona == r.def.ID
+}
+
+func TestTelegramDisabledServingBotDropsWithAwayNoticeAndBlocksPairing(t *testing.T) {
+	disabledDef := auraagent.Definition{
+		ID:       testPersona,
+		Name:     "Sales",
+		Enabled:  false,
+		Audience: auraagent.AudiencePublic,
+		Bot:      &auraagent.PersonaBot{},
+		Messages: map[string]string{auraagent.MessageUnavailable: "Shop bot is switched off."},
+	}
+	botGate := &stubBotGate{
+		admitRes: access.BotAdmitResult{Outcome: access.BotOutcomeAllowed, DisclosureText: "Should not send"},
+	}
+	rig := newAccessRig(t, accessOpts{
+		definition: disabledDef,
+		public:     true,
+		settings:   access.Settings{Bots: botGate},
+	})
+	rig.adapter.router = servingStubRouter{def: disabledDef, serving: disabledDef, verID: "bv_1"}
+	rig.run(t, privateText(41, publicUserID, "hello 1"), privateText(42, publicUserID, "hello 2"))
+
+	if len(rig.sink.accepted()) != 0 {
+		t.Fatalf("disabled bot must not accept turns, got %d", len(rig.sink.accepted()))
+	}
+	if len(botGate.admitReqs) != 0 {
+		t.Fatalf("disabled bot must not record bot_person or bot_day, got %d admit calls", len(botGate.admitReqs))
+	}
+	replies := sentTo(rig.h.api, publicUserID)
+	if !slices.Equal(replies, []string{"Shop bot is switched off."}) {
+		t.Fatalf("expected exactly one away notice per day, got %v", replies)
+	}
+
+	pairing := &stubDetailedPairing{result: access.PairingResult{Outcome: access.PairingOutcomeIssued, Code: "123456"}}
+	livePublicDef := auraagent.Definition{
+		ID:       testPersona,
+		Name:     "Sales",
+		Enabled:  true,
+		Audience: auraagent.AudiencePublic,
+		Bot:      &auraagent.PersonaBot{},
+	}
+	tightenedPairingDef := auraagent.Definition{
+		ID:       testPersona,
+		Name:     "Sales",
+		Enabled:  true,
+		Audience: auraagent.AudienceTrusted,
+		Pairing:  true,
+		Bot:      &auraagent.PersonaBot{},
+	}
+	rigPair := newAccessRig(t, accessOpts{
+		definition: livePublicDef,
+		settings:   access.Settings{Pairing: pairing, Bots: &stubBotGate{}},
+	})
+	rigPair.adapter.router = servingStubRouter{def: livePublicDef, serving: tightenedPairingDef, verID: "bv_1"}
+	rigPair.run(t, privateText(43, publicUserID, "let me in"))
+	if len(pairing.inputs) != 1 {
+		t.Fatalf("expected serving-version pairing rule to issue request, got %d", len(pairing.inputs))
+	}
+
+	disabledPairingDef := tightenedPairingDef
+	disabledPairingDef.Enabled = false
+	pairOffStub := &stubDetailedPairing{result: access.PairingResult{Outcome: access.PairingOutcomeIssued}}
+	rigPairOff := newAccessRig(t, accessOpts{
+		definition: livePublicDef,
+		settings:   access.Settings{Pairing: pairOffStub, Bots: &stubBotGate{}},
+	})
+	rigPairOff.adapter.router = servingStubRouter{def: livePublicDef, serving: disabledPairingDef, verID: "bv_1"}
+	rigPairOff.run(t, privateText(44, publicUserID, "pair while off"))
+	if len(pairOffStub.inputs) != 0 {
+		t.Fatalf("disabled bot must not issue pairing requests")
+	}
+}

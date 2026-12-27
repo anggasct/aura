@@ -193,6 +193,12 @@ func (m *Module) RestoreActiveOverlays(ctx context.Context) error {
 		return err
 	}
 	for _, ov := range overlays {
+		if def, exists := m.personas.Lookup(ov.AgentID); exists && def.IsBot() {
+			if derr := m.store.DeactivateActiveOverlay(ctx, ov.AgentID, ov.ID); derr != nil {
+				m.logger.WarnContext(ctx, "selfimprove deactivate bot persona overlay failed", "agent_id", ov.AgentID, "overlay_id", ov.ID, "error", derr)
+			}
+			continue
+		}
 		base, ok := m.personas.BaseInstructions(ov.AgentID)
 		if !ok {
 			if derr := m.store.DeactivateActiveOverlay(ctx, ov.AgentID, ov.ID); derr != nil {

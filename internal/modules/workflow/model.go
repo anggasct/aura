@@ -152,6 +152,7 @@ type RunOrigin struct {
 	PrincipalID     string
 	PrincipalClass  string
 	AgentID         string
+	BotVersionID    string
 	SessionID       string
 	Reply           ReplyTarget
 	Tainted         bool

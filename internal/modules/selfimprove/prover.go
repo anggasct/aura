@@ -161,6 +161,9 @@ func (m *Module) proveInstructionOverlay(ctx context.Context, p *Proposal, out *
 	if !ok {
 		return nil, errf(ErrorCodeNotFound, "persona %q not found", art.AgentID)
 	}
+	if def.IsBot() {
+		return nil, errf(ErrorCodeProofFailed, "bot persona %q is excluded from live instruction overlays", art.AgentID)
+	}
 	out.TargetPersonaAudience = def.Audience
 
 	clonedReg, candidateDef, err := m.personas.CloneWithInstructionOverlay(art.AgentID, agent.InstructionOverlay{

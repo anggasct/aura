@@ -12,6 +12,7 @@ import (
 
 type AccessPolicy struct {
 	registry            *Registry
+	directory           *ServingDirectory
 	grants              principal.StandingGrantStore
 	onStandingGrantUsed func(ctx context.Context)
 	now                 func() time.Time
@@ -26,17 +27,49 @@ func NewAccessPolicy(registry *Registry, grants principal.StandingGrantStore, on
 	}
 }
 
+func NewVersionedAccessPolicy(directory *ServingDirectory, grants principal.StandingGrantStore, onStandingGrantUsed func(ctx context.Context)) *AccessPolicy {
+	var reg *Registry
+	if directory != nil {
+		reg = directory.Registry()
+	}
+	return &AccessPolicy{
+		registry:            reg,
+		directory:           directory,
+		grants:              grants,
+		onStandingGrantUsed: onStandingGrantUsed,
+		now:                 time.Now,
+	}
+}
+
 func (p *AccessPolicy) WithClock(now func() time.Time) {
 	if p != nil && now != nil {
 		p.now = now
 	}
 }
 
-func (p *AccessPolicy) ToolCeiling(agentID string, class principal.Class) ([]string, bool) {
-	if p == nil || p.registry == nil {
-		return nil, false
+func (p *AccessPolicy) lookupForClass(ctx context.Context, agentID, botVersionID string, class principal.Class) (Definition, bool) {
+	if p == nil {
+		return Definition{}, false
 	}
-	definition, ok := p.registry.Lookup(agentID)
+	if p.directory != nil && class != "" && class != principal.ClassOwner {
+		def, _, ok, err := p.directory.LookupServing(ctx, agentID, class, botVersionID)
+		if err != nil || !ok {
+			return Definition{}, false
+		}
+		return def, true
+	}
+	if p.registry == nil {
+		return Definition{}, false
+	}
+	return p.registry.Lookup(agentID)
+}
+
+func (p *AccessPolicy) ToolCeiling(agentID string, class principal.Class) ([]string, bool) {
+	return p.ToolCeilingForVersion(context.Background(), agentID, "", class)
+}
+
+func (p *AccessPolicy) ToolCeilingForVersion(ctx context.Context, agentID, botVersionID string, class principal.Class) ([]string, bool) {
+	definition, ok := p.lookupForClass(ctx, agentID, botVersionID, class)
 	if !ok {
 		return nil, false
 	}
@@ -62,10 +95,14 @@ func (p *AccessPolicy) AllowsOwnerTool(agentID string, definition *tools.Definit
 }
 
 func (p *AccessPolicy) StandingGrant(ctx context.Context, principalID, agentID, toolName, server string) (bool, error) {
-	if p == nil || p.registry == nil || p.grants == nil {
+	return p.StandingGrantForVersion(ctx, principalID, agentID, "", toolName, server)
+}
+
+func (p *AccessPolicy) StandingGrantForVersion(ctx context.Context, principalID, agentID, botVersionID, toolName, server string) (bool, error) {
+	if p == nil || (p.registry == nil && p.directory == nil) || p.grants == nil {
 		return false, fault.New(ErrorCodeInvalidArgument, "access policy requires a registry and standing grant store")
 	}
-	definition, ok := p.registry.Lookup(agentID)
+	definition, ok := p.lookupForClass(ctx, agentID, botVersionID, principal.ClassTrusted)
 	if !ok || !definition.AllowsPrincipalTool(toolName, server) {
 		return false, nil
 	}

@@ -323,6 +323,7 @@ func readCacheKey(canonical *ToolRequest, definition *tools.Definition) (string,
 	writeLenPrefixed(h, canonical.PrincipalID)
 	writeLenPrefixed(h, string(canonical.PrincipalClass))
 	writeLenPrefixed(h, canonical.AgentID)
+	writeLenPrefixed(h, canonical.BotVersionID)
 	writeLenPrefixed(h, canonical.ToolName)
 	writeLenPrefixed(h, canonical.ToolVersion)
 	writeLenPrefixed(h, argsDigest)

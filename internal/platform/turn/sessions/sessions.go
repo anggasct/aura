@@ -57,6 +57,7 @@ type Descriptor struct {
 	MaxTools             int                        `json:"max_tools,omitempty"`
 	TraceParent          string                     `json:"trace_parent"`
 	AgentID              string                     `json:"agent_id"`
+	BotVersionID         string                     `json:"bot_version_id,omitempty"`
 	Persona              *turn.PersonaFingerprint   `json:"persona_fingerprint,omitempty"`
 	Skill                *turn.SkillPin             `json:"skill,omitempty"`
 	TierHint             runtimeingress.TierHint    `json:"tier_hint,omitempty"`

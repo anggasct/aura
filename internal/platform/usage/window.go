@@ -48,6 +48,7 @@ func WindowFor(now time.Time, loc *time.Location) WindowBounds {
 
 const (
 	BotScopePrefix            = "bot:"
+	BotTestScopePrefix        = "bot-test:"
 	DefaultBotUnpricedAnswers = 500
 )
 
@@ -64,5 +65,6 @@ func BotScopeKey(botID string, now time.Time, loc *time.Location) string {
 }
 
 func IsBotScopeKey(scopeKey string) bool {
-	return strings.HasPrefix(strings.TrimSpace(scopeKey), BotScopePrefix)
+	trimmed := strings.TrimSpace(scopeKey)
+	return strings.HasPrefix(trimmed, BotScopePrefix) || strings.HasPrefix(trimmed, BotTestScopePrefix)
 }

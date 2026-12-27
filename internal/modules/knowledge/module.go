@@ -24,14 +24,15 @@ const (
 )
 
 type ModuleDeps struct {
-	Config       *Config
-	DBPath       string
-	DB           *sql.DB
-	Scopes       []PersonaScope
-	Secrets      SecretSource
-	Resolver     egress.Resolver
-	CheckTimeout time.Duration
-	Logger       *slog.Logger
+	Config            *Config
+	DBPath            string
+	DB                *sql.DB
+	Scopes            []PersonaScope
+	Secrets           SecretSource
+	Resolver          egress.Resolver
+	DocumentExclusion DocumentExclusion
+	CheckTimeout      time.Duration
+	Logger            *slog.Logger
 }
 
 type Module struct {
@@ -152,6 +153,10 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 			Reranker: rerankWiring.Reranker,
 			Settings: rerankWiring.Settings,
 		}))
+	}
+
+	if deps.DocumentExclusion != nil {
+		retrieverOpts = append(retrieverOpts, WithDocumentExclusion(deps.DocumentExclusion))
 	}
 
 	index, err := NewSQLiteIndex(pool)

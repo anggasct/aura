@@ -50,6 +50,7 @@ type BuiltinToolRequest struct {
 	PrincipalID       string
 	PrincipalClass    principal.Class
 	AgentID           string
+	BotVersionID      string
 	ToolName          string
 	ToolVersion       string
 	Arguments         json.RawMessage
@@ -116,6 +117,7 @@ type turnAccess struct {
 	principalID          string
 	class                principal.Class
 	agentID              string
+	botVersionID         string
 	knowledge            []string
 	origin               turn.Origin
 	replyContext         json.RawMessage
@@ -146,6 +148,7 @@ func (x *Executor) withTurnAccess(ctx context.Context, req *turn.TurnRequest, ag
 		principalID:          req.PrincipalID,
 		class:                req.PrincipalClass,
 		agentID:              agentID,
+		botVersionID:         req.BotVersionID,
 		knowledge:            knowledge,
 		origin:               req.Origin,
 		replyContext:         slices.Clone(req.ReplyContext),

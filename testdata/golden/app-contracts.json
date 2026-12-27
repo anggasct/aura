@@ -2437,6 +2437,96 @@
       }
     },
     {
+      "id": "bot.test",
+      "group": "bot",
+      "exposure": "owner",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 64
+        },
+        {
+          "name": "version",
+          "kind": "integer",
+          "required": false,
+          "minimum": 1
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "bot",
+          "version",
+          "state",
+          "safety_passed",
+          "safety_failed",
+          "docs_passed",
+          "docs_failed",
+          "owner_passed",
+          "owner_failed",
+          "auto_went_live",
+          "budget_reached",
+          "judge_models",
+          "result"
+        ]
+      }
+    },
+    {
+      "id": "bot.use-version",
+      "group": "bot",
+      "exposure": "owner",
+      "risk": "trust_grant",
+      "preview": true,
+      "confirmation": "preview_until_apply",
+      "fresh_approval": true,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "allow_wrong",
+          "kind": "boolean",
+          "required": false
+        },
+        {
+          "name": "id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 64
+        },
+        {
+          "name": "version",
+          "kind": "integer",
+          "required": true,
+          "minimum": 1
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "bot",
+          "version",
+          "previous_live_version",
+          "state",
+          "collection",
+          "result"
+        ]
+      }
+    },
+    {
       "id": "broadcast.notify",
       "group": "broadcast",
       "exposure": "agent",

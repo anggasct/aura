@@ -47,6 +47,7 @@ type ToolStepRunnerDeps struct {
 	Broker       StepBroker
 	Sessions     RunSessionReader
 	Registry     *auraagent.Registry
+	Directory    *auraagent.ServingDirectory
 	Runs         *Store
 	Route        OwnerRouteHolder
 	EmailAccount EmailAccountLookup
@@ -58,6 +59,7 @@ type ToolStepRunner struct {
 	broker       StepBroker
 	sessions     RunSessionReader
 	registry     *auraagent.Registry
+	directory    *auraagent.ServingDirectory
 	runs         *Store
 	route        OwnerRouteHolder
 	emailAccount EmailAccountLookup
@@ -81,6 +83,7 @@ func NewToolStepRunner(deps *ToolStepRunnerDeps) (*ToolStepRunner, error) {
 		broker:       deps.Broker,
 		sessions:     deps.Sessions,
 		registry:     deps.Registry,
+		directory:    deps.Directory,
 		runs:         deps.Runs,
 		route:        deps.Route,
 		emailAccount: deps.EmailAccount,
@@ -268,7 +271,18 @@ func (r *ToolStepRunner) prepare(ctx context.Context, call *StepCall, toolID str
 		return nil, err
 	}
 	class := principal.ParseClass(call.Origin.PrincipalClass)
-	persona, ok := r.registry.Lookup(call.Origin.AgentID)
+	var persona auraagent.Definition
+	var ok bool
+	resolvedBotVersionID := call.Origin.BotVersionID
+	if r.directory != nil && class != principal.ClassOwner {
+		var lErr error
+		persona, resolvedBotVersionID, ok, lErr = r.directory.LookupServing(ctx, call.Origin.AgentID, class, call.Origin.BotVersionID)
+		if lErr != nil {
+			return nil, codedError(ErrorCodeStepFailed, "resolve serving persona: "+lErr.Error())
+		}
+	} else {
+		persona, ok = r.registry.Lookup(call.Origin.AgentID)
+	}
 	if !ok {
 		return nil, codedError(ErrorCodePersonaMissing, "persona "+call.Origin.AgentID+" is not configured")
 	}
@@ -290,6 +304,7 @@ func (r *ToolStepRunner) prepare(ctx context.Context, call *StepCall, toolID str
 		PrincipalID:           call.Origin.PrincipalID,
 		PrincipalClass:        class,
 		AgentID:               call.Origin.AgentID,
+		BotVersionID:          resolvedBotVersionID,
 		Origin:                turn.OriginWorkflow,
 		Knowledge:             persona.KnowledgeFor(class),
 		Tainted:               call.Origin.Tainted || call.Approval.Tainted,

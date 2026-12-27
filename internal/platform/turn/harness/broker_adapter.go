@@ -183,7 +183,8 @@ func (e *BrokerExecutor) Execute(ctx context.Context, request *BuiltinToolReques
 	result, err := e.broker.Execute(ctx, &toolbroker.ToolRequest{
 		RequestID: request.RequestID, TurnID: request.TurnID, SessionID: request.SessionID,
 		PrincipalID: request.PrincipalID, PrincipalClass: request.PrincipalClass, AgentID: request.AgentID,
-		ToolName: request.ToolName, ToolVersion: request.ToolVersion,
+		BotVersionID: request.BotVersionID,
+		ToolName:     request.ToolName, ToolVersion: request.ToolVersion,
 		Arguments: request.Arguments, Capabilities: request.Capabilities, Trust: approval.TrustLabel(request.Trust),
 		Deadline: request.Deadline, IdempotencyKey: request.IdempotencyKey,
 		AllocateEventSequence: true, EventInvocation: request.EventInvocation,

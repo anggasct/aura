@@ -248,6 +248,7 @@ type TurnRequest struct {
 	Budget               Budget
 	TraceParent          string
 	AgentID              string
+	BotVersionID         string
 	Persona              *PersonaFingerprint
 	Skill                *SkillPin
 	TierHint             runtimeingress.TierHint
@@ -329,6 +330,17 @@ type Personas interface {
 	Knowledge(agentID string, class principal.Class) []string
 	KnowledgeContextMode(agentID string) string
 	Message(agentID, key string) string
+}
+
+type BotTurnResolution struct {
+	VersionID   string
+	Fingerprint PersonaFingerprint
+	Knowledge   []string
+	ContextMode string
+}
+
+type VersionedPersonas interface {
+	ResolveBotTurn(ctx context.Context, agentID string, class principal.Class, pinnedVersionID string) (res BotTurnResolution, ok bool, err error)
 }
 
 type acceptedPayload struct {

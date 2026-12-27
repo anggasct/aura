@@ -23,6 +23,7 @@ type ModuleDeps struct {
 	Secrets         []string
 	Broker          StepBroker
 	Registry        *auraagent.Registry
+	Directory       *auraagent.ServingDirectory
 	Route           OwnerRouteHolder
 	EmailAccount    EmailAccountLookup
 	Targets         []ReplyTargeter
@@ -93,6 +94,7 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 			Broker:       deps.Broker,
 			Sessions:     deps.RunSessions,
 			Registry:     deps.Registry,
+			Directory:    deps.Directory,
 			Runs:         runs,
 			Route:        deps.Route,
 			EmailAccount: deps.EmailAccount,
@@ -139,6 +141,7 @@ func New(ctx context.Context, deps *ModuleDeps) (*Module, error) {
 			Interpreter: interpreter,
 			Runs:        runs,
 			Registry:    deps.Registry,
+			Directory:   deps.Directory,
 			Quarantined: QuarantinedIDs(quarantined),
 			Targets:     deps.Targets,
 			Offerers:    deps.Offerers,

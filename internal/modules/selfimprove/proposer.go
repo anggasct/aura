@@ -257,6 +257,9 @@ func (m *Module) normalizeProposedArtifact(ctx context.Context, payload *propose
 			if !ok {
 				return "", "", nil, errf(ErrorCodeNotFound, "persona %q not found", targetKey)
 			}
+			if liveDef.IsBot() {
+				return "", "", nil, errf(ErrorCodeProofFailed, "bot persona %q is excluded from live instruction overlays", targetKey)
+			}
 			baseDigest = SHA256Hex([]byte(SHA256Hex([]byte(base)) + "|" + liveDef.Fingerprint().SoulSHA256))
 		}
 		artRaw, err = marshalJSONRaw(payload.Overlay)
