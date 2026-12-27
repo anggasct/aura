@@ -178,7 +178,7 @@ func TestRelayBinaryPairingInteropHarness(t *testing.T) {
 		DB:                 db,
 		Identity:           identity,
 		ApprovalCards:      approvalStore,
-		CountOwnerPasskeys: func(context.Context) (int, error) { return 1, nil },
+		CountOwnerPasskeys: func(context.Context, string) (int, error) { return 1, nil },
 		OnDeviceRevoked: func(deviceID string) {
 			if handlerRef != nil {
 				handlerRef.CloseDeviceConnections(deviceID)
