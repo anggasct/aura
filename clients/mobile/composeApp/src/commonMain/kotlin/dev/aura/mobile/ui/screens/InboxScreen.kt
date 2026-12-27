@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -556,11 +557,23 @@ private fun InboxNeedsYouTab(
     val emptyFocusRequester = remember { FocusRequester() }
     LaunchedEffect(inbox.pendingFocusTargetKey, inbox.needsItems) {
         val target = inbox.pendingFocusTargetKey ?: return@LaunchedEffect
-        if (target == InboxCopy.EMPTY_FOCUS_TARGET_KEY && inbox.needsItems.isEmpty()) {
-            runCatching { emptyFocusRequester.requestFocus() }
-            callbacks.onConsumeFocusTarget()
+        withFrameNanos {}
+        if (target == InboxCopy.EMPTY_FOCUS_TARGET_KEY) {
+            if (inbox.needsItems.isEmpty()) {
+                runCatching { emptyFocusRequester.requestFocus() }
+                callbacks.onConsumeFocusTarget()
+            }
         } else if (inbox.needsItems.any { it.stableKey == target }) {
-            focusRequesters[target]?.let { runCatching { it.requestFocus() } }
+            var requester = focusRequesters[target]
+            if (requester == null) {
+                withFrameNanos {}
+                requester = focusRequesters[target]
+            }
+            if (requester != null) {
+                runCatching { requester.requestFocus() }
+                callbacks.onConsumeFocusTarget()
+            }
+        } else {
             callbacks.onConsumeFocusTarget()
         }
     }

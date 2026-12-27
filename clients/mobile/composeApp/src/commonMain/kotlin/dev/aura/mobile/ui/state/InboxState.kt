@@ -381,7 +381,7 @@ fun escapeVisibleInboxDisplayText(raw: String, maxChars: Int = 8000): String {
                 }
             }
         }
-        if (out.length + piece.length > maxChars) {
+        if (maxChars - out.length < piece.length) {
             break
         }
         out.append(piece)
@@ -389,6 +389,13 @@ fun escapeVisibleInboxDisplayText(raw: String, maxChars: Int = 8000): String {
     }
     return out.toString()
 }
+
+/**
+ * Escapes full-view approval arguments without truncating payloads up to the
+ * server's full-view limit, so approving never unlocks on truncated text.
+ */
+fun escapeFullViewArgumentsText(raw: String): String =
+    escapeVisibleInboxDisplayText(raw, maxChars = Int.MAX_VALUE)
 
 private val LEGACY_JSON_KEY_LABELS: Map<String, String> = mapOf(
     "cmd" to "Command",

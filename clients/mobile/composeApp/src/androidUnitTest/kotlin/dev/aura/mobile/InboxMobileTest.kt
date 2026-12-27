@@ -54,6 +54,7 @@ import dev.aura.mobile.ui.state.InboxAskAboutDraft
 import dev.aura.mobile.ui.state.InboxCopy
 import dev.aura.mobile.ui.state.InboxTab
 import dev.aura.mobile.ui.state.buildInboxVisibleCopy
+import dev.aura.mobile.ui.state.escapeFullViewArgumentsText
 import dev.aura.mobile.ui.state.escapeVisibleInboxDisplayText
 import dev.aura.mobile.ui.state.filterDeduplicatedSessionClarifications
 import dev.aura.mobile.ui.state.formatDoneHeadline
@@ -1202,11 +1203,18 @@ class InboxMobileTest {
         assertTrue(bidiCopy.detail.contains("""\u{001b}"""), "ANSI ESC must be visibly escaped in detail: ${bidiCopy.detail}")
         assertFalse(bidiCopy.detail.contains('\u202E'))
 
-        val fullEscaped = escapeVisibleInboxDisplayText(spoofing)
+        val fullEscaped = escapeFullViewArgumentsText(spoofing)
         assertTrue(fullEscaped.contains("""\u{202e}"""))
         assertTrue(fullEscaped.contains("""\u{200f}"""))
         assertTrue(fullEscaped.contains("""\u{001b}"""))
         assertFalse(fullEscaped.contains('\u202E'))
+
+        // Full-view arguments must preserve 50 KB+ payloads intact through the tail without silent truncation
+        val tailMarker = "TAIL_COMMAND_MARKER_RM_RF_KEEP_VISIBLE_END"
+        val largeFullArgs = "a".repeat(52_000) + "\n" + tailMarker + "\u202E"
+        val escapedLarge = escapeFullViewArgumentsText(largeFullArgs)
+        assertTrue(escapedLarge.length > 52_000, "50 KB full arguments must not be truncated")
+        assertTrue(escapedLarge.endsWith("""$tailMarker\u{202e}"""), "Tail of 50 KB full arguments must remain intact and escaped")
     }
 
     @Test

@@ -60,6 +60,7 @@ import dev.aura.mobile.ui.state.InboxCardFeedbackState
 import dev.aura.mobile.ui.state.InboxCopy
 import dev.aura.mobile.ui.state.InboxVisibleCopy
 import dev.aura.mobile.ui.state.buildInboxVisibleCopy
+import dev.aura.mobile.ui.state.escapeFullViewArgumentsText
 import dev.aura.mobile.ui.state.escapeVisibleInboxDisplayText
 import dev.aura.mobile.ui.state.formatInboxDetailText
 import dev.aura.mobile.ui.state.formatPurchaseButtonLabel
@@ -623,7 +624,7 @@ private fun InboxFullViewBlock(
     val mono = LocalAuraMonoFont.current
     val rawFullText = cardState.fullArgumentsText ?: cardState.item.fullArguments
     val escapedFullText = remember(rawFullText) {
-        rawFullText?.let { escapeVisibleInboxDisplayText(it, maxChars = 16_000) }
+        rawFullText?.let { escapeFullViewArgumentsText(it) }
     }
     Column(verticalArrangement = Arrangement.spacedBy(AuraSpacing.Sm)) {
         if (!cardState.fullArgumentsViewed || escapedFullText.isNullOrBlank()) {
