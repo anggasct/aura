@@ -514,8 +514,8 @@ func TestHandlerLateDeadlineWithSQLiteSettlerClearsResult(t *testing.T) {
 	if got.State != StatusDeadline {
 		t.Fatalf("state = %q, want %q", got.State, StatusDeadline)
 	}
-	if got.ResultStatus != "" || got.ResultOutput != "" {
-		t.Fatalf("late deadline persisted result: %+v", got)
+	if got.ResultStatus != "" || got.ResultOutput != "late-answer" {
+		t.Fatalf("late deadline result = (%q, %q), want empty status and preserved partial output", got.ResultStatus, got.ResultOutput)
 	}
 	if got.TokensUsed != 99 || got.CostMicros != 500 {
 		t.Fatalf("late deadline usage = (%d, %d), want (99, 500)", got.TokensUsed, got.CostMicros)

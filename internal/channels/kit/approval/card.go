@@ -216,6 +216,8 @@ func RenderCard(prompt *Prompt, opts CardOptions) RenderedCard {
 		lines = append(lines, clean(def.Message(auraagent.MessageApprovalUntrustedInput)))
 	case policy.ReasonContentUnverified:
 		lines = append(lines, clean(policy.ContentUnverifiedNotice))
+	case policy.ReasonReadModeExfiltration:
+		lines = append(lines, clean(policy.ReadModeExfiltrationNotice))
 	}
 	if prompt.TaintSource != "" {
 		lines = append(lines, clean("came in through: "+escape(prompt.TaintSource)))

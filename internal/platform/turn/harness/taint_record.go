@@ -104,25 +104,27 @@ type reliefLimitProvider interface {
 }
 
 type callTaintRecord struct {
-	Tainted      bool   `json:"tainted"`
-	Source       string `json:"source"`
-	Detail       string `json:"detail"`
-	Link         string `json:"link"`
-	Batch        string `json:"batch"`
-	FetchCount   int    `json:"fetch_count"`
-	QueryCount   int    `json:"query_count"`
-	GrantOrdinal int    `json:"grant_ordinal"`
+	Tainted             bool   `json:"tainted"`
+	Source              string `json:"source"`
+	Detail              string `json:"detail"`
+	Link                string `json:"link"`
+	Batch               string `json:"batch"`
+	FetchCount          int    `json:"fetch_count"`
+	QueryCount          int    `json:"query_count"`
+	GrantOrdinal        int    `json:"grant_ordinal"`
+	ReadModePrivateRead bool   `json:"read_mode_private_read,omitempty"`
 }
 
 type callTaintRecordWire struct {
-	Tainted      *bool  `json:"tainted"`
-	Source       string `json:"source"`
-	Detail       string `json:"detail"`
-	Link         string `json:"link"`
-	Batch        string `json:"batch"`
-	FetchCount   int    `json:"fetch_count"`
-	QueryCount   int    `json:"query_count"`
-	GrantOrdinal int    `json:"grant_ordinal"`
+	Tainted             *bool  `json:"tainted"`
+	Source              string `json:"source"`
+	Detail              string `json:"detail"`
+	Link                string `json:"link"`
+	Batch               string `json:"batch"`
+	FetchCount          int    `json:"fetch_count"`
+	QueryCount          int    `json:"query_count"`
+	GrantOrdinal        int    `json:"grant_ordinal"`
+	ReadModePrivateRead bool   `json:"read_mode_private_read,omitempty"`
 }
 
 func decodeCallTaintRecord(raw []byte) (callTaintRecord, bool) {
@@ -143,14 +145,15 @@ func decodeCallTaintRecord(raw []byte) (callTaintRecord, bool) {
 		return callTaintRecord{}, false
 	}
 	record := callTaintRecord{
-		Tainted:      *wire.Tainted,
-		Source:       wire.Source,
-		Detail:       wire.Detail,
-		Link:         wire.Link,
-		Batch:        wire.Batch,
-		FetchCount:   wire.FetchCount,
-		QueryCount:   wire.QueryCount,
-		GrantOrdinal: wire.GrantOrdinal,
+		Tainted:             *wire.Tainted,
+		Source:              wire.Source,
+		Detail:              wire.Detail,
+		Link:                wire.Link,
+		Batch:               wire.Batch,
+		FetchCount:          wire.FetchCount,
+		QueryCount:          wire.QueryCount,
+		GrantOrdinal:        wire.GrantOrdinal,
+		ReadModePrivateRead: wire.ReadModePrivateRead,
 	}
 	if record.FetchCount < 0 || record.QueryCount < 0 || record.GrantOrdinal < 0 {
 		return callTaintRecord{}, false
@@ -245,25 +248,27 @@ type pendingSteerTaintMark struct {
 }
 
 type turnTaintTracker struct {
-	mu                sync.Mutex
-	currentTainted    bool
-	currentMark       turn.TaintMark
-	snapshotTainted   bool
-	snapshotMark      turn.TaintMark
-	markWritten       bool
-	emittedSources    map[turn.TaintSource]struct{}
-	pendingMarks      []pendingTaintMark
-	pendingSteerMarks []pendingSteerTaintMark
-	ownerURLs         trackedURLSet
-	fetchedRecords    trackedRecordMap
-	searches          []recordedSearch
-	searchURLOrder    []string
-	searchURLBatch    map[string]string
-	fetchCount        int
-	queryCount        int
-	grantOrdinal      int
-	failClosedFetch   int
-	failClosedQuery   int
+	mu                  sync.Mutex
+	currentTainted      bool
+	currentMark         turn.TaintMark
+	snapshotTainted     bool
+	snapshotMark        turn.TaintMark
+	currentPrivateRead  bool
+	snapshotPrivateRead bool
+	markWritten         bool
+	emittedSources      map[turn.TaintSource]struct{}
+	pendingMarks        []pendingTaintMark
+	pendingSteerMarks   []pendingSteerTaintMark
+	ownerURLs           trackedURLSet
+	fetchedRecords      trackedRecordMap
+	searches            []recordedSearch
+	searchURLOrder      []string
+	searchURLBatch      map[string]string
+	fetchCount          int
+	queryCount          int
+	grantOrdinal        int
+	failClosedFetch     int
+	failClosedQuery     int
 }
 
 type turnTaintTrackerKey struct{}
@@ -292,6 +297,10 @@ func (x *Executor) newTurnTaintTracker(ctx context.Context, req *turn.TurnReques
 	}
 	if req == nil {
 		return tracker
+	}
+	if req.Delegation != nil && req.Delegation.HasPrivateContext {
+		tracker.currentPrivateRead = true
+		tracker.snapshotPrivateRead = true
 	}
 	if snapshot != nil && snapshot.sessionID == req.SessionID {
 		tracker.ingestSessionEventsWithDecoded(snapshot.events, snapshot.decoded, req.TurnID, req.PrincipalID)
@@ -365,6 +374,15 @@ func (t *turnTaintTracker) initAdmission(
 	t.currentMark = mark
 	t.snapshotTainted = tainted
 	t.snapshotMark = mark
+	if req != nil && req.Origin == turn.OriginChild {
+		for i := range blocks {
+			if isPrivateContextBlock(&blocks[i]) {
+				t.currentPrivateRead = true
+				t.snapshotPrivateRead = true
+				break
+			}
+		}
+	}
 	if tainted {
 		t.markWritten = true
 	}
@@ -379,6 +397,7 @@ func (t *turnTaintTracker) snapshotForModelCall() {
 	t.mu.Lock()
 	t.snapshotTainted = t.currentTainted
 	t.snapshotMark = t.currentMark
+	t.snapshotPrivateRead = t.currentPrivateRead
 	t.mu.Unlock()
 }
 
@@ -584,6 +603,10 @@ func (t *turnTaintTracker) ingestSessionEventsWithDecoded(events []turn.Event, d
 				}
 			}
 			if fr := part.FunctionResponse; fr != nil && fr.ID != "" {
+				if !hasErrorField(fr.Response) && auratools.IsLocalOrPrivateReadTool(fr.Name) {
+					t.currentPrivateRead = true
+					t.snapshotPrivateRead = true
+				}
 				t.ingestFunctionResponse(ev.TurnID, prevTurnID, fr, fetchCalls, searchCalls)
 			}
 		}
@@ -833,13 +856,14 @@ func (t *turnTaintTracker) prepareCall(ctx context.Context, slot *toolcall.Slot,
 
 	compute := func() callTaintRecord {
 		rec := callTaintRecord{
-			Tainted:      t.snapshotTainted,
-			Source:       string(t.snapshotMark.Source),
-			Detail:       t.snapshotMark.Detail,
-			Link:         string(auratools.LinkProvenanceNone),
-			FetchCount:   t.fetchCount,
-			QueryCount:   t.queryCount,
-			GrantOrdinal: 0,
+			Tainted:             t.snapshotTainted,
+			Source:              string(t.snapshotMark.Source),
+			Detail:              t.snapshotMark.Detail,
+			Link:                string(auratools.LinkProvenanceNone),
+			FetchCount:          t.fetchCount,
+			QueryCount:          t.queryCount,
+			GrantOrdinal:        0,
+			ReadModePrivateRead: t.snapshotPrivateRead || t.currentPrivateRead,
 		}
 		if definition.LinkArgument != "" {
 			link, batchID, _ := t.resolveLinkLocked(request.Arguments, definition.LinkArgument)
@@ -887,6 +911,9 @@ func (t *turnTaintTracker) applyFailClosedLocked(request *BuiltinToolRequest) {
 	request.FetchCount = t.failClosedFetch
 	request.QueryCount = t.failClosedQuery
 	request.TrustGrantOrdinal = failClosedGrantOrdinal
+	if isReadModeChildRequest(request) {
+		request.ReadModeExfilGuard = true
+	}
 	if t.failClosedFetch > t.fetchCount {
 		t.fetchCount = t.failClosedFetch
 	}
@@ -920,6 +947,9 @@ func (t *turnTaintTracker) applyRecordLocked(request *BuiltinToolRequest, defini
 	request.TrustGrantOrdinal = rec.GrantOrdinal
 	request.SessionRecord = nil
 	request.ResultBatch = nil
+	if isReadModeChildRequest(request) && rec.ReadModePrivateRead {
+		request.ReadModeExfilGuard = true
+	}
 
 	if definition.LinkArgument != "" {
 		if rawURL, ok := extractStringArg(request.Arguments, definition.LinkArgument); ok {
@@ -1026,6 +1056,9 @@ func (t *turnTaintTracker) observeResult(definition *BuiltinToolDefinition, call
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if callErr == nil && auratools.IsLocalOrPrivateReadTool(definition.Name) {
+		t.currentPrivateRead = true
+	}
 	if callErr == nil && len(res.Output) > 0 {
 		switch {
 		case definition.LinkArgument != "":
@@ -1135,4 +1168,27 @@ func hasErrorField(m map[string]any) bool {
 	}
 	v, ok := m["error"]
 	return ok && v != nil && v != ""
+}
+
+func isReadModeChildRequest(request *BuiltinToolRequest) bool {
+	return request != nil &&
+		request.Origin == turn.OriginChild &&
+		request.Delegation != nil &&
+		strings.EqualFold(strings.TrimSpace(request.Delegation.Access), "read")
+}
+
+func isPrivateContextBlock(block *turn.ContextBlock) bool {
+	if block == nil || strings.TrimSpace(block.Content) == "" {
+		return false
+	}
+	switch {
+	case block.Order >= turn.ContextOrderRecall && block.Order < turn.ContextOrderProfile:
+		return true
+	case block.Order == turn.ContextOrderProfile:
+		return true
+	case block.Order == turn.ContextOrderKnowledge:
+		return true
+	default:
+		return false
+	}
 }

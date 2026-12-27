@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +18,8 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/secret"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
+	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
 	aurausage "github.com/anggasct/aura/internal/platform/usage"
 	"github.com/anggasct/aura/internal/platform/workspace"
@@ -25,7 +28,8 @@ import (
 const (
 	SnapshotSchemaVersion = 1
 
-	defaultDelegationTimeout  = 5 * time.Minute
+	fallbackTaskTimeout       = 30 * time.Minute
+	fallbackMaxTaskTimeout    = 4 * time.Hour
 	maxTaskRunes              = 16000
 	maxTaskRunesWithAfter     = 9000
 	maxGroupTitleRunes        = 120
@@ -45,6 +49,8 @@ type DelegationTaskSpec struct {
 	AgentID        string        `json:"agent_id,omitempty"`
 	RoutingTags    []string      `json:"routing_tags,omitempty"`
 	Task           string        `json:"task"`
+	Access         string        `json:"access,omitempty"`
+	DoneWhen       string        `json:"done_when,omitempty"`
 	After          []int         `json:"after,omitempty"`
 	Tools          []string      `json:"tools,omitempty"`
 	BudgetTokens   int64         `json:"budget_tokens,omitempty"`
@@ -70,6 +76,7 @@ type DelegateRequest struct {
 	ParentWakeupDepth  int
 	ParentTainted      bool
 	ParentTaintSource  string
+	HasPrivateContext  bool
 	ParentDeadline     time.Time
 	ParentBudgetTokens int64
 	ParentBudgetCost   float64
@@ -122,32 +129,42 @@ type MessageResponse struct {
 }
 
 type DelegationOutcome struct {
-	Position       int      `json:"position,omitempty"`
-	Title          string   `json:"title,omitempty"`
-	ChildID        string   `json:"child_id"`
-	ChildSessionID string   `json:"child_session_id,omitempty"`
-	SpecialistID   string   `json:"specialist_id"`
-	SpecialistName string   `json:"specialist_name"`
-	TaskSummary    string   `json:"task_summary"`
-	State          string   `json:"state"`
-	Status         string   `json:"status,omitempty"`
-	Output         string   `json:"output,omitempty"`
-	Background     bool     `json:"background"`
-	BudgetTokens   int64    `json:"budget_tokens,omitempty"`
-	TokensUsed     int64    `json:"tokens_used"`
-	CostMicros     int64    `json:"cost_micros"`
-	Tainted        bool     `json:"tainted"`
-	Private        bool     `json:"private,omitempty"`
-	StaleInput     bool     `json:"stale_input,omitempty"`
-	ErrorCode      string   `json:"error_code,omitempty"`
-	ErrorMessage   string   `json:"error_message,omitempty"`
-	FailedTool     string   `json:"failed_tool,omitempty"`
-	WorkspaceRoot  string   `json:"workspace_root,omitempty"`
-	WorktreeBranch string   `json:"worktree_branch,omitempty"`
-	ChangedFiles   []string `json:"changed_files,omitempty"`
-	CommitsAhead   int      `json:"commits_ahead,omitempty"`
-	Dirty          bool     `json:"dirty,omitempty"`
-	DiffStat       string   `json:"diff_stat,omitempty"`
+	Position              int      `json:"position,omitempty"`
+	Title                 string   `json:"title,omitempty"`
+	ChildID               string   `json:"child_id"`
+	ChildSessionID        string   `json:"child_session_id,omitempty"`
+	SpecialistID          string   `json:"specialist_id"`
+	SpecialistName        string   `json:"specialist_name"`
+	TaskSummary           string   `json:"task_summary"`
+	Access                string   `json:"access,omitempty"`
+	ToolCount             int      `json:"tool_count"`
+	WorkspaceMode         string   `json:"workspace_mode,omitempty"`
+	DoneWhen              string   `json:"done_when,omitempty"`
+	UncommittedLeftOut    bool     `json:"uncommitted_left_out,omitempty"`
+	SkippedLargeFiles     int      `json:"skipped_large_files,omitempty"`
+	SkippedSymlinks       int      `json:"skipped_symlinks,omitempty"`
+	LimitReached          string   `json:"limit_reached,omitempty"`
+	CopyUnavailableReason string   `json:"copy_unavailable_reason,omitempty"`
+	CheckpointID          string   `json:"checkpoint_id,omitempty"`
+	State                 string   `json:"state"`
+	Status                string   `json:"status,omitempty"`
+	Output                string   `json:"output,omitempty"`
+	Background            bool     `json:"background"`
+	BudgetTokens          int64    `json:"budget_tokens,omitempty"`
+	TokensUsed            int64    `json:"tokens_used"`
+	CostMicros            int64    `json:"cost_micros"`
+	Tainted               bool     `json:"tainted"`
+	Private               bool     `json:"private,omitempty"`
+	StaleInput            bool     `json:"stale_input,omitempty"`
+	ErrorCode             string   `json:"error_code,omitempty"`
+	ErrorMessage          string   `json:"error_message,omitempty"`
+	FailedTool            string   `json:"failed_tool,omitempty"`
+	WorkspaceRoot         string   `json:"workspace_root,omitempty"`
+	WorktreeBranch        string   `json:"worktree_branch,omitempty"`
+	ChangedFiles          []string `json:"changed_files,omitempty"`
+	CommitsAhead          int      `json:"commits_ahead,omitempty"`
+	Dirty                 bool     `json:"dirty,omitempty"`
+	DiffStat              string   `json:"diff_stat,omitempty"`
 }
 
 type PendingClarificationView struct {
@@ -226,26 +243,36 @@ type ShowGroupRequest struct {
 }
 
 type GroupTaskView struct {
-	Position       int      `json:"position"`
-	Title          string   `json:"title"`
-	AgentID        string   `json:"agent_id"`
-	SpecialistName string   `json:"specialist_name"`
-	After          []int    `json:"after"`
-	State          string   `json:"state"`
-	Attempt        int      `json:"attempt"`
-	ChildID        string   `json:"child_id,omitempty"`
-	Private        bool     `json:"private"`
-	StaleInput     bool     `json:"stale_input,omitempty"`
-	Output         string   `json:"output,omitempty"`
-	TokensUsed     int64    `json:"tokens_used"`
-	CostMicros     int64    `json:"cost_micros"`
-	ErrorCode      string   `json:"error_code,omitempty"`
-	ErrorMessage   string   `json:"error_message,omitempty"`
-	WorkspaceRoot  string   `json:"workspace_root,omitempty"`
-	WorktreeBranch string   `json:"worktree_branch,omitempty"`
-	ChangedFiles   []string `json:"changed_files,omitempty"`
-	CommitsAhead   int      `json:"commits_ahead,omitempty"`
-	Dirty          bool     `json:"dirty,omitempty"`
+	Position              int      `json:"position"`
+	Title                 string   `json:"title"`
+	AgentID               string   `json:"agent_id"`
+	SpecialistName        string   `json:"specialist_name"`
+	Access                string   `json:"access,omitempty"`
+	ToolCount             int      `json:"tool_count"`
+	WorkspaceMode         string   `json:"workspace_mode,omitempty"`
+	DoneWhen              string   `json:"done_when,omitempty"`
+	UncommittedLeftOut    bool     `json:"uncommitted_left_out,omitempty"`
+	SkippedLargeFiles     int      `json:"skipped_large_files,omitempty"`
+	SkippedSymlinks       int      `json:"skipped_symlinks,omitempty"`
+	LimitReached          string   `json:"limit_reached,omitempty"`
+	CopyUnavailableReason string   `json:"copy_unavailable_reason,omitempty"`
+	CheckpointID          string   `json:"checkpoint_id,omitempty"`
+	After                 []int    `json:"after"`
+	State                 string   `json:"state"`
+	Attempt               int      `json:"attempt"`
+	ChildID               string   `json:"child_id,omitempty"`
+	Private               bool     `json:"private"`
+	StaleInput            bool     `json:"stale_input,omitempty"`
+	Output                string   `json:"output,omitempty"`
+	TokensUsed            int64    `json:"tokens_used"`
+	CostMicros            int64    `json:"cost_micros"`
+	ErrorCode             string   `json:"error_code,omitempty"`
+	ErrorMessage          string   `json:"error_message,omitempty"`
+	WorkspaceRoot         string   `json:"workspace_root,omitempty"`
+	WorktreeBranch        string   `json:"worktree_branch,omitempty"`
+	ChangedFiles          []string `json:"changed_files,omitempty"`
+	CommitsAhead          int      `json:"commits_ahead,omitempty"`
+	Dirty                 bool     `json:"dirty,omitempty"`
 }
 
 type GroupDetailView struct {
@@ -350,35 +377,39 @@ type ExtendResponse struct {
 }
 
 type ServiceDeps struct {
-	Config      *Config
-	Catalog     SpecialistCatalog
-	Backend     DelegationBackend
-	Store       *SQLiteStore
-	Bus         *ClarificationBus
-	GroupBus    *GroupBus
-	Dispatcher  *Dispatcher
-	Privacy     PrivacyResolver
-	UsageCaps   UsageGroupCapStore
-	Approvals   ApprovalInspector
-	TaintReader TaintReader
-	Secrets     secret.Source
-	Now         func() time.Time
+	Config        *Config
+	Catalog       SpecialistCatalog
+	Backend       DelegationBackend
+	Store         *SQLiteStore
+	Bus           *ClarificationBus
+	GroupBus      *GroupBus
+	Dispatcher    *Dispatcher
+	Privacy       PrivacyResolver
+	UsageCaps     UsageGroupCapStore
+	ToolInspector ToolActivityInspector
+	Snapshotter   TaskSnapshotter
+	Approvals     ApprovalInspector
+	TaintReader   TaintReader
+	Secrets       secret.Source
+	Now           func() time.Time
 }
 
 type Service struct {
-	cfg         *Config
-	catalog     SpecialistCatalog
-	backend     DelegationBackend
-	store       *SQLiteStore
-	bus         *ClarificationBus
-	groupBus    *GroupBus
-	dispatcher  *Dispatcher
-	privacy     PrivacyResolver
-	usageCaps   UsageGroupCapStore
-	approvals   ApprovalInspector
-	taintReader TaintReader
-	secrets     secret.Source
-	now         func() time.Time
+	cfg           *Config
+	catalog       SpecialistCatalog
+	backend       DelegationBackend
+	store         *SQLiteStore
+	bus           *ClarificationBus
+	groupBus      *GroupBus
+	dispatcher    *Dispatcher
+	privacy       PrivacyResolver
+	usageCaps     UsageGroupCapStore
+	toolInspector ToolActivityInspector
+	snapshotter   TaskSnapshotter
+	approvals     ApprovalInspector
+	taintReader   TaintReader
+	secrets       secret.Source
+	now           func() time.Time
 
 	extendMu      sync.Mutex
 	idemMu        sync.Mutex
@@ -419,17 +450,19 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 	if dispatcher == nil {
 		var err error
 		dispatcher, err = NewDispatcher(&DispatcherDeps{
-			Config:    cfg,
-			Store:     deps.Store,
-			Catalog:   deps.Catalog,
-			Backend:   deps.Backend,
-			Privacy:   deps.Privacy,
-			UsageCaps: deps.UsageCaps,
-			Approvals: deps.Approvals,
-			Secrets:   deps.Secrets,
-			GroupBus:  groupBus,
-			ClarBus:   bus,
-			Now:       now,
+			Config:        cfg,
+			Store:         deps.Store,
+			Catalog:       deps.Catalog,
+			Backend:       deps.Backend,
+			Privacy:       deps.Privacy,
+			UsageCaps:     deps.UsageCaps,
+			ToolInspector: deps.ToolInspector,
+			Snapshotter:   deps.Snapshotter,
+			Approvals:     deps.Approvals,
+			Secrets:       deps.Secrets,
+			GroupBus:      groupBus,
+			ClarBus:       bus,
+			Now:           now,
 		})
 		if err != nil {
 			return nil, err
@@ -445,6 +478,8 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		dispatcher:    dispatcher,
 		privacy:       deps.Privacy,
 		usageCaps:     deps.UsageCaps,
+		toolInspector: deps.ToolInspector,
+		snapshotter:   deps.Snapshotter,
 		approvals:     deps.Approvals,
 		taintReader:   deps.TaintReader,
 		secrets:       deps.Secrets,
@@ -473,22 +508,161 @@ func (s *Service) ListSpecialists(coordinatorID string) []SpecialistInfo {
 }
 
 type resolvedTaskPlan struct {
-	position      int
-	title         string
-	spec          SpecialistInfo
-	task          string
-	summary       string
-	after         []int
-	tools         []string
-	allowedTools  []string
-	budgetTokens  int64
-	budgetCost    int64
-	budgetTools   int
-	timeout       time.Duration
-	workspaceMode string
-	repoPath      string
-	baseRef       string
-	private       bool
+	position           int
+	title              string
+	spec               SpecialistInfo
+	task               string
+	summary            string
+	access             string
+	doneWhen           string
+	after              []int
+	resolvedTools      []string
+	budgetTokens       int64
+	budgetCost         int64
+	budgetTools        int
+	timeout            time.Duration
+	explicitTimeout    bool
+	workspaceMode      string
+	worktreeRoot       string
+	repoPath           string
+	baseRef            string
+	resolvedWorkDir    string
+	projectID          string
+	folderID           string
+	uncommittedLeftOut bool
+	private            bool
+	hasPrivateContext  bool
+}
+
+func (s *Service) timeoutLimits() (defaultTimeout, maxTimeout time.Duration) {
+	defaultTimeout = fallbackTaskTimeout
+	maxTimeout = fallbackMaxTaskTimeout
+	if s != nil && s.backend != nil {
+		if ta, ok := s.backend.(TimeoutAwareBackend); ok {
+			d, m := ta.TimeoutLimits()
+			if d > 0 {
+				defaultTimeout = d
+			}
+			if m > 0 {
+				maxTimeout = m
+			}
+		}
+	}
+	if maxTimeout < defaultTimeout {
+		maxTimeout = defaultTimeout
+	}
+	return defaultTimeout, maxTimeout
+}
+
+func (s *Service) defaultToolCalls() int {
+	if s != nil && s.cfg != nil && s.cfg.DefaultToolCalls > 0 {
+		return s.cfg.DefaultToolCalls
+	}
+	return defaultStaffToolCalls
+}
+
+func (s *Service) isActingTool(name string) bool {
+	if s == nil || s.toolInspector == nil {
+		return true
+	}
+	return s.toolInspector.IsActingTool(name)
+}
+
+func (s *Service) deriveGroupDuration(plans []resolvedTaskPlan) time.Duration {
+	defaultTimeout, maxTimeout := s.timeoutLimits()
+	configured := time.Duration(s.cfg.GroupMaxDuration)
+	if configured <= 0 {
+		configured = defaultGroupMaxDuration
+	}
+	dist := make([]time.Duration, len(plans))
+	var compute func(idx int) time.Duration
+	compute = func(idx int) time.Duration {
+		if dist[idx] > 0 {
+			return dist[idx]
+		}
+		var maxDep time.Duration
+		for _, dep := range plans[idx].after {
+			if dep >= 1 && dep <= len(plans) {
+				if d := compute(dep - 1); d > maxDep {
+					maxDep = d
+				}
+			}
+		}
+		step := plans[idx].timeout
+		if configured < defaultTimeout && !plans[idx].explicitTimeout && step > configured {
+			step = configured
+		}
+		dist[idx] = maxDep + step
+		return dist[idx]
+	}
+	var criticalPath time.Duration
+	for i := range plans {
+		if d := compute(i); d > criticalPath {
+			criticalPath = d
+		}
+	}
+	dur := max(configured, criticalPath)
+	if maxTimeout > 0 && dur > maxTimeout {
+		dur = maxTimeout
+	}
+	return dur
+}
+
+func (s *Service) deriveGroupDurationForTasks(tasks []GroupTaskRecord) time.Duration {
+	defaultTimeout, maxTimeout := s.timeoutLimits()
+	configured := time.Duration(s.cfg.GroupMaxDuration)
+	if configured <= 0 {
+		configured = defaultGroupMaxDuration
+	}
+	byPos := make(map[int]*GroupTaskRecord, len(tasks))
+	for i := range tasks {
+		byPos[tasks[i].Position] = &tasks[i]
+	}
+	dist := make(map[int]time.Duration, len(tasks))
+	visiting := make(map[int]bool, len(tasks))
+	var compute func(pos int) time.Duration
+	compute = func(pos int) time.Duration {
+		if d, ok := dist[pos]; ok {
+			return d
+		}
+		if visiting[pos] {
+			return 0
+		}
+		t := byPos[pos]
+		if t == nil {
+			return 0
+		}
+		visiting[pos] = true
+		var maxDep time.Duration
+		for _, dep := range t.AfterPositions() {
+			if d := compute(dep); d > maxDep {
+				maxDep = d
+			}
+		}
+		delete(visiting, pos)
+		step := defaultTimeout
+		explicit := false
+		if decoded, err := t.DecodeRequest(); err == nil && decoded.TimeoutNanos > 0 {
+			step = time.Duration(decoded.TimeoutNanos)
+			explicit = step != defaultTimeout
+		}
+		if configured < defaultTimeout && !explicit && step > configured {
+			step = configured
+		}
+		dist[pos] = maxDep + step
+		return dist[pos]
+	}
+	var criticalPath time.Duration
+	for i := range tasks {
+		if d := compute(tasks[i].Position); d > criticalPath {
+			criticalPath = d
+		}
+	}
+	dur := max(configured, criticalPath)
+	if maxTimeout > 0 && dur > maxTimeout {
+		dur = maxTimeout
+	}
+	return dur
 }
 
 func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateResponse, error) {
@@ -520,7 +694,7 @@ func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateR
 	}
 	now := s.now().UTC()
 	var remainingDeadline time.Duration
-	if !req.ParentDeadline.IsZero() {
+	if !req.Background && !req.ParentDeadline.IsZero() {
 		remainingDeadline = req.ParentDeadline.UTC().Sub(now)
 		if remainingDeadline <= 0 {
 			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeBudgetExceeded, "parent turn deadline already expired"))
@@ -548,14 +722,14 @@ func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateR
 
 	taskCount := int64(len(req.Tasks))
 	var perTaskTokenCap int64
-	if req.ParentBudgetTokens > 0 {
+	if !req.Background && req.ParentBudgetTokens > 0 {
 		perTaskTokenCap = req.ParentBudgetTokens / taskCount
 		if perTaskTokenCap < 1 {
 			perTaskTokenCap = 1
 		}
 	}
 	var perTaskCostMicros int64
-	if req.ParentBudgetCost > 0 {
+	if !req.Background && req.ParentBudgetCost > 0 {
 		totalMicros := int64(req.ParentBudgetCost * 1_000_000)
 		perTaskCostMicros = totalMicros / taskCount
 		if perTaskCostMicros < 1 {
@@ -563,12 +737,47 @@ func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateR
 		}
 	}
 	var perTaskToolsCap int
-	if req.ParentBudgetTools > 0 {
+	if !req.Background && req.ParentBudgetTools > 0 {
 		perTaskToolsCap = req.ParentBudgetTools / len(req.Tasks)
 		if perTaskToolsCap < 1 {
 			perTaskToolsCap = 1
 		}
 	}
+
+	var toolRestriction *turn.ToolRestriction
+	if r := turn.ToolRestrictionFrom(ctx); r != nil {
+		toolRestriction = &turn.ToolRestriction{
+			Allowed:           slices.Clone(r.Allowed),
+			AllowedRecipients: slices.Clone(r.AllowedRecipients),
+			AllowedDomains:    slices.Clone(r.AllowedDomains),
+			DenyDestructive:   r.DenyDestructive,
+			DenyTrustGrant:    r.DenyTrustGrant,
+		}
+	}
+	var restrictionSet map[string]struct{}
+	if toolRestriction != nil && len(toolRestriction.Allowed) > 0 {
+		restrictionSet = make(map[string]struct{}, len(toolRestriction.Allowed))
+		for _, name := range toolRestriction.Allowed {
+			if trimmed := strings.TrimSpace(name); trimmed != "" {
+				restrictionSet[trimmed] = struct{}{}
+			}
+		}
+	}
+
+	parentSessionPrivateReads := false
+	if s.toolInspector != nil && strings.TrimSpace(req.ParentSessionID) != "" {
+		if calls, cErr := s.toolInspector.ListChildToolCalls(ctx, req.ParentSessionID); cErr == nil {
+			for _, call := range calls {
+				if tools.IsLocalOrPrivateReadTool(call.Name) {
+					parentSessionPrivateReads = true
+					break
+				}
+			}
+		}
+	}
+
+	defaultTimeout, maxTimeout := s.timeoutLimits()
+	defaultToolCalls := s.defaultToolCalls()
 
 	plans := make([]resolvedTaskPlan, len(req.Tasks))
 	for i := range req.Tasks {
@@ -600,6 +809,30 @@ func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateR
 			}
 		}
 
+		rawAccess := strings.TrimSpace(t.Access)
+		var access string
+		switch rawAccess {
+		case "", TaskAccessRead:
+			access = TaskAccessRead
+		case TaskAccessWrite:
+			access = TaskAccessWrite
+		default:
+			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d access must be read or write", pos))
+		}
+
+		doneWhen := strings.TrimSpace(t.DoneWhen)
+		if t.DoneWhen != "" && doneWhen == "" {
+			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d done_when must be between 1 and %d runes", pos, maxDoneWhenRunes))
+		}
+		if doneWhen != "" {
+			if utf8.RuneCountInString(doneWhen) > maxDoneWhenRunes {
+				return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d done_when must be between 1 and %d runes", pos, maxDoneWhenRunes))
+			}
+			if _, matched := secret.MatchSensitive(doneWhen, screen); matched {
+				return DelegateResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "task %d done_when contains sensitive secret material and was blocked", pos))
+			}
+		}
+
 		after := slices.Clone(t.After)
 		slices.Sort(after)
 		after = slices.Compact(after)
@@ -617,55 +850,104 @@ func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateR
 		if err != nil {
 			return DelegateResponse{}, markPreFlight(Wrapf(ErrorCodeSpecialistDenied, err, "task %d specialist resolution failed", pos))
 		}
-		allowedTools, allowed := s.catalog.EffectiveDelegatedTools(coordinatorID, spec.ID)
+		rawAllowedTools, allowed := s.catalog.EffectiveDelegatedTools(coordinatorID, spec.ID)
 		if !allowed {
 			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeSpecialistDenied, "coordinator %q is not permitted to delegate to specialist %q", coordinatorID, spec.ID))
 		}
-		var requestedTools []string
-		if len(t.Tools) > 0 {
-			allowedSet := make(map[string]struct{}, len(allowedTools))
-			for _, name := range allowedTools {
-				allowedSet[name] = struct{}{}
+		allowedTools := make([]string, 0, len(rawAllowedTools))
+		allowedSet := make(map[string]struct{}, len(rawAllowedTools))
+		for _, rawName := range rawAllowedTools {
+			name := strings.TrimSpace(rawName)
+			if name == "" || tools.IsForbiddenChildCapability(name) {
+				continue
 			}
-			requestedTools = make([]string, 0, len(t.Tools))
+			if restrictionSet != nil {
+				if _, ok := restrictionSet[name]; !ok {
+					continue
+				}
+			}
+			if _, dup := allowedSet[name]; dup {
+				continue
+			}
+			allowedSet[name] = struct{}{}
+			allowedTools = append(allowedTools, name)
+		}
+
+		var candidateTools []string
+		if len(t.Tools) > 0 {
+			candidateTools = make([]string, 0, len(t.Tools))
 			for _, rawTool := range t.Tools {
 				name := strings.TrimSpace(rawTool)
 				if name == "" {
 					continue
 				}
+				if tools.IsForbiddenChildCapability(name) {
+					return DelegateResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "tool %q is forbidden for delegated workers", name))
+				}
+				if access == TaskAccessRead && s.isActingTool(name) {
+					return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeAccessTooLow, "tool %q requires access=write", name))
+				}
 				if _, ok := allowedSet[name]; !ok {
 					return DelegateResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "tool %q is not permitted for specialist %q", name, spec.ID))
 				}
-				if !slices.Contains(requestedTools, name) {
-					requestedTools = append(requestedTools, name)
+				if !slices.Contains(candidateTools, name) {
+					candidateTools = append(candidateTools, name)
 				}
 			}
+		} else {
+			candidateTools = allowedTools
 		}
+		resolvedTools := make([]string, 0, len(candidateTools))
+		for _, name := range candidateTools {
+			if access == TaskAccessRead && s.isActingTool(name) {
+				continue
+			}
+			resolvedTools = append(resolvedTools, name)
+		}
+		slices.Sort(resolvedTools)
+		resolvedTools = slices.Compact(resolvedTools)
+		if len(resolvedTools) == 0 {
+			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeNoTools, "task %d has no permitted tools for access=%s", pos, access))
+		}
+
 		if t.BudgetTokens < 0 {
 			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d budget_tokens must be >= 0", pos))
 		}
 		budgetTokens := s.resolveTaskBudgetTokens(t.BudgetTokens, spec.DefaultBudgetTokens, perTaskTokenCap)
+		budgetTools := defaultToolCalls
+		if perTaskToolsCap > 0 && perTaskToolsCap < budgetTools {
+			budgetTools = perTaskToolsCap
+		}
+		explicitTimeout := false
 		timeout := t.Timeout
-		if timeout <= 0 && t.TimeoutSeconds > 0 {
+		if timeout > 0 {
+			explicitTimeout = true
+		} else if t.TimeoutSeconds > 0 {
 			timeout = time.Duration(t.TimeoutSeconds) * time.Second
+			explicitTimeout = true
 		}
-		if timeout <= 0 {
+		if timeout <= 0 && req.Timeout > 0 {
 			timeout = req.Timeout
+			explicitTimeout = true
 		}
 		if timeout <= 0 {
-			timeout = defaultDelegationTimeout
+			timeout = defaultTimeout
 		}
-		if remainingDeadline > 0 && timeout > remainingDeadline {
+		if maxTimeout > 0 && timeout > maxTimeout {
+			timeout = maxTimeout
+		}
+		if !req.Background && remainingDeadline > 0 && timeout > remainingDeadline {
 			timeout = remainingDeadline
 		}
+
 		workspaceMode := strings.TrimSpace(t.WorkspaceMode)
 		repoPath := strings.TrimSpace(t.RepoPath)
 		baseRef := strings.TrimSpace(t.BaseRef)
-		if workspaceMode != "" && workspaceMode != "shared" && workspaceMode != "worktree" {
+		if workspaceMode != "" && workspaceMode != WorkspaceModeShared && workspaceMode != WorkspaceModeWorktree {
 			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d workspace_mode must be shared or worktree", pos))
 		}
-		if workspaceMode != "worktree" && (repoPath != "" || baseRef != "") {
-			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d repo_path and base_ref require workspace_mode=worktree", pos))
+		if workspaceMode == WorkspaceModeShared && baseRef != "" {
+			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d base_ref cannot be used with workspace_mode=shared", pos))
 		}
 		if len(repoPath) > maxRepoPathBytes || strings.ContainsRune(repoPath, 0) {
 			return DelegateResponse{}, markPreFlight(Errorf(ErrorCodeInvalidArgument, "task %d repo_path is invalid", pos))
@@ -676,23 +958,103 @@ func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateR
 		if err := workspace.ValidateWorktreeBaseRef(baseRef); err != nil {
 			return DelegateResponse{}, markPreFlight(Wrapf(ErrorCodeInvalidArgument, err, "task %d invalid base_ref", pos))
 		}
+
+		var resolvedWorkDir, worktreeRoot, projectID, folderID string
+		var uncommittedLeftOut bool
+		if req.ExecutionTarget != nil && req.ExecutionTarget.HasFolders() && !req.ExecutionTarget.IsNode() {
+			folder, _, fErr := toolbroker.ResolveStationFolder(&toolbroker.ToolRequest{ExecutionTarget: req.ExecutionTarget}, "", repoPath)
+			if fErr != nil {
+				return DelegateResponse{}, markPreFlight(Wrapf(ErrorCodePermissionDenied, fErr, "task %d %s", pos, fErr.Error()))
+			}
+			var targetDir string
+			switch {
+			case repoPath == "":
+				targetDir = folder.RootPath
+			case filepath.IsAbs(repoPath):
+				if _, relErr := toolbroker.RelativePathInFolder(folder.RootPath, repoPath); relErr != nil {
+					return DelegateResponse{}, markPreFlight(Wrapf(ErrorCodePermissionDenied, relErr, "task %d %s", pos, relErr.Error()))
+				}
+				targetDir = filepath.Clean(repoPath)
+			default:
+				if relErr := workspace.ValidateRelative(repoPath); relErr != nil {
+					return DelegateResponse{}, markPreFlight(Wrapf(ErrorCodePermissionDenied, relErr, "task %d repo_path must stay inside the attached project folder", pos))
+				}
+				targetDir = filepath.Join(folder.RootPath, filepath.FromSlash(repoPath))
+			}
+			canonRoot, rootErr := workspace.CanonicalizePath(folder.RootPath)
+			if rootErr != nil {
+				return DelegateResponse{}, markPreFlight(Wrapf(ErrorCodePermissionDenied, rootErr, "task %d project folder could not be resolved", pos))
+			}
+			canonTarget, targetErr := workspace.CanonicalizePath(targetDir)
+			if targetErr != nil {
+				return DelegateResponse{}, markPreFlight(Wrapf(ErrorCodePermissionDenied, targetErr, "task %d target work folder could not be resolved", pos))
+			}
+			if !workspace.IsPathWithin(canonRoot, canonTarget) {
+				return DelegateResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "task %d repo_path escapes the attached project folder", pos))
+			}
+			projectID = req.ExecutionTarget.ProjectID
+			folderID = folder.ID
+			worktreeRoot = canonRoot
+			if access == TaskAccessWrite {
+				gitStatus := workspace.InspectGitRepo(ctx, canonTarget)
+				switch workspaceMode {
+				case WorkspaceModeWorktree:
+					if gitStatus.IsGitRepo {
+						uncommittedLeftOut = gitStatus.Uncommitted
+					}
+				case "":
+					if gitStatus.IsGitRepo {
+						workspaceMode = WorkspaceModeWorktree
+						uncommittedLeftOut = gitStatus.Uncommitted
+					} else {
+						if folder.ReadOnly {
+							return DelegateResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "task %d cannot write to read-only project folder", pos))
+						}
+						workspaceMode = WorkspaceModeShared
+						resolvedWorkDir = canonTarget
+					}
+				case WorkspaceModeShared:
+					if folder.ReadOnly {
+						return DelegateResponse{}, markPreFlight(Errorf(ErrorCodePermissionDenied, "task %d cannot write to read-only project folder", pos))
+					}
+					resolvedWorkDir = canonTarget
+				}
+			} else if workspaceMode == "" {
+				workspaceMode = WorkspaceModeShared
+			}
+		} else if repoPath != "" && workspaceMode != WorkspaceModeWorktree {
+			_, _, fErr := toolbroker.ResolveStationFolder(&toolbroker.ToolRequest{ExecutionTarget: req.ExecutionTarget}, "", repoPath)
+			return DelegateResponse{}, markPreFlight(Wrapf(ErrorCodePermissionDenied, fErr, "task %d %s", pos, fErr.Error()))
+		}
+
+		isPrivate := isAgentLocalOnly(s.privacy, spec.ID)
+		hasPrivateCtx := req.HasPrivateContext || isPrivate || parentSessionPrivateReads
+
 		plans[i] = resolvedTaskPlan{
-			position:      pos,
-			title:         taskTitle,
-			spec:          spec,
-			task:          taskText,
-			summary:       summarizeDelegationTask(taskText, screen),
-			after:         after,
-			tools:         requestedTools,
-			allowedTools:  allowedTools,
-			budgetTokens:  budgetTokens,
-			budgetCost:    perTaskCostMicros,
-			budgetTools:   perTaskToolsCap,
-			timeout:       timeout,
-			workspaceMode: workspaceMode,
-			repoPath:      repoPath,
-			baseRef:       baseRef,
-			private:       isAgentLocalOnly(s.privacy, spec.ID),
+			position:           pos,
+			title:              taskTitle,
+			spec:               spec,
+			task:               taskText,
+			summary:            summarizeDelegationTask(taskText, screen),
+			access:             access,
+			doneWhen:           doneWhen,
+			after:              after,
+			resolvedTools:      resolvedTools,
+			budgetTokens:       budgetTokens,
+			budgetCost:         perTaskCostMicros,
+			budgetTools:        budgetTools,
+			timeout:            timeout,
+			explicitTimeout:    explicitTimeout,
+			workspaceMode:      workspaceMode,
+			worktreeRoot:       worktreeRoot,
+			repoPath:           repoPath,
+			baseRef:            baseRef,
+			resolvedWorkDir:    resolvedWorkDir,
+			projectID:          projectID,
+			folderID:           folderID,
+			uncommittedLeftOut: uncommittedLeftOut,
+			private:            isPrivate,
+			hasPrivateContext:  hasPrivateCtx,
 		}
 	}
 
@@ -703,6 +1065,9 @@ func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateR
 		for _, depPos := range plans[i].after {
 			if plans[depPos-1].private && !plans[i].private {
 				return DelegateResponse{}, markPreFlight(Errorf(ErrorCodePrivateDependency, "task %d depends on local-only task %d but is not local-only", plans[i].position, depPos))
+			}
+			if plans[depPos-1].hasPrivateContext {
+				plans[i].hasPrivateContext = true
 			}
 		}
 	}
@@ -729,16 +1094,6 @@ func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateR
 		budgetPool = attr.BudgetPool
 		budgetScopeKey = attr.ScopeKey
 	}
-	var toolRestriction *turn.ToolRestriction
-	if r := turn.ToolRestrictionFrom(ctx); r != nil {
-		toolRestriction = &turn.ToolRestriction{
-			Allowed:           slices.Clone(r.Allowed),
-			AllowedRecipients: slices.Clone(r.AllowedRecipients),
-			AllowedDomains:    slices.Clone(r.AllowedDomains),
-			DenyDestructive:   r.DenyDestructive,
-			DenyTrustGrant:    r.DenyTrustGrant,
-		}
-	}
 
 	idemKey := strings.TrimSpace(req.IdempotencyKey)
 	if idemKey == "" {
@@ -754,10 +1109,7 @@ func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateR
 	if maxCost <= 0 {
 		maxCost = defaultGroupMaxCostMicros
 	}
-	maxDur := time.Duration(s.cfg.GroupMaxDuration)
-	if maxDur <= 0 {
-		maxDur = defaultGroupMaxDuration
-	}
+	maxDur := s.deriveGroupDuration(plans)
 	wakeupDepth := 0
 	if isAgent {
 		wakeupDepth = req.ParentWakeupDepth
@@ -824,23 +1176,32 @@ func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateR
 		for i := range plans {
 			p := &plans[i]
 			storedReq := StoredTaskRequest{
-				Prompt:          p.task,
-				RequestedTools:  slices.Clone(p.tools),
-				AllowedTools:    slices.Clone(p.allowedTools),
-				BudgetTokens:    p.budgetTokens,
-				BudgetCost:      p.budgetCost,
-				BudgetTools:     p.budgetTools,
-				TimeoutNanos:    int64(p.timeout),
-				WorkspaceMode:   p.workspaceMode,
-				RepoPath:        p.repoPath,
-				BaseRef:         p.baseRef,
-				ExecutionTarget: req.ExecutionTarget.Clone(),
-				ToolRestriction: toolRestriction,
-				BudgetPool:      budgetPool,
-				BudgetScopeKey:  budgetScopeKey,
-				OwnerID:         cmp.Or(strings.TrimSpace(req.OwnerID), principal.OwnerID),
-				PrincipalClass:  req.PrincipalClass,
-				TaskSummary:     p.summary,
+				Prompt:             p.task,
+				Access:             p.access,
+				DoneWhen:           p.doneWhen,
+				RequestedTools:     slices.Clone(p.resolvedTools),
+				AllowedTools:       slices.Clone(p.resolvedTools),
+				ToolsResolved:      true,
+				BudgetTokens:       p.budgetTokens,
+				BudgetCost:         p.budgetCost,
+				BudgetTools:        p.budgetTools,
+				TimeoutNanos:       int64(p.timeout),
+				WorkspaceMode:      p.workspaceMode,
+				WorktreeRoot:       p.worktreeRoot,
+				RepoPath:           p.repoPath,
+				BaseRef:            p.baseRef,
+				ResolvedWorkDir:    p.resolvedWorkDir,
+				ProjectID:          p.projectID,
+				FolderID:           p.folderID,
+				HasPrivateContext:  p.hasPrivateContext,
+				UncommittedLeftOut: p.uncommittedLeftOut,
+				ExecutionTarget:    req.ExecutionTarget.Clone(),
+				ToolRestriction:    toolRestriction,
+				BudgetPool:         budgetPool,
+				BudgetScopeKey:     budgetScopeKey,
+				OwnerID:            cmp.Or(strings.TrimSpace(req.OwnerID), principal.OwnerID),
+				PrincipalClass:     req.PrincipalClass,
+				TaskSummary:        p.summary,
 			}
 			reqBytes, mErr := json.Marshal(storedReq)
 			if mErr != nil {
@@ -854,17 +1215,21 @@ func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateR
 				afterBytes = []byte("[]")
 			}
 			tasks[i] = GroupTaskRecord{
-				GroupID:     groupID,
-				Position:    p.position,
-				Title:       p.title,
-				AgentID:     p.spec.ID,
-				RequestJSON: string(reqBytes),
-				AfterJSON:   string(afterBytes),
-				State:       TaskStateWaiting,
-				Attempt:     1,
-				Private:     p.private,
-				CreatedAt:   now,
-				UpdatedAt:   now,
+				GroupID:         groupID,
+				Position:        p.position,
+				Title:           p.title,
+				AgentID:         p.spec.ID,
+				Access:          p.access,
+				DoneWhen:        p.doneWhen,
+				WorkspaceMode:   p.workspaceMode,
+				ResolvedWorkDir: p.resolvedWorkDir,
+				RequestJSON:     string(reqBytes),
+				AfterJSON:       string(afterBytes),
+				State:           TaskStateWaiting,
+				Attempt:         1,
+				Private:         p.private,
+				CreatedAt:       now,
+				UpdatedAt:       now,
 			}
 		}
 		if err := s.store.CreateGroup(txCtx, &group, tasks); err != nil {
@@ -903,16 +1268,16 @@ func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateR
 		return s.buildGroupDelegateResponse(ctx, &group, tasks, nil, allowPrivate, false, ""), nil
 	}
 
-	var maxTimeout time.Duration
+	var waitMaxTimeout time.Duration
 	for i := range plans {
-		if plans[i].timeout > maxTimeout {
-			maxTimeout = plans[i].timeout
+		if plans[i].timeout > waitMaxTimeout {
+			waitMaxTimeout = plans[i].timeout
 		}
 	}
-	if maxTimeout <= 0 {
-		maxTimeout = defaultDelegationTimeout
+	if waitMaxTimeout <= 0 {
+		waitMaxTimeout, _ = s.timeoutLimits()
 	}
-	waitDeadline := s.now().UTC().Add(maxTimeout)
+	waitDeadline := s.now().UTC().Add(waitMaxTimeout)
 	if !req.ParentDeadline.IsZero() && req.ParentDeadline.UTC().Before(waitDeadline) {
 		waitDeadline = req.ParentDeadline.UTC()
 	}
@@ -1083,10 +1448,24 @@ func (s *Service) buildGroupDelegateResponse(
 		if hasRec && rec.Tainted {
 			resp.Tainted = true
 		}
+		decodedReq, decodeErr := t.DecodeRequest()
+		access := normalizeTaskAccess(cmpOr(t.Access, decodedReq.Access))
+		toolCount := len(decodedReq.RequestedTools)
+		if toolCount == 0 {
+			toolCount = len(decodedReq.AllowedTools)
+		}
+		wsMode := cmpOr(t.WorkspaceMode, decodedReq.WorkspaceMode)
+		if wsMode == "" && strings.TrimSpace(rec.WorktreeBranch) != "" {
+			wsMode = WorkspaceModeWorktree
+		}
+		if wsMode == "" {
+			wsMode = WorkspaceModeNone
+		}
+		doneWhen := cmpOr(t.DoneWhen, decodedReq.DoneWhen)
 		isPrivate := t.Private || (hasRec && rec.Private)
 		outText := rec.Output
 		errCode := publicTaskErrorCode(t.State, t.ErrorCode, rec.ErrorCode)
-		errMsg := rec.ErrorMessage
+		errMsg := cmpOr(rec.ErrorMessage, decodedReq.FailureDetail)
 		failedTool := rec.FailedTool
 		wsRoot := rec.WorkspaceRoot
 		wtBranch := rec.WorktreeBranch
@@ -1112,38 +1491,46 @@ func (s *Service) buildGroupDelegateResponse(
 			diffStat = ""
 		}
 		budgetTokens := rec.BudgetTokens
-		if budgetTokens == 0 {
-			if decodedReq, dErr := t.DecodeRequest(); dErr == nil {
-				budgetTokens = decodedReq.BudgetTokens
-			}
+		if budgetTokens == 0 && decodeErr == nil {
+			budgetTokens = decodedReq.BudgetTokens
 		}
 		outcome := DelegationOutcome{
-			Position:       t.Position,
-			Title:          t.Title,
-			ChildID:        t.ChildID,
-			ChildSessionID: rec.ChildSessionID,
-			SpecialistID:   t.AgentID,
-			SpecialistName: name,
-			TaskSummary:    t.Title,
-			State:          t.State,
-			Status:         rec.Status,
-			Output:         outText,
-			Background:     true,
-			BudgetTokens:   budgetTokens,
-			TokensUsed:     rec.TokensUsed,
-			CostMicros:     rec.CostMicros,
-			Tainted:        rec.Tainted,
-			Private:        isPrivate,
-			StaleInput:     t.StaleInput,
-			ErrorCode:      errCode,
-			ErrorMessage:   errMsg,
-			FailedTool:     failedTool,
-			WorkspaceRoot:  wsRoot,
-			WorktreeBranch: wtBranch,
-			ChangedFiles:   changedFiles,
-			CommitsAhead:   commitsAhead,
-			Dirty:          dirty,
-			DiffStat:       diffStat,
+			Position:              t.Position,
+			Title:                 t.Title,
+			ChildID:               t.ChildID,
+			ChildSessionID:        rec.ChildSessionID,
+			SpecialistID:          t.AgentID,
+			SpecialistName:        name,
+			TaskSummary:           t.Title,
+			Access:                access,
+			ToolCount:             toolCount,
+			WorkspaceMode:         wsMode,
+			DoneWhen:              doneWhen,
+			UncommittedLeftOut:    decodedReq.UncommittedLeftOut,
+			SkippedLargeFiles:     decodedReq.SkippedLargeFiles,
+			SkippedSymlinks:       decodedReq.SkippedSymlinks,
+			LimitReached:          LimitReachedKind(errCode),
+			CopyUnavailableReason: decodedReq.CopyUnavailableReason,
+			CheckpointID:          decodedReq.PreTaskCheckpointID,
+			State:                 t.State,
+			Status:                rec.Status,
+			Output:                outText,
+			Background:            true,
+			BudgetTokens:          budgetTokens,
+			TokensUsed:            rec.TokensUsed,
+			CostMicros:            rec.CostMicros,
+			Tainted:               rec.Tainted,
+			Private:               isPrivate,
+			StaleInput:            t.StaleInput,
+			ErrorCode:             errCode,
+			ErrorMessage:          errMsg,
+			FailedTool:            failedTool,
+			WorkspaceRoot:         wsRoot,
+			WorktreeBranch:        wtBranch,
+			ChangedFiles:          changedFiles,
+			CommitsAhead:          commitsAhead,
+			Dirty:                 dirty,
+			DiffStat:              diffStat,
 		}
 		resp.Delegations = append(resp.Delegations, outcome)
 		resp.Attribution = append(resp.Attribution, AttributionEntry{
@@ -1426,10 +1813,7 @@ func (s *Service) messageGroupChild(ctx context.Context, req *MessageRequest, gc
 	targetRound := group.Round
 	lostRace := false
 	var cancelTargets []CancelTarget
-	maxDur := time.Duration(s.cfg.GroupMaxDuration)
-	if maxDur <= 0 {
-		maxDur = defaultGroupMaxDuration
-	}
+	maxDur := s.deriveGroupDurationForTasks(tasks)
 	if err := s.store.RunInTx(ctx, func(txCtx context.Context) error {
 		if isSettled {
 			nextDepth := 0
@@ -1594,7 +1978,7 @@ func (s *Service) messageUngroupedChild(ctx context.Context, req *MessageRequest
 	}
 	reqTimeout := req.Timeout
 	now := s.now().UTC()
-	if !req.ParentDeadline.IsZero() {
+	if !req.Background && !req.ParentDeadline.IsZero() {
 		remaining := req.ParentDeadline.UTC().Sub(now)
 		if remaining <= 0 {
 			return MessageResponse{}, markPreFlight(Errorf(ErrorCodeBudgetExceeded, "parent turn deadline already expired"))
@@ -1647,7 +2031,7 @@ func (s *Service) messageUngroupedChild(ctx context.Context, req *MessageRequest
 func (s *Service) resolveWaitDeadline(reqTimeout time.Duration, parentDeadline time.Time) time.Time {
 	waitTimeout := reqTimeout
 	if waitTimeout <= 0 {
-		waitTimeout = defaultDelegationTimeout
+		waitTimeout, _ = s.timeoutLimits()
 	}
 	waitDeadline := s.now().UTC().Add(waitTimeout)
 	if !parentDeadline.IsZero() && parentDeadline.UTC().Before(waitDeadline) {
@@ -1859,10 +2243,24 @@ func (s *Service) ShowGroup(ctx context.Context, req *ShowGroupRequest) (GroupDe
 		if strings.TrimSpace(t.ChildID) != "" {
 			rec, hasRec, _ = s.backend.Get(ctx, t.ChildID)
 		}
+		decodedReq, _ := t.DecodeRequest()
+		access := normalizeTaskAccess(cmpOr(t.Access, decodedReq.Access))
+		toolCount := len(decodedReq.RequestedTools)
+		if toolCount == 0 {
+			toolCount = len(decodedReq.AllowedTools)
+		}
+		wsMode := cmpOr(t.WorkspaceMode, decodedReq.WorkspaceMode)
+		if wsMode == "" && strings.TrimSpace(rec.WorktreeBranch) != "" {
+			wsMode = WorkspaceModeWorktree
+		}
+		if wsMode == "" {
+			wsMode = WorkspaceModeNone
+		}
+		doneWhen := cmpOr(t.DoneWhen, decodedReq.DoneWhen)
 		isPrivate := t.Private || (hasRec && rec.Private)
 		outText := rec.Output
 		errCode := publicTaskErrorCode(t.State, t.ErrorCode, rec.ErrorCode)
-		errMsg := rec.ErrorMessage
+		errMsg := cmpOr(rec.ErrorMessage, decodedReq.FailureDetail)
 		wsRoot := rec.WorkspaceRoot
 		wtBranch := rec.WorktreeBranch
 		changedFiles := slices.Clone(rec.ChangedFiles)
@@ -1888,26 +2286,36 @@ func (s *Service) ShowGroup(ctx context.Context, req *ShowGroupRequest) (GroupDe
 			after = []int{}
 		}
 		taskViews = append(taskViews, GroupTaskView{
-			Position:       t.Position,
-			Title:          t.Title,
-			AgentID:        t.AgentID,
-			SpecialistName: name,
-			After:          after,
-			State:          t.State,
-			Attempt:        t.Attempt,
-			ChildID:        t.ChildID,
-			Private:        isPrivate,
-			StaleInput:     t.StaleInput,
-			Output:         outText,
-			TokensUsed:     rec.TokensUsed,
-			CostMicros:     rec.CostMicros,
-			ErrorCode:      errCode,
-			ErrorMessage:   errMsg,
-			WorkspaceRoot:  wsRoot,
-			WorktreeBranch: wtBranch,
-			ChangedFiles:   changedFiles,
-			CommitsAhead:   commitsAhead,
-			Dirty:          dirty,
+			Position:              t.Position,
+			Title:                 t.Title,
+			AgentID:               t.AgentID,
+			SpecialistName:        name,
+			Access:                access,
+			ToolCount:             toolCount,
+			WorkspaceMode:         wsMode,
+			DoneWhen:              doneWhen,
+			UncommittedLeftOut:    decodedReq.UncommittedLeftOut,
+			SkippedLargeFiles:     decodedReq.SkippedLargeFiles,
+			SkippedSymlinks:       decodedReq.SkippedSymlinks,
+			LimitReached:          LimitReachedKind(errCode),
+			CopyUnavailableReason: decodedReq.CopyUnavailableReason,
+			CheckpointID:          decodedReq.PreTaskCheckpointID,
+			After:                 after,
+			State:                 t.State,
+			Attempt:               t.Attempt,
+			ChildID:               t.ChildID,
+			Private:               isPrivate,
+			StaleInput:            t.StaleInput,
+			Output:                outText,
+			TokensUsed:            rec.TokensUsed,
+			CostMicros:            rec.CostMicros,
+			ErrorCode:             errCode,
+			ErrorMessage:          errMsg,
+			WorkspaceRoot:         wsRoot,
+			WorktreeBranch:        wtBranch,
+			ChangedFiles:          changedFiles,
+			CommitsAhead:          commitsAhead,
+			Dirty:                 dirty,
 		})
 	}
 	if group.CheckState == CheckStateStarting || group.CheckState == CheckStateRunning {
@@ -2090,10 +2498,7 @@ func (s *Service) PrepareRetry(ctx context.Context, req *RetryRequest) (RetryRes
 		return RetryResponse{GroupID: group.ID, Round: group.Round, Positions: []int{}}, nil, nil
 	}
 	now := s.now().UTC()
-	maxDur := time.Duration(s.cfg.GroupMaxDuration)
-	if maxDur <= 0 {
-		maxDur = defaultGroupMaxDuration
-	}
+	maxDur := s.deriveGroupDurationForTasks(tasks)
 	targetRound := group.Round
 	var cancelTargets []CancelTarget
 	if IsSettledGroupState(group.State) {
@@ -2737,7 +3142,7 @@ func computeDelegateDigest(title string, check bool, plans []resolvedTaskPlan) s
 	_, _ = fmt.Fprintf(h, "%s\x00%t\x00%d", title, check, len(plans))
 	for i := range plans {
 		p := &plans[i]
-		_, _ = fmt.Fprintf(h, "\x00%d:%s:%s:%s:%v", p.position, p.title, p.spec.ID, p.task, p.after)
+		_, _ = fmt.Fprintf(h, "\x00%d:%s:%s:%s:%s:%s:%s:%s:%s:%v:%v", p.position, p.title, p.spec.ID, p.access, p.doneWhen, p.workspaceMode, p.repoPath, p.baseRef, p.task, p.after, p.resolvedTools)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }

@@ -452,8 +452,8 @@ children:
   max_depth: 1
   max_active_per_parent: 4
   max_active_global: 8
-  default_timeout: 5m0s
-  max_timeout: 30m0s
+  default_timeout: 30m0s
+  max_timeout: 4h0m0s
   recovery: interrupt
 
 # Enabling memory.embedding_enabled or profile.embedding_enabled requires

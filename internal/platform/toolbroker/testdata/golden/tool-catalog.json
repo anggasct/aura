@@ -11916,8 +11916,21 @@
                 },
                 "task": {
                   "type": "string",
+                  "description": "Task goal, what the worker cannot see from this conversation, and any limits or constraints.",
                   "minLength": 1,
                   "maxLength": 16000
+                },
+                "access": {
+                  "type": "string",
+                  "enum": [
+                    "read",
+                    "write"
+                  ]
+                },
+                "done_when": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500
                 },
                 "after": {
                   "type": "array",
@@ -11943,7 +11956,7 @@
                 "timeout_seconds": {
                   "type": "integer",
                   "minimum": 10,
-                  "maximum": 3600
+                  "maximum": 86400
                 },
                 "idempotency_key": {
                   "type": "string",
@@ -11977,7 +11990,21 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 16000,
-            "description": "single task prompt"
+            "description": "single task prompt including the goal, what the worker cannot see, and any limits"
+          },
+          "access": {
+            "type": "string",
+            "enum": [
+              "read",
+              "write"
+            ],
+            "description": "worker rights ceiling: read (default) or write"
+          },
+          "done_when": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "description": "what a finished result looks like"
           },
           "agent_id": {
             "type": "string",
@@ -12013,7 +12040,7 @@
           "timeout_seconds": {
             "type": "integer",
             "minimum": 10,
-            "maximum": 3600,
+            "maximum": 86400,
             "description": "timeout in seconds"
           },
           "workspace_mode": {
@@ -12028,7 +12055,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
-            "description": "git repository path for worktree mode"
+            "description": "project subfolder or git repository path"
           },
           "base_ref": {
             "type": "string",
@@ -12052,6 +12079,8 @@
         "title",
         "agent_id",
         "routing_tags",
+        "access",
+        "done_when",
         "check",
         "background",
         "workspace_mode",
@@ -12207,7 +12236,7 @@
           "timeout_seconds": {
             "type": "integer",
             "minimum": 10,
-            "maximum": 3600,
+            "maximum": 86400,
             "description": "timeout in seconds"
           }
         },

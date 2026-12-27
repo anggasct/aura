@@ -33,17 +33,22 @@ type WorktreeRequest struct {
 type WorktreeManager struct {
 	DefaultWorkspace string
 	WorktreeBaseDir  string
+	MinFreeBytes     int64
+	FreeSpaceFn      func(dir string) (int64, error)
 }
 
 func ValidateWorkspaceModeArgs(mode, repoPath, baseRef string) error {
 	trimmedMode := strings.TrimSpace(mode)
 	switch trimmedMode {
-	case "", WorkspaceModeShared:
-		if strings.TrimSpace(repoPath) != "" || strings.TrimSpace(baseRef) != "" {
-			return Errorf(ErrorCodeChildInvalid, `arguments "repo_path" and "base_ref" require workspace_mode="worktree"`)
+	case WorkspaceModeShared:
+		if strings.TrimSpace(baseRef) != "" {
+			return Errorf(ErrorCodeChildInvalid, `argument "base_ref" cannot be used with workspace_mode="shared"`)
+		}
+		if len(repoPath) > maxRepoPathRunes || strings.ContainsRune(repoPath, 0) {
+			return Errorf(ErrorCodeChildInvalid, "repo_path is invalid")
 		}
 		return nil
-	case WorkspaceModeWorktree:
+	case "", WorkspaceModeWorktree:
 		if len(repoPath) > maxRepoPathRunes || strings.ContainsRune(repoPath, 0) {
 			return Errorf(ErrorCodeChildInvalid, "repo_path is invalid")
 		}
@@ -146,9 +151,11 @@ func (m *WorktreeManager) Provision(ctx context.Context, childID string, req Wor
 		WorktreeBaseDir: m.WorktreeBaseDir,
 		ID:              childID,
 		BaseRef:         req.BaseRef,
+		MinFreeBytes:    m.MinFreeBytes,
+		FreeSpaceFn:     m.FreeSpaceFn,
 	})
 	if err != nil {
-		return workspace.WorktreeInfo{}, Errorf(ErrorCodeChildInvalid, "%v", err)
+		return workspace.WorktreeInfo{}, Wrapf(ErrorCodeChildInvalid, err, "%v", err)
 	}
 	return info, nil
 }
@@ -175,9 +182,11 @@ func (m *WorktreeManager) Ensure(ctx context.Context, childID string, req Worktr
 		WorktreeBaseDir: m.WorktreeBaseDir,
 		ID:              childID,
 		BaseRef:         req.BaseRef,
+		MinFreeBytes:    m.MinFreeBytes,
+		FreeSpaceFn:     m.FreeSpaceFn,
 	})
 	if err != nil {
-		return workspace.WorktreeInfo{}, false, Errorf(ErrorCodeChildInvalid, "%v", err)
+		return workspace.WorktreeInfo{}, false, Wrapf(ErrorCodeChildInvalid, err, "%v", err)
 	}
 	return info, created, nil
 }

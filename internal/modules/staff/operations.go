@@ -152,6 +152,8 @@ type delegateOpInput struct {
 	Check          bool            `json:"check"`
 	Tasks          json.RawMessage `json:"tasks"`
 	Task           string          `json:"task"`
+	Access         string          `json:"access"`
+	DoneWhen       string          `json:"done_when"`
 	AgentID        string          `json:"agent_id"`
 	RoutingTags    []string        `json:"routing_tags"`
 	Tools          []string        `json:"tools"`
@@ -268,6 +270,8 @@ func (o *Operations) delegate(ctx context.Context, call *operation.Call) (operat
 			AgentID:        strings.TrimSpace(in.AgentID),
 			RoutingTags:    in.RoutingTags,
 			Task:           in.Task,
+			Access:         strings.TrimSpace(in.Access),
+			DoneWhen:       in.DoneWhen,
 			Tools:          in.Tools,
 			BudgetTokens:   in.BudgetTokens,
 			TimeoutSeconds: in.TimeoutSeconds,
@@ -300,6 +304,16 @@ func (o *Operations) delegate(ctx context.Context, call *operation.Call) (operat
 	if isAgent {
 		wakeupDepth = call.Caller.WakeupDepth
 	}
+	var parentDeadline time.Time
+	var parentBudgetTokens int64
+	var parentBudgetCost float64
+	var parentBudgetTools int
+	if !background {
+		parentDeadline = call.Caller.Deadline
+		parentBudgetTokens = call.Caller.BudgetMaxTokens
+		parentBudgetCost = call.Caller.BudgetMaxCost
+		parentBudgetTools = call.Caller.BudgetMaxTools
+	}
 	resp, err := o.service.Delegate(ctx, &DelegateRequest{
 		IdempotencyKey:     call.IdempotencyKey,
 		PrincipalClass:     class,
@@ -314,10 +328,10 @@ func (o *Operations) delegate(ctx context.Context, call *operation.Call) (operat
 		ParentWakeupDepth:  wakeupDepth,
 		ParentTainted:      call.Caller.Tainted,
 		ParentTaintSource:  call.Caller.TaintSource,
-		ParentDeadline:     call.Caller.Deadline,
-		ParentBudgetTokens: call.Caller.BudgetMaxTokens,
-		ParentBudgetCost:   call.Caller.BudgetMaxCost,
-		ParentBudgetTools:  call.Caller.BudgetMaxTools,
+		ParentDeadline:     parentDeadline,
+		ParentBudgetTokens: parentBudgetTokens,
+		ParentBudgetCost:   parentBudgetCost,
+		ParentBudgetTools:  parentBudgetTools,
 		ExecutionTarget:    call.Caller.ExecutionTarget.Clone(),
 		Title:              strings.TrimSpace(in.Title),
 		Check:              in.Check,
@@ -376,6 +390,10 @@ func (o *Operations) message(ctx context.Context, call *operation.Call) (operati
 	if isAgent {
 		wakeupDepth = call.Caller.WakeupDepth
 	}
+	var parentDeadline time.Time
+	if !background {
+		parentDeadline = call.Caller.Deadline
+	}
 	resp, err := o.service.Message(ctx, &MessageRequest{
 		IdempotencyKey:       call.IdempotencyKey,
 		PrincipalClass:       class,
@@ -389,7 +407,7 @@ func (o *Operations) message(ctx context.Context, call *operation.Call) (operati
 		ParentWakeupDepth:    wakeupDepth,
 		ParentTainted:        call.Caller.Tainted,
 		ParentTaintSource:    call.Caller.TaintSource,
-		ParentDeadline:       call.Caller.Deadline,
+		ParentDeadline:       parentDeadline,
 		ChildID:              in.ChildID,
 		Message:              in.Message,
 		Interrupt:            in.Interrupt,

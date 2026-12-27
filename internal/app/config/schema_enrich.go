@@ -316,6 +316,7 @@ func schemaEnrichmentRegistry() map[string]schemaEnrichment {
 		"staff.max_clarifications_per_child":                  {Label: "Max Clarifications / Run", Min: numPtr(1), Max: numPtr(10)},
 		"staff.default_budget_tokens":                         {Label: "Default Budget", Unit: "tokens", Min: numPtr(16000), Max: numPtr(1000000)},
 		"staff.min_budget_tokens_floor":                       {Label: "Minimum Budget Floor", Unit: "tokens", Min: numPtr(4000), Max: numPtr(256000)},
+		"staff.default_tool_calls":                            {Label: "Default Tool Calls", Help: "Default maximum tool calls per delegated task.", Min: numPtr(1), Max: numPtr(1000)},
 		"staff.group_max_cost_micros":                         {Label: "Group Spending Limit", Help: "Default spending limit per delegated team work group in USD micros.", Unit: "usd_micros", Widget: "usd_micros", Min: numPtr(100000), Max: numPtr(100000000)},
 		"staff.group_max_duration":                            {Label: "Group Round Duration", Help: "Maximum active duration per delegation round excluding wait time."},
 		"staff.max_checks":                                    {Label: "Max Checks / Group", Help: "Maximum read-only checks allowed for one team work group.", Min: numPtr(1), Max: numPtr(10)},

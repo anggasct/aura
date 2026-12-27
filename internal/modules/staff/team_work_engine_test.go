@@ -473,17 +473,18 @@ func newTeamWorkHarness(t *testing.T) *teamWorkHarness {
 		t.Fatalf("NewDispatcher: %v", err)
 	}
 	svc, err := NewService(&ServiceDeps{
-		Config:     cfg,
-		Catalog:    catalog,
-		Backend:    backend,
-		Store:      store,
-		Bus:        clarBus,
-		GroupBus:   groupBus,
-		Dispatcher: dispatcher,
-		Privacy:    priv,
-		UsageCaps:  caps,
-		Approvals:  approvals,
-		Now:        clock.Now,
+		Config:        cfg,
+		Catalog:       catalog,
+		Backend:       backend,
+		Store:         store,
+		Bus:           clarBus,
+		GroupBus:      groupBus,
+		Dispatcher:    dispatcher,
+		Privacy:       priv,
+		UsageCaps:     caps,
+		ToolInspector: inspector,
+		Approvals:     approvals,
+		Now:           clock.Now,
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -997,8 +998,9 @@ func TestAutoRetryZeroActingToolsPolicy(t *testing.T) {
 		IsAgent:            true,
 		Background:         true,
 		Tasks: []DelegationTaskSpec{
-			{Title: "ReadOnlyAndCodeExec", AgentID: "coder", Task: "safe retry"},
-			{Title: "ActingExec", AgentID: "coder", Task: "unsafe retry exec"},
+			{Title: "ReadOnlyTools", AgentID: "coder", Task: "safe retry"},
+			{Title: "ActingCodeExecute", AgentID: "coder", Task: "unsafe retry code_execute", Access: TaskAccessWrite},
+			{Title: "ActingExec", AgentID: "coder", Task: "unsafe retry exec", Access: TaskAccessWrite},
 			{Title: "UnknownTool", AgentID: "coder", Task: "unsafe retry unknown"},
 		},
 	})
@@ -1011,18 +1013,21 @@ func TestAutoRetryZeroActingToolsPolicy(t *testing.T) {
 	h.inspector.calls["child:"+tasks[0].ChildID] = []ChildToolCall{
 		{Name: "read_file"},
 		{Name: "web_search"},
-		{Name: "code_execute"},
 	}
 	h.inspector.calls["child:"+tasks[1].ChildID] = []ChildToolCall{
-		{Name: "exec"},
+		{Name: "code_execute"},
 	}
 	h.inspector.calls["child:"+tasks[2].ChildID] = []ChildToolCall{
+		{Name: "exec"},
+	}
+	h.inspector.calls["child:"+tasks[3].ChildID] = []ChildToolCall{
 		{Name: "mcp_custom_unknown"},
 	}
 
 	h.backend.settleWithError(tasks[0].ChildID, "failed", "", "provider_rate_limited", "429", 5, 50, false)
 	h.backend.settleWithError(tasks[1].ChildID, "failed", "", "provider_rate_limited", "429", 5, 50, false)
-	h.backend.settleWithError(tasks[2].ChildID, "failed", "", "provider_error", "500", 5, 50, false)
+	h.backend.settleWithError(tasks[2].ChildID, "failed", "", "provider_rate_limited", "429", 5, 50, false)
+	h.backend.settleWithError(tasks[3].ChildID, "failed", "", "provider_error", "500", 5, 50, false)
 
 	_ = h.dispatcher.DispatchOnce(ctx)
 	tasks, _ = h.store.ListGroupTasks(ctx, resp.GroupID)
@@ -1030,10 +1035,13 @@ func TestAutoRetryZeroActingToolsPolicy(t *testing.T) {
 		t.Fatalf("expected task 1 auto-retried to attempt 2 running, got %+v", tasks[0])
 	}
 	if tasks[1].Attempt != 1 || tasks[1].State != TaskStateFailed {
-		t.Fatalf("expected task 2 with exec NOT retried, got %+v", tasks[1])
+		t.Fatalf("expected task 2 with code_execute NOT retried, got %+v", tasks[1])
 	}
 	if tasks[2].Attempt != 1 || tasks[2].State != TaskStateFailed {
-		t.Fatalf("expected task 3 with unknown tool NOT retried, got %+v", tasks[2])
+		t.Fatalf("expected task 3 with exec NOT retried, got %+v", tasks[2])
+	}
+	if tasks[3].Attempt != 1 || tasks[3].State != TaskStateFailed {
+		t.Fatalf("expected task 4 with unknown tool NOT retried, got %+v", tasks[3])
 	}
 
 	h.backend.settleWithError(tasks[0].ChildID, "failed", "", "model_unavailable", "503", 5, 50, false)
@@ -1862,8 +1870,8 @@ func TestIsActingToolAndFilterReadOnlyDefinitions(t *testing.T) {
 	if !slices.Equal(ro, []string{"code_mode_run", "grep_search", "read_file"}) {
 		t.Fatalf("FilterReadOnlyDefinitions = %v", ro)
 	}
-	if IsActingToolDefinition(&defs[4]) {
-		t.Fatal("code_execute must not count as an acting tool")
+	if !IsActingToolDefinition(&defs[4]) {
+		t.Fatal("code_execute must count as an acting tool")
 	}
 	if !IsActingToolDefinition(&defs[3]) {
 		t.Fatal("write_file must count as an acting tool")

@@ -111,13 +111,7 @@ func hasAllCapabilities(required []string, active map[string]bool) bool {
 }
 
 func IsActingToolDefinition(def *tools.Definition) bool {
-	if def == nil {
-		return true
-	}
-	if def.Name == "code_execute" {
-		return false
-	}
-	return def.Effectful
+	return tools.IsActingTool(def)
 }
 
 func ComputeWorktreeCheckDigest(ctx context.Context, generation int, repoRoot, worktreePath, branchName string) (string, error) {
@@ -445,6 +439,7 @@ type checkerTaskInput struct {
 	Title       string
 	AgentID     string
 	State       string
+	DoneWhen    string
 	Output      string
 	ErrorCode   string
 	ActingCalls []ChildToolCall
@@ -460,6 +455,9 @@ func buildCheckerPrompt(in *checkerPromptInput, screen secret.Screen) string {
 	for i := range in.Tasks {
 		t := &in.Tasks[i]
 		fmt.Fprintf(&b, "- Task %d (%s, persona=%s, state=%s)\n", t.Position, t.Title, t.AgentID, t.State)
+		if strings.TrimSpace(t.DoneWhen) != "" {
+			fmt.Fprintf(&b, "  done_when: %s\n", redactForCheck(strings.TrimSpace(t.DoneWhen), screen))
+		}
 		if t.ErrorCode != "" {
 			fmt.Fprintf(&b, "  error_code: %s\n", t.ErrorCode)
 		}

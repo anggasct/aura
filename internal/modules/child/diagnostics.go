@@ -35,6 +35,18 @@ const (
 	FailureCodeExecutionFailed     = "child_execution_failed"
 )
 
+func isLimitFailure(state, errorCode string) bool {
+	if state == StatusDeadline {
+		return true
+	}
+	switch strings.TrimSpace(errorCode) {
+	case FailureCodeDeadlineExceeded, FailureCodeBudgetExceeded, FailureCodeToolBudgetExceeded, FailureCodeGroupBudgetExceeded:
+		return true
+	default:
+		return false
+	}
+}
+
 func ClassifyFailure(state string, res *Result, execErr error, vault *secret.Vault) (errorCode, errorMessage, failedTool string) {
 	if res != nil && strings.TrimSpace(res.ErrorCode) != "" {
 		errorCode = truncateUTF8Bytes(strings.TrimSpace(res.ErrorCode), maxErrorCodeBytes)

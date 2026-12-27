@@ -28,10 +28,12 @@ const (
 	maxDelegateTasksJSON  = 32 * 1024
 	maxRepoPathBytes      = 512
 	maxBaseRefBytes       = 256
+	maxDoneWhenRunes      = 500
 	maxAdditionalTokens   = 500000
+	maxTimeoutSeconds     = 86400
 )
 
-const delegateTasksParamSchema = `{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":80},"agent_id":{"type":"string","maxLength":64},"routing_tags":{"type":"array","items":{"type":"string","minLength":1,"maxLength":64}},"task":{"type":"string","minLength":1,"maxLength":16000},"after":{"type":"array","items":{"type":"integer","minimum":1,"maximum":8},"maxItems":8},"tools":{"type":"array","items":{"type":"string","minLength":1,"maxLength":64}},"budget_tokens":{"type":"integer","minimum":4000},"timeout_seconds":{"type":"integer","minimum":10,"maximum":3600},"idempotency_key":{"type":"string","maxLength":128},"workspace_mode":{"type":"string","enum":["shared","worktree"]},"repo_path":{"type":"string","minLength":1,"maxLength":512},"base_ref":{"type":"string","minLength":1,"maxLength":256}},"required":["task"],"additionalProperties":false}}`
+const delegateTasksParamSchema = `{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":80},"agent_id":{"type":"string","maxLength":64},"routing_tags":{"type":"array","items":{"type":"string","minLength":1,"maxLength":64}},"task":{"type":"string","description":"Task goal, what the worker cannot see from this conversation, and any limits or constraints.","minLength":1,"maxLength":16000},"access":{"type":"string","enum":["read","write"]},"done_when":{"type":"string","minLength":1,"maxLength":500},"after":{"type":"array","items":{"type":"integer","minimum":1,"maximum":8},"maxItems":8},"tools":{"type":"array","items":{"type":"string","minLength":1,"maxLength":64}},"budget_tokens":{"type":"integer","minimum":4000},"timeout_seconds":{"type":"integer","minimum":10,"maximum":86400},"idempotency_key":{"type":"string","maxLength":128},"workspace_mode":{"type":"string","enum":["shared","worktree"]},"repo_path":{"type":"string","minLength":1,"maxLength":512},"base_ref":{"type":"string","minLength":1,"maxLength":256}},"required":["task"],"additionalProperties":false}}`
 
 const retryPositionsParamSchema = `{"type":"array","items":{"type":"integer","minimum":1,"maximum":8},"maxItems":8}`
 
@@ -71,6 +73,13 @@ func workspaceModeEnum() []operation.EnumValue {
 	}
 }
 
+func taskAccessEnum() []operation.EnumValue {
+	return []operation.EnumValue{
+		{Value: TaskAccessRead},
+		{Value: TaskAccessWrite},
+	}
+}
+
 func Catalog() operation.Catalog {
 	return operation.Catalog{
 		Group: operation.Group{Name: GroupName, Summary: "Delegate tasks to personas, steer active runs, and manage clarifications"},
@@ -99,20 +108,22 @@ func Catalog() operation.Catalog {
 				Surfaces:        []operation.Surface{operation.SurfaceAgent, operation.SurfaceChat},
 				SurfaceReason:   "delegation requires an active owner conversation session",
 				Needs:           []string{"durable"},
-				Display:         []string{"title", "agent_id", "routing_tags", "check", "background", "workspace_mode", "repo_path", "base_ref", "timeout_seconds", "task", "tasks"},
+				Display:         []string{"title", "agent_id", "routing_tags", "access", "done_when", "check", "background", "workspace_mode", "repo_path", "base_ref", "timeout_seconds", "task", "tasks"},
 				Params: []operation.Param{
 					{Name: "title", Kind: operation.KindString, Summary: "group title for the owner", MinLength: 1, MaxLength: maxGroupTitleRunes},
 					{Name: "check", Kind: operation.KindBoolean, Summary: "request an independent read-only check"},
 					{Name: "tasks", Kind: operation.KindJSON, Summary: "parallel or dependent persona tasks JSON array", Schema: json.RawMessage(delegateTasksParamSchema)},
-					{Name: "task", Kind: operation.KindString, Summary: "single task prompt", MinLength: 1, MaxLength: maxTaskRunes},
+					{Name: "task", Kind: operation.KindString, Summary: "single task prompt including the goal, what the worker cannot see, and any limits", MinLength: 1, MaxLength: maxTaskRunes},
+					{Name: "access", Kind: operation.KindEnum, Summary: "worker rights ceiling: read (default) or write", Enum: taskAccessEnum()},
+					{Name: "done_when", Kind: operation.KindString, Summary: "what a finished result looks like", MinLength: 1, MaxLength: maxDoneWhenRunes},
 					{Name: "agent_id", Kind: operation.KindString, Summary: "target persona id", MaxLength: maxCoordinatorIDBytes},
 					{Name: "routing_tags", Kind: operation.KindStrings, Summary: "required persona routing tags"},
 					{Name: "tools", Kind: operation.KindStrings, Summary: "optional narrowed tool subset"},
 					{Name: "budget_tokens", Kind: operation.KindInteger, Summary: "token budget cap", Minimum: int64Ptr(4000)},
 					{Name: "background", Kind: operation.KindBoolean, Summary: "run asynchronously", Default: json.RawMessage("true")},
-					{Name: "timeout_seconds", Kind: operation.KindInteger, Summary: "timeout in seconds", Minimum: int64Ptr(10), Maximum: int64Ptr(3600)},
+					{Name: "timeout_seconds", Kind: operation.KindInteger, Summary: "timeout in seconds", Minimum: int64Ptr(10), Maximum: int64Ptr(maxTimeoutSeconds)},
 					{Name: "workspace_mode", Kind: operation.KindEnum, Summary: "shared or isolated git worktree", Enum: workspaceModeEnum()},
-					{Name: "repo_path", Kind: operation.KindString, Summary: "git repository path for worktree mode", MinLength: 1, MaxLength: maxRepoPathBytes},
+					{Name: "repo_path", Kind: operation.KindString, Summary: "project subfolder or git repository path", MinLength: 1, MaxLength: maxRepoPathBytes},
 					{Name: "base_ref", Kind: operation.KindString, Summary: "git base ref for worktree mode", MinLength: 1, MaxLength: maxBaseRefBytes},
 				},
 				Output: fieldsOutput(operation.OutputRecord,
@@ -139,7 +150,7 @@ func Catalog() operation.Catalog {
 					{Name: "interrupt", Kind: operation.KindBoolean, Summary: "interrupt active turn and steer immediately", Default: json.RawMessage("false")},
 					{Name: "background", Kind: operation.KindBoolean, Summary: "return immediately without waiting", Default: json.RawMessage("true")},
 					{Name: "additional_tokens", Kind: operation.KindInteger, Summary: "optional additional token budget", Minimum: int64Ptr(0), Maximum: int64Ptr(maxAdditionalTokens)},
-					{Name: "timeout_seconds", Kind: operation.KindInteger, Summary: "timeout in seconds", Minimum: int64Ptr(10), Maximum: int64Ptr(3600)},
+					{Name: "timeout_seconds", Kind: operation.KindInteger, Summary: "timeout in seconds", Minimum: int64Ptr(10), Maximum: int64Ptr(maxTimeoutSeconds)},
 				},
 				Output: fieldsOutput(operation.OutputRecord,
 					"group_id", "round", "child_id", "child_session_id", "generation", "state", "delivered_mode",

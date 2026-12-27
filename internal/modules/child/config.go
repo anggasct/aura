@@ -7,6 +7,13 @@ import (
 	"github.com/anggasct/aura/internal/platform/configkit"
 )
 
+const (
+	defaultChildTimeout = 30 * time.Minute
+	defaultMaxTimeout   = 4 * time.Hour
+	minChildTimeout     = time.Minute
+	maxChildTimeoutCap  = 24 * time.Hour
+)
+
 type Config struct {
 	Enabled            bool               `json:"enabled"`
 	MaxDepth           int                `json:"max_depth"`
@@ -23,8 +30,8 @@ func Default() *Config {
 		MaxDepth:           1,
 		MaxActivePerParent: 4,
 		MaxActiveGlobal:    8,
-		DefaultTimeout:     configkit.Duration(5 * time.Minute),
-		MaxTimeout:         configkit.Duration(30 * time.Minute),
+		DefaultTimeout:     configkit.Duration(defaultChildTimeout),
+		MaxTimeout:         configkit.Duration(defaultMaxTimeout),
 		Recovery:           "interrupt",
 	}
 }
@@ -43,11 +50,11 @@ func (c *Config) Validate() error {
 	if c.MaxActiveGlobal <= 0 || c.MaxActiveGlobal > 256 {
 		problems = append(problems, configkit.Invalid("max_active_global", "must be between 1 and 256"))
 	}
-	if time.Duration(c.DefaultTimeout) <= 0 || time.Duration(c.DefaultTimeout) > 24*time.Hour {
-		problems = append(problems, configkit.Invalid("default_timeout", "must be positive and at most 24h"))
+	if time.Duration(c.DefaultTimeout) < minChildTimeout || time.Duration(c.DefaultTimeout) > maxChildTimeoutCap {
+		problems = append(problems, configkit.Invalid("default_timeout", "must be between 1m and 24h"))
 	}
-	if time.Duration(c.MaxTimeout) <= 0 || time.Duration(c.MaxTimeout) > 24*time.Hour {
-		problems = append(problems, configkit.Invalid("max_timeout", "must be positive and at most 24h"))
+	if time.Duration(c.MaxTimeout) < minChildTimeout || time.Duration(c.MaxTimeout) > maxChildTimeoutCap {
+		problems = append(problems, configkit.Invalid("max_timeout", "must be between 1m and 24h"))
 	}
 	if time.Duration(c.DefaultTimeout) > time.Duration(c.MaxTimeout) {
 		problems = append(problems, configkit.Invalid("default_timeout", "must not exceed children.max_timeout"))

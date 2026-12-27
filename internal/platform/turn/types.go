@@ -175,6 +175,8 @@ type DelegationContext struct {
 	ParentOrigin      Origin           `json:"parent_origin,omitempty"`
 	ParentReplyCtx    json.RawMessage  `json:"parent_reply_context,omitempty"`
 	AllowedTools      []string         `json:"allowed_tools,omitempty"`
+	Access            string           `json:"access,omitempty"`
+	HasPrivateContext bool             `json:"has_private_context,omitempty"`
 	WorkspaceRoot     string           `json:"workspace_root,omitempty"`
 	WorktreeBranch    string           `json:"worktree_branch,omitempty"`
 	ExecutionTarget   *ExecutionTarget `json:"execution_target,omitempty"`

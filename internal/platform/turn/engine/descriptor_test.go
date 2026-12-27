@@ -107,6 +107,8 @@ func requestWithEveryFieldSet() *turn.TurnRequest {
 			ParentOrigin:      turn.OriginHTTP,
 			ParentReplyCtx:    json.RawMessage(`{"channel":"7001"}`),
 			AllowedTools:      []string{"read_file", "code_mode_run"},
+			Access:            "read",
+			HasPrivateContext: true,
 			WorkspaceRoot:     "/tmp/aura/worktrees/ch_1",
 			WorktreeBranch:    "aura/wt/ch_1",
 			ExecutionTarget: &turn.ExecutionTarget{

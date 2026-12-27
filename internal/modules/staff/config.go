@@ -18,18 +18,21 @@ const (
 	defaultRetentionTTL            = 336 * time.Hour
 	minRetentionTTL                = 24 * time.Hour
 	maxRetentionTTLCap             = 2160 * time.Hour
-	defaultStaffBudgetTokens       = 64000
+	defaultStaffBudgetTokens       = 400000
 	minStaffBudgetTokens           = 16000
 	maxStaffBudgetTokens           = 1000000
 	defaultMinBudgetTokensFloor    = 32000
 	minBudgetTokensFloorLower      = 4000
 	maxBudgetTokensFloorUpper      = 256000
+	defaultStaffToolCalls          = 200
+	minStaffToolCalls              = 1
+	maxStaffToolCalls              = 1000
 	defaultGroupMaxCostMicros      = 2_000_000
 	minGroupMaxCostMicros          = 100_000
 	maxGroupMaxCostMicros          = 100_000_000
-	defaultGroupMaxDuration        = 30 * time.Minute
-	minGroupMaxDuration            = time.Minute
-	maxGroupMaxDuration            = 4 * time.Hour
+	defaultGroupMaxDuration        = 2 * time.Hour
+	minGroupMaxDuration            = 5 * time.Minute
+	maxGroupMaxDuration            = 24 * time.Hour
 	defaultMaxChecks               = 2
 	minMaxChecks                   = 1
 	maxMaxChecks                   = 10
@@ -44,6 +47,7 @@ type Config struct {
 	IncludeRosterInContext    bool               `json:"include_roster_in_context"`
 	DefaultBudgetTokens       int64              `json:"default_budget_tokens"`
 	MinBudgetTokensFloor      int64              `json:"min_budget_tokens_floor"`
+	DefaultToolCalls          int                `json:"default_tool_calls"`
 	GroupMaxCostMicros        int64              `json:"group_max_cost_micros"`
 	GroupMaxDuration          configkit.Duration `json:"group_max_duration"`
 	MaxChecks                 int                `json:"max_checks"`
@@ -59,6 +63,7 @@ func Default() *Config {
 		IncludeRosterInContext:    true,
 		DefaultBudgetTokens:       defaultStaffBudgetTokens,
 		MinBudgetTokensFloor:      defaultMinBudgetTokensFloor,
+		DefaultToolCalls:          defaultStaffToolCalls,
 		GroupMaxCostMicros:        defaultGroupMaxCostMicros,
 		GroupMaxDuration:          configkit.Duration(defaultGroupMaxDuration),
 		MaxChecks:                 defaultMaxChecks,
@@ -92,12 +97,15 @@ func (c *Config) Validate() error {
 	} else if c.DefaultBudgetTokens >= minStaffBudgetTokens && c.MinBudgetTokensFloor > c.DefaultBudgetTokens {
 		problems = append(problems, configkit.Invalid("staff.min_budget_tokens_floor", "must be less than or equal to staff.default_budget_tokens"))
 	}
+	if c.DefaultToolCalls < minStaffToolCalls || c.DefaultToolCalls > maxStaffToolCalls {
+		problems = append(problems, configkit.Invalid("staff.default_tool_calls", "must be between 1 and 1000"))
+	}
 	if c.GroupMaxCostMicros < minGroupMaxCostMicros || c.GroupMaxCostMicros > maxGroupMaxCostMicros {
 		problems = append(problems, configkit.Invalid("staff.group_max_cost_micros", "must be between 100000 and 100000000"))
 	}
 	groupDur := time.Duration(c.GroupMaxDuration)
 	if groupDur < minGroupMaxDuration || groupDur > maxGroupMaxDuration {
-		problems = append(problems, configkit.Invalid("staff.group_max_duration", "must be between 1m and 4h"))
+		problems = append(problems, configkit.Invalid("staff.group_max_duration", "must be between 5m and 24h"))
 	}
 	if c.MaxChecks < minMaxChecks || c.MaxChecks > maxMaxChecks {
 		problems = append(problems, configkit.Invalid("staff.max_checks", "must be between 1 and 10"))

@@ -47,14 +47,15 @@ func (c *testBudgetCatalog) EffectiveDelegatedTools(parentAgentID, targetAgentID
 func TestStaffConfigBudgetValidation(t *testing.T) {
 	cfg := Default()
 	cfg.Enabled = true
-	if cfg.DefaultBudgetTokens != 64000 || cfg.MinBudgetTokensFloor != 32000 {
-		t.Fatalf("defaults = (%d, %d), want (64000, 32000)", cfg.DefaultBudgetTokens, cfg.MinBudgetTokensFloor)
+	if cfg.DefaultBudgetTokens != 400000 || cfg.MinBudgetTokensFloor != 32000 || cfg.DefaultToolCalls != 200 {
+		t.Fatalf("defaults = (%d, %d, %d), want (400000, 32000, 200)", cfg.DefaultBudgetTokens, cfg.MinBudgetTokensFloor, cfg.DefaultToolCalls)
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate default: %v", err)
 	}
 
 	bad := *cfg
+	bad.DefaultBudgetTokens = 64000
 	bad.MinBudgetTokensFloor = 80000
 	if err := bad.Validate(); err == nil {
 		t.Fatalf("expected validation error when floor > default")
@@ -86,11 +87,12 @@ func TestStaffDelegateDefaultsToBackgroundAndResolvesBudgetFloor(t *testing.T) {
 	cfg := Default()
 	cfg.Enabled = true
 	svc, err := NewService(&ServiceDeps{
-		Config:  cfg,
-		Catalog: catalog,
-		Backend: backend,
-		Store:   store,
-		Now:     func() time.Time { return time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC) },
+		Config:        cfg,
+		Catalog:       catalog,
+		Backend:       backend,
+		Store:         store,
+		ToolInspector: newFakeToolInspector(),
+		Now:           func() time.Time { return time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC) },
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -121,8 +123,8 @@ func TestStaffDelegateDefaultsToBackgroundAndResolvesBudgetFloor(t *testing.T) {
 	if err := json.Unmarshal(res.Data, &out); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if len(out.Delegations) != 1 || !out.Delegations[0].Background || out.Delegations[0].BudgetTokens != 64000 {
-		t.Fatalf("omitted background delegation = %+v, want Background=true BudgetTokens=64000", out.Delegations)
+	if len(out.Delegations) != 1 || !out.Delegations[0].Background || out.Delegations[0].BudgetTokens != 400000 {
+		t.Fatalf("omitted background delegation = %+v, want Background=true BudgetTokens=400000", out.Delegations)
 	}
 	if len(backend.spawnRequests) != 1 || !backend.spawnRequests[0].SuppressCompletionWakeup {
 		t.Fatalf("spawnRequests[0] = %+v, want SuppressCompletionWakeup=true for group child", backend.spawnRequests[0])
@@ -136,7 +138,7 @@ func TestStaffDelegateDefaultsToBackgroundAndResolvesBudgetFloor(t *testing.T) {
 		ParentOrigin:       turn.OriginApp,
 		Background:         true,
 		Tasks: []DelegationTaskSpec{
-			{AgentID: "coder", Task: "implement feature"},
+			{AgentID: "coder", Task: "implement feature", Access: TaskAccessWrite},
 			{AgentID: "researcher", Task: "low explicit budget", BudgetTokens: 5000},
 		},
 	})
@@ -183,11 +185,12 @@ func TestStaffDelegateExplicitSyncWakeupDepthAndParentBudgetCap(t *testing.T) {
 	cfg := Default()
 	cfg.Enabled = true
 	svc, err := NewService(&ServiceDeps{
-		Config:  cfg,
-		Catalog: catalog,
-		Backend: backend,
-		Store:   store,
-		Now:     func() time.Time { return time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC) },
+		Config:        cfg,
+		Catalog:       catalog,
+		Backend:       backend,
+		Store:         store,
+		ToolInspector: newFakeToolInspector(),
+		Now:           func() time.Time { return time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC) },
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)

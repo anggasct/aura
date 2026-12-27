@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/anggasct/aura/internal/channels/discord"
 	"github.com/anggasct/aura/internal/channels/email"
@@ -47,6 +48,7 @@ func validateReferences(cfg *Config, doc *document) error {
 		reviewerModelRouteProblem(cfg),
 		imageGenerationReferenceProblems(cfg),
 		mcpServerReferenceProblems(cfg),
+		staffChildrenTimeoutProblem(cfg),
 		screenOwnerSecrets(cfg.Owner, cfg),
 	)
 }
@@ -58,6 +60,18 @@ func schedulerBudgetProblem(cfg *Config) error {
 	daily := cfg.Usage.DailyBudgetMicros
 	if daily > 0 && cfg.Scheduler.MaxCostPerRunMicros > daily {
 		return configkit.Invalid("scheduler.max_cost_per_run_micros", "must not exceed usage.daily_budget_micros")
+	}
+	return nil
+}
+
+func staffChildrenTimeoutProblem(cfg *Config) error {
+	if cfg == nil || cfg.Staff == nil || !cfg.Staff.Enabled || cfg.Children == nil || !cfg.Children.Enabled {
+		return nil
+	}
+	groupDur := time.Duration(cfg.Staff.GroupMaxDuration)
+	maxTimeout := time.Duration(cfg.Children.MaxTimeout)
+	if groupDur > 0 && maxTimeout > 0 && groupDur > maxTimeout {
+		return configkit.Invalid("staff.group_max_duration", "must be less than or equal to children.max_timeout")
 	}
 	return nil
 }

@@ -247,8 +247,8 @@ children:
   max_depth: 1
   max_active_per_parent: 4
   max_active_global: 8
-  default_timeout: 5m0s
-  max_timeout: 30m0s
+  default_timeout: 30m0s
+  max_timeout: 4h0m0s
   recovery: interrupt
 
 # Enabling memory.embedding_enabled or profile.embedding_enabled requires
@@ -394,8 +394,11 @@ plugins:
 #   max_clarifications_per_child: 3
 #   retention_ttl: 336h0m0s
 #   include_roster_in_context: true
+#   default_budget_tokens: 400000
+#   min_budget_tokens_floor: 32000
+#   default_tool_calls: 200
 #   group_max_cost_micros: 2000000
-#   group_max_duration: 30m0s
+#   group_max_duration: 2h0m0s
 #   max_checks: 2
 # browser:
 #   # Opt-in via capabilities.enabled: ["browser-linux"] and `aura browser install`.

@@ -45,7 +45,30 @@ func FixedErrorSentence(errorCode string) string {
 		return "The task was interrupted."
 	case "spawn_failed":
 		return "The task could not be started."
+	case string(ErrorCodeCopyUnavailable):
+		return "No separate copy could be made for this task."
+	case string(ErrorCodeSnapshotFailed):
+		return "A pre-task snapshot could not be captured before making changes."
+	case string(ErrorCodeAccessTooLow):
+		return "The task requested tools that require write access."
+	case string(ErrorCodeNoTools):
+		return "No permitted tools were available for this task."
 	default:
 		return "The task failed."
+	}
+}
+
+func LimitReachedKind(errorCode string) string {
+	switch strings.TrimSpace(errorCode) {
+	case "deadline_exceeded":
+		return "time"
+	case "budget_exceeded":
+		return "tokens"
+	case "tool_budget_exceeded":
+		return "tool_calls"
+	case "group_budget_exceeded":
+		return "cost"
+	default:
+		return ""
 	}
 }

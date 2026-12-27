@@ -40,6 +40,9 @@ type SpawnDelegationRequest struct {
 	TaskSummary              string
 	RequestedTools           []string
 	AllowedTools             []string
+	ToolsResolved            bool
+	Access                   string
+	HasPrivateContext        bool
 	SkipExtraTools           bool
 	BudgetTokens             int64
 	BudgetCostMicros         int64
@@ -59,6 +62,7 @@ type SpawnDelegationRequest struct {
 	ExecutionTarget          *turn.ExecutionTarget
 	ToolRestriction          *turn.ToolRestriction
 	WorkspaceMode            string
+	WorktreeRoot             string
 	RepoPath                 string
 	BaseRef                  string
 	BaseCommit               string
@@ -67,16 +71,17 @@ type SpawnDelegationRequest struct {
 }
 
 type SpawnedDelegation struct {
-	ChildID        string
-	ChildSessionID string
-	AgentID        string
-	DurableKey     string
-	State          string
-	Deadline       time.Time
-	WorkspaceRoot  string
-	WorktreeBranch string
-	WorktreeRepo   string
-	BaseCommit     string
+	ChildID            string
+	ChildSessionID     string
+	AgentID            string
+	DurableKey         string
+	State              string
+	Deadline           time.Time
+	WorkspaceRoot      string
+	WorktreeBranch     string
+	WorktreeRepo       string
+	BaseCommit         string
+	UncommittedLeftOut bool
 }
 
 type MessageDelegationRequest struct {
@@ -220,6 +225,31 @@ type GroupWakeupAdmitter interface {
 type SlotAwareBackend interface {
 	ActiveCounts(ctx context.Context, parentSessionID string) (parentActive, globalActive int, err error)
 	SlotLimits() (maxPerParent, maxGlobal int)
+}
+
+type TimeoutAwareBackend interface {
+	TimeoutLimits() (defaultTimeout, maxTimeout time.Duration)
+}
+
+type TaskSnapshotRequest struct {
+	SessionID     string
+	TaskID        string
+	WorkspaceRoot string
+	ProjectID     string
+	FolderID      string
+	Label         string
+	PinnedUntil   time.Time
+}
+
+type TaskSnapshotResult struct {
+	CheckpointID      string
+	SkippedLargeFiles int
+	SkippedSymlinks   int
+}
+
+type TaskSnapshotter interface {
+	Enabled() bool
+	CaptureTaskSnapshot(ctx context.Context, req *TaskSnapshotRequest) (TaskSnapshotResult, error)
 }
 
 type WorktreeBaseCommitSaver interface {

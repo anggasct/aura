@@ -949,6 +949,7 @@ func (b *build) buildServerStaff(_ context.Context) error {
 		vault:           vault,
 		extraChildTools: []string{staff.AskCoordinatorToolName},
 		cfg:             b.cfg.Children,
+		staffCfg:        b.cfg.Staff,
 		worktrees:       b.childWorktreeManager(),
 		unconfined:      unconfinedFunc,
 	}
@@ -969,6 +970,7 @@ func (b *build) buildServerStaff(_ context.Context) error {
 		Privacy:       privacyRes,
 		UsageCaps:     staffUsageGroupCapAdapter{ledger: b.ledger},
 		ToolInspector: staffToolActivityInspector{sessions: b.sessions, broker: b.broker},
+		Snapshotter:   staffCheckpointSnapshotter{checkpoints: b.checkpoints, events: turnstore.NewEventStore(b.db)},
 		Approvals:     staffApprovalInspector{store: durablesqlite.NewApprovalCardStore(b.db)},
 		CheckObserver: staffCheckLimitationObserver{limitation: b.limitationMod},
 		TaintReader:   turnstore.NewTaintReader(b.db),
@@ -1355,17 +1357,19 @@ func (i staffToolActivityInspector) ListChildToolCalls(ctx context.Context, chil
 
 func (i staffToolActivityInspector) IsActingTool(name string) bool {
 	trimmed := strings.TrimSpace(name)
-	if trimmed == "" {
+	if trimmed == "" || i.broker == nil {
 		return true
 	}
-	if i.broker == nil {
-		return trimmed != "code_execute"
+	if def, ok := i.broker.Definition(trimmed, tools.Version); ok {
+		return tools.IsActingTool(&def)
 	}
-	def, ok := i.broker.Definition(trimmed, "")
-	if !ok {
-		return true
+	defs := i.broker.Definitions()
+	for idx := range defs {
+		if defs[idx].Name == trimmed {
+			return tools.IsActingTool(&defs[idx])
+		}
 	}
-	return staff.IsActingToolDefinition(&def)
+	return true
 }
 
 func (i staffToolActivityInspector) ReadOnlyTools(allowedNames, activeCapabilities []string) []string {
@@ -1373,6 +1377,48 @@ func (i staffToolActivityInspector) ReadOnlyTools(allowedNames, activeCapabiliti
 		return nil
 	}
 	return staff.FilterReadOnlyDefinitions(i.broker.Definitions(), allowedNames, activeCapabilities)
+}
+
+type staffCheckpointSnapshotter struct {
+	checkpoints *workspace.CheckpointManager
+	events      turnstore.EventStore
+}
+
+func (s staffCheckpointSnapshotter) Enabled() bool {
+	return s.checkpoints != nil && s.checkpoints.Enabled()
+}
+
+func (s staffCheckpointSnapshotter) CaptureTaskSnapshot(ctx context.Context, req *staff.TaskSnapshotRequest) (staff.TaskSnapshotResult, error) {
+	if s.checkpoints == nil || !s.checkpoints.Enabled() {
+		return staff.TaskSnapshotResult{}, staff.Errorf(staff.ErrorCodeSnapshotFailed, "workspace checkpoints are disabled")
+	}
+	if req == nil {
+		return staff.TaskSnapshotResult{}, staff.Errorf(staff.ErrorCodeInvalidArgument, "snapshot request is required")
+	}
+	var eventSeq uint64
+	if s.events != nil && strings.TrimSpace(req.SessionID) != "" {
+		if seq, err := s.events.LastSequence(ctx, req.SessionID); err == nil {
+			eventSeq = seq
+		}
+	}
+	chk, err := s.checkpoints.Capture(ctx, &workspace.CaptureCheckpointRequest{
+		SessionID:     req.SessionID,
+		EventSequence: eventSeq,
+		Kind:          workspace.CheckpointKindPreTurn,
+		WorkspaceRoot: req.WorkspaceRoot,
+		ProjectID:     req.ProjectID,
+		FolderID:      req.FolderID,
+		Label:         req.Label,
+		PinnedUntil:   req.PinnedUntil,
+	})
+	if err != nil {
+		return staff.TaskSnapshotResult{}, err
+	}
+	return staff.TaskSnapshotResult{
+		CheckpointID:      chk.ID,
+		SkippedLargeFiles: chk.SkippedLargeFiles,
+		SkippedSymlinks:   chk.SkippedSymlinks,
+	}, nil
 }
 
 type staffApprovalInspector struct {
@@ -1448,6 +1494,7 @@ type staffDelegationBackend struct {
 	vault           *secret.Vault
 	extraChildTools []string
 	cfg             *child.Config
+	staffCfg        *staff.Config
 	worktrees       *child.WorktreeManager
 	unconfined      child.UnconfinedFunc
 }
@@ -1581,6 +1628,39 @@ func (b *staffDelegationBackend) SlotLimits() (maxPerParent, maxGlobal int) {
 	return b.cfg.MaxActivePerParent, b.cfg.MaxActiveGlobal
 }
 
+func (b *staffDelegationBackend) TimeoutLimits() (defaultTimeout, maxTimeout time.Duration) {
+	if b == nil || b.cfg == nil {
+		def := child.Default()
+		return time.Duration(def.DefaultTimeout), time.Duration(def.MaxTimeout)
+	}
+	return time.Duration(b.cfg.DefaultTimeout), time.Duration(b.cfg.MaxTimeout)
+}
+
+func (b *staffDelegationBackend) defaultToolCalls() int {
+	if b != nil && b.staffCfg != nil && b.staffCfg.DefaultToolCalls > 0 {
+		return b.staffCfg.DefaultToolCalls
+	}
+	return staff.Default().DefaultToolCalls
+}
+
+func mapWorktreeErrorToStaff(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case fault.HasCode(err, workspace.ErrorCodeWorktreeNoCommit):
+		return staff.CopyUnavailableError(staff.CopyUnavailableNoCommit, err.Error(), err)
+	case fault.HasCode(err, workspace.ErrorCodeWorktreeNoSpace):
+		return staff.CopyUnavailableError(staff.CopyUnavailableNoSpace, err.Error(), err)
+	case fault.HasCode(err, workspace.ErrorCodeWorktreeFailed):
+		return staff.CopyUnavailableError(staff.CopyUnavailableGitFailed, err.Error(), err)
+	case fault.HasCode(err, child.ErrorCodeChildUnavailable):
+		return staff.CopyUnavailableError(staff.CopyUnavailableDisabled, err.Error(), err)
+	default:
+		return mapChildErrorToStaff(err)
+	}
+}
+
 func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDelegationRequest) (staff.SpawnedDelegation, error) {
 	if b == nil || b.starter == nil || req == nil {
 		return staff.SpawnedDelegation{}, staff.Errorf(staff.ErrorCodeUnavailable, "staff delegation backend is unavailable")
@@ -1601,7 +1681,7 @@ func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDele
 		parentGrants = appendUniqueGrant(parentGrants, toolName)
 	}
 	requestedList := req.RequestedTools
-	if len(requestedList) == 0 {
+	if !req.ToolsResolved && len(requestedList) == 0 {
 		requestedList = req.AllowedTools
 	}
 	requestedGrants := make([]child.Grant, 0, len(requestedList)+len(b.extraChildTools))
@@ -1625,11 +1705,15 @@ func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDele
 	}
 	budgetTokens := req.BudgetTokens
 	if budgetTokens <= 0 {
-		budgetTokens = staff.Default().DefaultBudgetTokens
+		if b.staffCfg != nil && b.staffCfg.DefaultBudgetTokens > 0 {
+			budgetTokens = b.staffCfg.DefaultBudgetTokens
+		} else {
+			budgetTokens = staff.Default().DefaultBudgetTokens
+		}
 	}
 	budgetTools := req.BudgetTools
 	if budgetTools <= 0 {
-		budgetTools = defaultCommandCenterWorkerTools
+		budgetTools = b.defaultToolCalls()
 	}
 	parentTurnID := strings.TrimSpace(req.ParentTurnID)
 	parentInvocation := strings.TrimSpace(req.ParentInvocation)
@@ -1651,14 +1735,20 @@ func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDele
 	if taskSummary == "" {
 		taskSummary = child.SummarizeTask(req.Task, b.vault)
 	}
+	taskAccess := strings.TrimSpace(req.Access)
+	if taskAccess == "" {
+		taskAccess = staff.TaskAccessRead
+	}
 	budget := child.Budget{
-		MaxTokens:      budgetTokens,
-		MaxCost:        req.BudgetCostMicros,
-		MaxTools:       budgetTools,
-		Timeout:        timeout,
-		BudgetPool:     strings.TrimSpace(req.BudgetPool),
-		BudgetScopeKey: strings.TrimSpace(req.BudgetScopeKey),
-		BudgetGroupKey: strings.TrimSpace(req.BudgetGroupKey),
+		MaxTokens:         budgetTokens,
+		MaxCost:           req.BudgetCostMicros,
+		MaxTools:          budgetTools,
+		Timeout:           timeout,
+		Access:            taskAccess,
+		HasPrivateContext: req.HasPrivateContext,
+		BudgetPool:        strings.TrimSpace(req.BudgetPool),
+		BudgetScopeKey:    strings.TrimSpace(req.BudgetScopeKey),
+		BudgetGroupKey:    strings.TrimSpace(req.BudgetGroupKey),
 	}
 	if attr, ok := usage.AttributionFromContext(ctx); ok {
 		if budget.BudgetPool == "" {
@@ -1687,9 +1777,10 @@ func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDele
 
 	var wtInfo workspace.WorktreeInfo
 	var wtCreated bool
+	var uncommittedLeftOut bool
 	if strings.TrimSpace(req.WorkspaceMode) == child.WorkspaceModeWorktree {
 		if b.worktrees == nil || !b.worktrees.Enabled() {
-			return staff.SpawnedDelegation{}, staff.Errorf(staff.ErrorCodeUnavailable, "worktree isolation is unavailable")
+			return staff.SpawnedDelegation{}, staff.CopyUnavailableError(staff.CopyUnavailableDisabled, "worktree isolation is disabled", nil)
 		}
 		wtRoot := ""
 		repoArg := req.RepoPath
@@ -1700,6 +1791,11 @@ func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDele
 			}
 			wtRoot = folder.RootPath
 			if rel, rErr := toolbroker.RelativePathInFolder(folder.RootPath, req.RepoPath); rErr == nil {
+				repoArg = rel
+			}
+		} else if trimmedRoot := strings.TrimSpace(req.WorktreeRoot); trimmedRoot != "" {
+			wtRoot = trimmedRoot
+			if rel, rErr := toolbroker.RelativePathInFolder(wtRoot, req.RepoPath); rErr == nil {
 				repoArg = rel
 			}
 		}
@@ -1713,7 +1809,10 @@ func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDele
 			Unconfined:    child.AllowWorktreeUnconfined(ctx, b.unconfined, req.PrincipalClass, req.ParentOrigin),
 		})
 		if wtErr != nil {
-			return staff.SpawnedDelegation{}, mapChildErrorToStaff(wtErr)
+			return staff.SpawnedDelegation{}, mapWorktreeErrorToStaff(wtErr)
+		}
+		if status := workspace.InspectGitRepo(ctx, wtInfo.RepoRoot); status.IsGitRepo {
+			uncommittedLeftOut = status.Uncommitted
 		}
 	}
 
@@ -1765,16 +1864,17 @@ func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDele
 		_ = workspace.RemoveWorktree(context.WithoutCancel(ctx), wtInfo.RepoRoot, wtInfo.Path, wtInfo.Branch, true)
 	}
 	res := staff.SpawnedDelegation{
-		ChildID:        spawn.ID,
-		ChildSessionID: spawn.SessionID,
-		AgentID:        spawn.AgentID,
-		DurableKey:     spawn.DurableKey,
-		State:          child.StatusQueued,
-		Deadline:       spawn.Deadline,
-		WorkspaceRoot:  spawn.WorkspaceRoot,
-		WorktreeBranch: spawn.WorktreeBranch,
-		WorktreeRepo:   spawn.WorktreeRepo,
-		BaseCommit:     cmp.Or(spawn.WorktreeBaseCommit, wtInfo.BaseCommit),
+		ChildID:            spawn.ID,
+		ChildSessionID:     spawn.SessionID,
+		AgentID:            spawn.AgentID,
+		DurableKey:         spawn.DurableKey,
+		State:              child.StatusQueued,
+		Deadline:           spawn.Deadline,
+		WorkspaceRoot:      spawn.WorkspaceRoot,
+		WorktreeBranch:     spawn.WorktreeBranch,
+		WorktreeRepo:       spawn.WorktreeRepo,
+		BaseCommit:         cmp.Or(spawn.WorktreeBaseCommit, wtInfo.BaseCommit),
+		UncommittedLeftOut: uncommittedLeftOut,
 	}
 	if !created {
 		if store := b.store(); store != nil {
@@ -2452,6 +2552,9 @@ func (r childAgentToolResolver) EffectiveOwnerTools(agentID string) ([]string, b
 	out := make([]string, 0, len(defs))
 	for i := range defs {
 		d := &defs[i]
+		if tools.IsForbiddenChildCapability(d.Name) {
+			continue
+		}
 		if d.Name == codemode.ToolName {
 			if policy == auraagent.ToolsPolicyListed && slices.Contains(allowed, codemode.ToolName) {
 				out = append(out, d.Name)
@@ -2503,15 +2606,17 @@ func (r childAgentToolResolver) EffectiveDelegatedTools(parentAgentID, targetAge
 	if !ok || targetDef.Audience != auraagent.AudienceOwner {
 		return nil, false
 	}
-	if parentDef.HasExplicitDelegation() {
-		if targetDef.ID != parentDef.ID && !parentDef.MayDelegateTo(targetDef.ID) {
-			return nil, false
-		}
-		return r.EffectiveOwnerTools(targetDef.ID)
+	if parentDef.HasExplicitDelegation() && targetDef.ID != parentDef.ID && !parentDef.MayDelegateTo(targetDef.ID) {
+		return nil, false
 	}
 	parentTools, ok := r.EffectiveOwnerTools(parentDef.ID)
 	if !ok {
 		return nil, false
+	}
+	if targetDef.ID == "general" {
+		out := slices.Clone(parentTools)
+		slices.Sort(out)
+		return slices.Compact(out), true
 	}
 	targetTools, ok := r.EffectiveOwnerTools(targetDef.ID)
 	if !ok {

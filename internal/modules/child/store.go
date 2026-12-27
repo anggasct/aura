@@ -559,7 +559,7 @@ func validateStoredResult(result *StoredResult, now time.Time) (artifactsJSON st
 	return artifactsJSON, completedRaw, provenanceRaw, nil
 }
 
-func (s *SQLiteStore) settleNonSuccess(ctx context.Context, id string, generation int, state string, currentTokens, currentCost, deltaTokens, deltaCost int64, errorCode, errorMessage, failedTool string, now time.Time) error {
+func (s *SQLiteStore) settleNonSuccess(ctx context.Context, id string, generation int, state string, currentTokens, currentCost, deltaTokens, deltaCost int64, partialOutput, errorCode, errorMessage, failedTool string, now time.Time) error {
 	totalTokens, okT := addChecked(currentTokens, deltaTokens)
 	if !okT {
 		totalTokens = math.MaxInt64
@@ -573,8 +573,14 @@ func (s *SQLiteStore) settleNonSuccess(ctx context.Context, id string, generatio
 	if state == StatusFailed {
 		completedRaw = nowFormatted
 	}
+	var outputRaw any
+	if isLimitFailure(state, errorCode) {
+		if trimmedOut := truncateUTF8Bytes(strings.TrimSpace(partialOutput), 8192); trimmedOut != "" {
+			outputRaw = trimmedOut
+		}
+	}
 	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
-		`UPDATE child_run SET state = ?, result_status = NULL, result_output = NULL,
+		`UPDATE child_run SET state = ?, result_status = NULL, result_output = ?,
 			result_artifacts_json = '[]',
 			tokens_used = ?, cost_micros = ?, completed_at = ?,
 			result_provenance = NULL, result_child_id = NULL, result_session_id = NULL,
@@ -582,7 +588,7 @@ func (s *SQLiteStore) settleNonSuccess(ctx context.Context, id string, generatio
 			result_model = NULL, result_prompt_version = NULL, result_trust = NULL,
 			error_code = ?, error_message = ?, failed_tool = ?, updated_at = ?
 		 WHERE id = ? AND generation = ? AND state NOT IN (?, ?, ?, ?, ?)`,
-		state, totalTokens, totalCost, completedRaw,
+		state, outputRaw, totalTokens, totalCost, completedRaw,
 		truncateUTF8Bytes(strings.TrimSpace(errorCode), maxErrorCodeBytes),
 		truncateUTF8Bytes(strings.TrimSpace(errorMessage), maxErrorMessageBytes),
 		truncateUTF8Bytes(strings.TrimSpace(failedTool), maxFailedToolBytes),
@@ -667,14 +673,16 @@ func (s *SQLiteStore) SettleWithOutcome(ctx context.Context, id string, generati
 		var finalErrorCode, finalErrorMessage, finalFailedTool string
 		if result == nil || state != StatusSucceeded {
 			var deltaTokens, deltaCost int64
+			var partialOutput string
 			if result != nil {
 				deltaTokens = result.TokensUsed
 				deltaCost = result.CostMicros
+				partialOutput = result.Output
 				finalErrorCode = result.ErrorCode
 				finalErrorMessage = result.ErrorMessage
 				finalFailedTool = result.FailedTool
 			}
-			if err := s.settleNonSuccess(txCtx, id, generation, state, current.TokensUsed, current.CostMicros, deltaTokens, deltaCost, finalErrorCode, finalErrorMessage, finalFailedTool, now); err != nil {
+			if err := s.settleNonSuccess(txCtx, id, generation, state, current.TokensUsed, current.CostMicros, deltaTokens, deltaCost, partialOutput, finalErrorCode, finalErrorMessage, finalFailedTool, now); err != nil {
 				return err
 			}
 		} else {
@@ -685,7 +693,7 @@ func (s *SQLiteStore) SettleWithOutcome(ctx context.Context, id string, generati
 					finalState = StatusFailed
 					finalErrorCode = FailureCodeBudgetExceeded
 					finalErrorMessage = humanFailureCause(FailureCodeBudgetExceeded)
-					if err := s.settleNonSuccess(txCtx, id, generation, StatusFailed, current.TokensUsed, current.CostMicros, result.TokensUsed, result.CostMicros, finalErrorCode, finalErrorMessage, "", now); err != nil {
+					if err := s.settleNonSuccess(txCtx, id, generation, StatusFailed, current.TokensUsed, current.CostMicros, result.TokensUsed, result.CostMicros, result.Output, finalErrorCode, finalErrorMessage, "", now); err != nil {
 						return err
 					}
 				} else {

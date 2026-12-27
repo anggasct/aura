@@ -690,6 +690,7 @@ func (r *SessionRunner) RunSession(ctx context.Context, req *RunRequest) (Result
 			at := time.Now().UTC()
 			recordEventUsage(&ev, at)
 			partial := partialUsageResult(sessionID, actualModel, tokens, cost, at, projection)
+			partial.Output = truncateUTF8Bytes(strings.TrimSpace(strings.Join(texts, "\n")), 8192)
 			partial.FailedTool = lastFailedTool
 			if fault.HasCode(err, aurausage.ErrorCodeGroupBudgetExceeded) ||
 				fault.HasCode(err, turn.ErrorCodeGroupBudgetExhausted) ||
@@ -755,13 +756,17 @@ func (r *SessionRunner) RunSession(ctx context.Context, req *RunRequest) (Result
 		if projection.maxTokens > 0 {
 			totalTokens, ok := addChecked(projection.tokensUsed, tokens)
 			if !ok || totalTokens > projection.maxTokens {
-				return partialUsageResult(sessionID, actualModel, tokens, cost, completedAt, projection), Errorf(ErrorCodeBudgetExceeded, "child budget is exceeded")
+				partial := partialUsageResult(sessionID, actualModel, tokens, cost, completedAt, projection)
+				partial.Output = output
+				return partial, Errorf(ErrorCodeBudgetExceeded, "child budget is exceeded")
 			}
 		}
 		if projection.maxCost > 0 {
 			totalCost, ok := addChecked(projection.costMicros, cost)
 			if !ok || totalCost > projection.maxCost {
-				return partialUsageResult(sessionID, actualModel, tokens, cost, completedAt, projection), Errorf(ErrorCodeBudgetExceeded, "child budget is exceeded")
+				partial := partialUsageResult(sessionID, actualModel, tokens, cost, completedAt, projection)
+				partial.Output = output
+				return partial, Errorf(ErrorCodeBudgetExceeded, "child budget is exceeded")
 			}
 		}
 	}
@@ -982,6 +987,8 @@ type childProjection struct {
 	allowedDomains         []string
 	denyDestructive        bool
 	denyTrustGrant         bool
+	access                 string
+	hasPrivateContext      bool
 	executionTarget        *turn.ExecutionTarget
 	parentTainted          bool
 	parentTaintSource      string
@@ -1020,6 +1027,8 @@ func childTurnRequest(sessionID, childID string, generation int, task string, de
 			ParentOrigin:      turn.Origin(projection.parentOrigin),
 			ParentReplyCtx:    replyCtx,
 			AllowedTools:      projection.grantNames(),
+			Access:            projection.access,
+			HasPrivateContext: projection.hasPrivateContext || projection.private,
 			WorkspaceRoot:     projection.workspaceRoot,
 			WorktreeBranch:    projection.worktreeBranch,
 			ExecutionTarget:   projection.executionTarget.Clone(),
@@ -1220,6 +1229,8 @@ func (r *SessionRunner) loadProjection(ctx context.Context, sessionID string) (*
 		projection.allowedDomains = slices.Clone(budget.AllowedDomains)
 		projection.denyDestructive = budget.DenyDestructive
 		projection.denyTrustGrant = budget.DenyTrustGrant
+		projection.access = strings.TrimSpace(budget.Access)
+		projection.hasPrivateContext = budget.HasPrivateContext
 		projection.executionTarget = budget.ExecutionTarget.Clone()
 	}
 	if r.personas != nil && hasKnowledgeGrant(projection.grants) {

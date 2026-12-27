@@ -42,14 +42,15 @@ func TestOperationsCatalogAndHandlers(t *testing.T) {
 	cfg.Enabled = true
 
 	mod, err := New(&ModuleDeps{
-		DB:       db,
-		Config:   cfg,
-		Catalog:  testSpecialistCatalog(),
-		Backend:  backend,
-		Signals:  signals,
-		Admitter: admitter,
-		Logger:   slog.New(slog.DiscardHandler),
-		Now:      func() time.Time { return now },
+		DB:            db,
+		Config:        cfg,
+		Catalog:       testSpecialistCatalog(),
+		Backend:       backend,
+		Signals:       signals,
+		Admitter:      admitter,
+		ToolInspector: newFakeToolInspector(),
+		Logger:        slog.New(slog.DiscardHandler),
+		Now:           func() time.Time { return now },
 	})
 	if err != nil {
 		t.Fatalf("staff.New: %v", err)

@@ -4,6 +4,7 @@ import "github.com/anggasct/aura/internal/platform/sqlite"
 
 const schemaStepVersion = 66
 const groupSchemaStepVersion = 146
+const generalWorkerTaskStepVersion = 174
 
 const schemaSQL = `
 CREATE TABLE staff_clarification (
@@ -138,12 +139,34 @@ ALTER TABLE staff_clarification
     ADD COLUMN owner_only INTEGER NOT NULL DEFAULT 0 CHECK (owner_only IN (0,1));
 `
 
+const generalWorkerTaskStepSQL = `
+ALTER TABLE staff_group_task
+    ADD COLUMN access TEXT NOT NULL DEFAULT 'read'
+        CHECK (access IN ('read','write'));
+
+ALTER TABLE staff_group_task
+    ADD COLUMN done_when TEXT NOT NULL DEFAULT ''
+        CHECK (length(done_when) <= 500);
+
+ALTER TABLE staff_group_task
+    ADD COLUMN workspace_mode TEXT NOT NULL DEFAULT ''
+        CHECK (workspace_mode IN ('','shared','worktree'));
+
+ALTER TABLE staff_group_task
+    ADD COLUMN resolved_work_dir TEXT NOT NULL DEFAULT '';
+
+CREATE INDEX staff_group_task_work_dir_idx
+    ON staff_group_task(resolved_work_dir, state)
+    WHERE resolved_work_dir <> '';
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "staff",
 		Steps: []sqlite.Step{
 			{Version: schemaStepVersion, SQL: schemaSQL},
 			{Version: groupSchemaStepVersion, SQL: groupSchemaSQL},
+			{Version: generalWorkerTaskStepVersion, SQL: generalWorkerTaskStepSQL},
 		},
 	}
 }

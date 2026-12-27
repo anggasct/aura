@@ -300,11 +300,12 @@ func TestServiceParallelDelegationBudgetSplitAndConflictGuidance(t *testing.T) {
 	cfg := Default()
 	cfg.Enabled = true
 	svc, err := NewService(&ServiceDeps{
-		Config:  cfg,
-		Catalog: testSpecialistCatalog(),
-		Backend: backend,
-		Store:   store,
-		Now:     func() time.Time { return now },
+		Config:        cfg,
+		Catalog:       testSpecialistCatalog(),
+		Backend:       backend,
+		Store:         store,
+		ToolInspector: newFakeToolInspector(),
+		Now:           func() time.Time { return now },
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -374,10 +375,11 @@ func TestServiceAtomicPreflightAndGuards(t *testing.T) {
 	cfg.MaxFanOut = 2
 
 	svc, err := NewService(&ServiceDeps{
-		Config:  cfg,
-		Catalog: testSpecialistCatalog(),
-		Backend: backend,
-		Store:   store,
+		Config:        cfg,
+		Catalog:       testSpecialistCatalog(),
+		Backend:       backend,
+		Store:         store,
+		ToolInspector: newFakeToolInspector(),
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -475,12 +477,13 @@ func TestServiceSyncWaitReturnsEarlyOnClarificationWithoutDeadlock(t *testing.T)
 	cfg := Default()
 	cfg.Enabled = true
 	svc, err := NewService(&ServiceDeps{
-		Config:  cfg,
-		Catalog: testSpecialistCatalog(),
-		Backend: backend,
-		Store:   store,
-		Bus:     bus,
-		Now:     func() time.Time { return now },
+		Config:        cfg,
+		Catalog:       testSpecialistCatalog(),
+		Backend:       backend,
+		Store:         store,
+		Bus:           bus,
+		ToolInspector: newFakeToolInspector(),
+		Now:           func() time.Time { return now },
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -536,10 +539,11 @@ func TestServicePartialFailureAndBackgroundMode(t *testing.T) {
 	cfg := Default()
 	cfg.Enabled = true
 	svc, err := NewService(&ServiceDeps{
-		Config:  cfg,
-		Catalog: testSpecialistCatalog(),
-		Backend: backend,
-		Store:   store,
+		Config:        cfg,
+		Catalog:       testSpecialistCatalog(),
+		Backend:       backend,
+		Store:         store,
+		ToolInspector: newFakeToolInspector(),
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -595,10 +599,11 @@ func TestServiceSyncWaitPropagatesContextCancellation(t *testing.T) {
 	cfg := Default()
 	cfg.Enabled = true
 	svc, err := NewService(&ServiceDeps{
-		Config:  cfg,
-		Catalog: testSpecialistCatalog(),
-		Backend: backend,
-		Store:   store,
+		Config:        cfg,
+		Catalog:       testSpecialistCatalog(),
+		Backend:       backend,
+		Store:         store,
+		ToolInspector: newFakeToolInspector(),
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -641,10 +646,11 @@ func TestDelegateWorktreeValidationAndExecutionTargetPassthrough(t *testing.T) {
 	}
 	backend := newFakeBackend(db, t)
 	svc, err := NewService(&ServiceDeps{
-		Config:  Default(),
-		Catalog: testSpecialistCatalog(),
-		Backend: backend,
-		Store:   store,
+		Config:        Default(),
+		Catalog:       testSpecialistCatalog(),
+		Backend:       backend,
+		Store:         store,
+		ToolInspector: newFakeToolInspector(),
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -672,15 +678,42 @@ func TestDelegateWorktreeValidationAndExecutionTargetPassthrough(t *testing.T) {
 		ParentOrigin:       turn.OriginTerminal,
 		Background:         true,
 		Tasks: []DelegationTaskSpec{{
+			AgentID:       "coder",
+			Task:          "Edit files",
+			WorkspaceMode: "shared",
+			BaseRef:       "main",
+		}},
+	}); !fault.HasCode(err, ErrorCodeInvalidArgument) {
+		t.Fatalf("base_ref with shared mode err = %v, want %s", err, ErrorCodeInvalidArgument)
+	}
+
+	if _, err := svc.Delegate(t.Context(), &DelegateRequest{
+		PrincipalClass:     principal.ClassOwner,
+		CoordinatorAgentID: "main",
+		ParentSessionID:    "sess-parent",
+		ParentOrigin:       turn.OriginTerminal,
+		Background:         true,
+		Tasks: []DelegationTaskSpec{{
 			AgentID:  "coder",
 			Task:     "Edit files",
 			RepoPath: "/repo",
 		}},
-	}); !fault.HasCode(err, ErrorCodeInvalidArgument) {
-		t.Fatalf("repo_path without worktree mode err = %v, want %s", err, ErrorCodeInvalidArgument)
+	}); !fault.HasCode(err, ErrorCodePermissionDenied) {
+		t.Fatalf("repo_path without attached folder err = %v, want %s", err, ErrorCodePermissionDenied)
 	}
 
-	target := &turn.ExecutionTarget{ProjectID: "proj_1", Folders: []turn.ResolvedProjectFolder{{Alias: "app", RootPath: "/srv/app"}}}
+	targetDir := t.TempDir()
+	target := &turn.ExecutionTarget{
+		Mode:      turn.ExecutionTargetModeStation,
+		ProjectID: "proj_1",
+		Folders: []turn.ResolvedProjectFolder{{
+			ID:        "fld_1",
+			Alias:     "app",
+			Location:  turn.ExecutionTargetModeStation,
+			RootPath:  targetDir,
+			IsPrimary: true,
+		}},
+	}
 	resp, err := svc.Delegate(t.Context(), &DelegateRequest{
 		PrincipalClass:     principal.ClassOwner,
 		CoordinatorAgentID: "main",
@@ -691,8 +724,9 @@ func TestDelegateWorktreeValidationAndExecutionTargetPassthrough(t *testing.T) {
 		Tasks: []DelegationTaskSpec{{
 			AgentID:       "coder",
 			Task:          "Implement feature in worktree",
+			Access:        TaskAccessWrite,
 			WorkspaceMode: "worktree",
-			RepoPath:      "/srv/app",
+			RepoPath:      targetDir,
 			BaseRef:       "main",
 		}},
 	})
@@ -703,7 +737,7 @@ func TestDelegateWorktreeValidationAndExecutionTargetPassthrough(t *testing.T) {
 		t.Fatalf("unexpected delegations/spawns: %+v", resp)
 	}
 	gotSpawn := backend.spawnRequests[0]
-	if gotSpawn.WorkspaceMode != "worktree" || gotSpawn.RepoPath != "/srv/app" || gotSpawn.BaseRef != "main" {
+	if gotSpawn.WorkspaceMode != "worktree" || gotSpawn.RepoPath != targetDir || gotSpawn.BaseRef != "main" {
 		t.Fatalf("spawn worktree fields = %+v", gotSpawn)
 	}
 	if gotSpawn.ExecutionTarget == nil || gotSpawn.ExecutionTarget.ProjectID != "proj_1" {
@@ -769,11 +803,12 @@ func TestMessageSteerValidationIsolationTaintAndSecretScreening(t *testing.T) {
 	}
 	backend := newFakeBackend(db, t)
 	svc, err := NewService(&ServiceDeps{
-		Config:  Default(),
-		Catalog: testSpecialistCatalog(),
-		Backend: backend,
-		Store:   store,
-		Secrets: staticTestSecretSource{values: []string{"sk-live-secret-token-999"}},
+		Config:        Default(),
+		Catalog:       testSpecialistCatalog(),
+		Backend:       backend,
+		Store:         store,
+		ToolInspector: newFakeToolInspector(),
+		Secrets:       staticTestSecretSource{values: []string{"sk-live-secret-token-999"}},
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
