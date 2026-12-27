@@ -22,8 +22,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -48,6 +50,8 @@ import dev.aura.mobile.ui.components.AuraTextField
 import dev.aura.mobile.ui.components.IndeterminateProgressBar
 import dev.aura.mobile.ui.components.rememberReducedMotionEnabled
 import dev.aura.mobile.ui.icons.AuraIcons
+import dev.aura.mobile.domain.PushCopy
+import dev.aura.mobile.domain.PushUiStatus
 import dev.aura.mobile.ui.state.AuraUiState
 import dev.aura.mobile.ui.state.PairingProblem
 import dev.aura.mobile.ui.state.PairingProblemAction
@@ -71,6 +75,8 @@ data class OnboardingCallbacks(
     val onOpenUpdateUrl: (String) -> Unit,
     val onRequestNotificationsAndFinish: () -> Unit,
     val onSkipNotificationsAndFinish: () -> Unit,
+    val onTogglePairQuietHours: (Boolean) -> Unit = {},
+    val onTogglePushLearnMore: () -> Unit = {},
 )
 
 @Composable
@@ -407,44 +413,222 @@ private fun PairingDoneNotificationsStep(
     callbacks: OnboardingCallbacks,
 ) {
     val c = LocalAuraColors.current
-    val computerName = state.paired?.serverName?.takeIf { it.isNotBlank() } ?: "your computer"
+    val pn = state.pushNotifications
 
     Column(verticalArrangement = Arrangement.spacedBy(AuraSpacing.Sm)) {
         Text(
-            text = "Connected to $computerName",
+            text = "Can Aura notify you?",
             style = MaterialTheme.typography.headlineSmall,
             color = c.ink,
             modifier = Modifier.semantics { heading() },
         )
         Text(
-            text = "Allow notifications so Aura can alert you when a question needs you or work finishes.",
+            text = "When it needs you, when a long job is done, or when something you asked it to watch happens.",
             style = MaterialTheme.typography.bodyLarge,
             color = c.ink2,
         )
-        if (!state.paired?.relayUrl.isNullOrBlank()) {
+    }
+
+    PairNotifyPreviewCard()
+
+    PairNotifyQuietHoursRow(
+        state = pn,
+        onToggle = callbacks.onTogglePairQuietHours,
+    )
+
+    when (pn.status) {
+        PushUiStatus.PERMISSION_DENIED -> {
+            PairNotifyProblemBlock(
+                title = PushCopy.PERMISSION_DENIED_TITLE,
+                body = PushCopy.PERMISSION_DENIED_BODY,
+                primaryLabel = "Open settings",
+                onPrimary = callbacks.onOpenAppSettings,
+                secondaryLabel = "Not now",
+                onSecondary = callbacks.onSkipNotificationsAndFinish,
+            )
+        }
+        PushUiStatus.UNAVAILABLE -> {
+            PairNotifyProblemBlock(
+                title = null,
+                body = PushCopy.UNAVAILABLE_BODY,
+                primaryLabel = "Continue",
+                onPrimary = callbacks.onSkipNotificationsAndFinish,
+            )
+        }
+        PushUiStatus.SERVICE_UNREACHABLE -> {
+            PairNotifyProblemBlock(
+                title = null,
+                body = PushCopy.SERVICE_UNREACHABLE_BODY,
+                primaryLabel = "Continue",
+                onPrimary = callbacks.onSkipNotificationsAndFinish,
+            )
+        }
+        PushUiStatus.GATEWAY_FORBIDDEN -> {
+            PairNotifyProblemBlock(
+                title = null,
+                body = PushCopy.GATEWAY_FORBIDDEN_BODY,
+                primaryLabel = "Continue",
+                onPrimary = callbacks.onSkipNotificationsAndFinish,
+            )
+        }
+        PushUiStatus.READY_TO_ASK,
+        PushUiStatus.ACTIVE,
+        PushUiStatus.OFF_BY_OWNER,
+        PushUiStatus.REGISTRATION_LOST,
+        -> {
+            NotificationsDisclosureBlock(
+                summary = pn.disclosure.summary,
+                learnMore = pn.disclosure.learnMore,
+                expanded = pn.showLearnMore,
+                onToggle = callbacks.onTogglePushLearnMore,
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(AuraSpacing.Sm)) {
+                AuraButton(
+                    label = "Allow notifications",
+                    style = AuraButtonStyle.Solid,
+                    size = AuraButtonSize.Card,
+                    busy = pn.busy,
+                    fullWidth = true,
+                    onClick = callbacks.onRequestNotificationsAndFinish,
+                )
+                AuraButton(
+                    label = "Not now",
+                    style = AuraButtonStyle.Ghost,
+                    size = AuraButtonSize.Card,
+                    disabled = pn.busy,
+                    fullWidth = true,
+                    onClick = callbacks.onSkipNotificationsAndFinish,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PairNotifyPreviewCard() {
+    val c = LocalAuraColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(c.surface2)
+            .padding(AuraSpacing.Lg),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Md),
+    ) {
+        AuraBrandMark(size = 36.dp)
+        Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "Connected through encrypted relay.",
-                style = MaterialTheme.typography.bodySmall,
-                color = c.ink3,
+                text = "Aura needs your OK",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = c.ink,
+            )
+            Text(
+                text = "Run a command, in Move nightly backups",
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.ink2,
             )
         }
     }
+}
 
-    Column(verticalArrangement = Arrangement.spacedBy(AuraSpacing.Sm)) {
-        AuraButton(
-            label = "Allow notifications",
-            style = AuraButtonStyle.Solid,
-            size = AuraButtonSize.Card,
-            fullWidth = true,
-            onClick = callbacks.onRequestNotificationsAndFinish,
+@Composable
+private fun PairNotifyQuietHoursRow(
+    state: dev.aura.mobile.ui.state.PushNotificationsUiState,
+    onToggle: (Boolean) -> Unit,
+) {
+    val qh = state.quietHours
+    if (!qh.loaded) return
+    val c = LocalAuraColors.current
+    val showSwitch = qh.canEdit && qh.isFromDefault
+    val title = when {
+        showSwitch -> "Quiet from 22:00 to 07:00"
+        qh.enabled -> "Quiet from ${qh.start} to ${qh.end}"
+        else -> "Quiet hours are off"
+    }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        HorizontalDivider(color = c.hairline)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = AuraSpacing.Md),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(AuraSpacing.Md),
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = c.ink,
+                )
+                Text(
+                    text = "Except questions that stop Aura\u2019s work",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.ink2,
+                )
+            }
+            if (showSwitch) {
+                Switch(
+                    checked = state.pairQuietHoursChecked,
+                    onCheckedChange = onToggle,
+                )
+            }
+        }
+        HorizontalDivider(color = c.hairline)
+    }
+}
+
+@Composable
+private fun PairNotifyProblemBlock(
+    title: String?,
+    body: String,
+    primaryLabel: String,
+    onPrimary: () -> Unit,
+    secondaryLabel: String? = null,
+    onSecondary: (() -> Unit)? = null,
+) {
+    val c = LocalAuraColors.current
+    val shape = RoundedCornerShape(AuraRadius.Lg)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(c.surface)
+            .border(1.dp, c.hairline, shape)
+            .padding(AuraSpacing.Xl),
+        verticalArrangement = Arrangement.spacedBy(AuraSpacing.Md),
+    ) {
+        if (!title.isNullOrBlank()) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = c.ink,
+                modifier = Modifier.semantics { heading() },
+            )
+        }
+        Text(
+            text = body,
+            style = MaterialTheme.typography.bodyMedium,
+            color = c.ink2,
         )
-        AuraButton(
-            label = "Not now",
-            style = AuraButtonStyle.Line,
-            size = AuraButtonSize.Card,
-            fullWidth = true,
-            onClick = callbacks.onSkipNotificationsAndFinish,
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(AuraSpacing.Sm)) {
+            AuraButton(
+                label = primaryLabel,
+                style = AuraButtonStyle.Solid,
+                size = AuraButtonSize.Card,
+                fullWidth = true,
+                onClick = onPrimary,
+            )
+            if (secondaryLabel != null && onSecondary != null) {
+                AuraButton(
+                    label = secondaryLabel,
+                    style = AuraButtonStyle.Line,
+                    size = AuraButtonSize.Card,
+                    fullWidth = true,
+                    onClick = onSecondary,
+                )
+            }
+        }
     }
 }
 

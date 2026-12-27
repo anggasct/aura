@@ -60,6 +60,9 @@ kotlin {
             implementation(libs.androidx.camera.camera2)
             implementation(libs.androidx.camera.lifecycle)
             implementation(libs.androidx.camera.view)
+            implementation(libs.androidx.work.runtime.ktx)
+            implementation(libs.firebase.messaging)
+            implementation(libs.unifiedpush.connector)
             implementation(libs.ktor.client.okhttp)
             implementation(libs.kotlinx.coroutines.android)
             implementation(libs.sqlcipher.android)
@@ -105,6 +108,22 @@ android {
         "Invalid AURA_SERVICES_HOST: $rawServicesHost"
     }
 
+    fun readSafeBuildConfigString(propName: String, envName: String): String {
+        val raw = providers.gradleProperty(propName).orNull
+            ?: providers.environmentVariable(envName).orNull
+            ?: ""
+        val clean = raw.trim()
+        require(clean.none { it == '"' || it == '\\' || it == '\n' || it == '\r' }) {
+            "Invalid $envName value"
+        }
+        return clean
+    }
+
+    val firebaseAppId = readSafeBuildConfigString("auraFirebaseAppId", "AURA_FIREBASE_APP_ID")
+    val firebaseApiKey = readSafeBuildConfigString("auraFirebaseApiKey", "AURA_FIREBASE_API_KEY")
+    val firebaseProjectId = readSafeBuildConfigString("auraFirebaseProjectId", "AURA_FIREBASE_PROJECT_ID")
+    val firebaseGcmSenderId = readSafeBuildConfigString("auraFirebaseGcmSenderId", "AURA_FIREBASE_GCM_SENDER_ID")
+
     defaultConfig {
         applicationId = "dev.aura.mobile"
         minSdk = 26
@@ -112,6 +131,10 @@ android {
         versionCode = auraVersionCode
         versionName = auraVersionName
         buildConfigField("String", "AURA_SERVICES_HOST", "\"$auraServicesHost\"")
+        buildConfigField("String", "FIREBASE_APP_ID", "\"$firebaseAppId\"")
+        buildConfigField("String", "FIREBASE_API_KEY", "\"$firebaseApiKey\"")
+        buildConfigField("String", "FIREBASE_PROJECT_ID", "\"$firebaseProjectId\"")
+        buildConfigField("String", "FIREBASE_GCM_SENDER_ID", "\"$firebaseGcmSenderId\"")
         manifestPlaceholders["auraServicesHost"] =
             auraServicesHost.ifEmpty { "__aura_disabled_services_host__" }
     }

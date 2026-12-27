@@ -54,13 +54,15 @@ data class PairedDeviceState(
     val appLockEnabled: Boolean = false,
     val pushProvider: String? = null,
     val pushTarget: String? = null,
+    val pushP256PubKeyB64Url: String? = null,
+    val pushP256PrivKeyB64Url: String? = null,
+    val pushAuthSecretB64Url: String? = null,
+    val pushConsentGiven: Boolean = false,
+    val pushRegisteredAtMs: Long = 0L,
     val unifiedPushDistributor: String? = null,
-    val unifiedPushToken: String? = null,
+    val unifiedPushDistributorName: String? = null,
     val palette: AuraPalette = AuraPalette.MONOCHROME,
     val themeMode: AuraThemeMode = AuraThemeMode.SYSTEM,
-    val quietHoursEnabled: Boolean = true,
-    val quietHoursStartMinutes: Int = QuietHoursPolicy.DEFAULT_START_MINUTES,
-    val quietHoursEndMinutes: Int = QuietHoursPolicy.DEFAULT_END_MINUTES,
     val talkPreferences: TalkPreferences = TalkPreferences(),
     val serverPublicKeyB64: String? = null,
     val capabilities: List<String> = emptyList(),
@@ -79,17 +81,7 @@ interface SecureCredentialStore {
         appLockEnabled: Boolean? = null,
         palette: AuraPalette? = null,
         themeMode: AuraThemeMode? = null,
-        quietHoursEnabled: Boolean? = null,
     )
-    suspend fun updateQuietHoursSchedule(startMinutes: Int, endMinutes: Int) {
-        val current = load() ?: return
-        save(
-            current.copy(
-                quietHoursStartMinutes = QuietHoursPolicy.normalizeMinutes(startMinutes),
-                quietHoursEndMinutes = QuietHoursPolicy.normalizeMinutes(endMinutes),
-            ),
-        )
-    }
     suspend fun updateTalkPreferences(preferences: TalkPreferences) {
         val current = load() ?: return
         save(current.copy(talkPreferences = preferences))

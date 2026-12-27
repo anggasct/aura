@@ -1,8 +1,11 @@
 import type {
   ApprovalCard,
+  DevicePushChangedPayload,
   PairCodeResponse,
   PairedAppDeviceItem,
   PairingApprovalPayload,
+  PushResultPayload,
+  PushTestResponse,
   RelayCheckAddressResponse,
   RelayConnectionState,
   RelayStatusResponse,
@@ -128,6 +131,7 @@ export function parsePairedDeviceRows(data: unknown): PairedAppDeviceItem[] {
         ? {
             push: {
               state: asString(pushRaw.state, 'off'),
+              ...(asString(pushRaw.provider, '') ? { provider: asString(pushRaw.provider, '') } : {}),
               ...(asString(pushRaw.checked_at, '') ? { checked_at: asString(pushRaw.checked_at, '') } : {}),
               ...(asString(pushRaw.check_result, '') ? { check_result: asString(pushRaw.check_result, '') } : {}),
             },
@@ -185,5 +189,41 @@ export function parseApprovalCardResponse(raw: unknown): ApprovalCard {
   return {
     ...base,
     ...(pairing ? { pairing } : {}),
+  };
+}
+
+export function parsePushTestResponse(raw: unknown): PushTestResponse {
+  if (!isRecord(raw)) {
+    throw new Error('Malformed push test response');
+  }
+  return {
+    delivery_id: asString(raw.delivery_id, '').trim(),
+  };
+}
+
+export function parseDevicePushChangedPayload(raw: unknown): DevicePushChangedPayload | null {
+  if (!isRecord(raw)) return null;
+  const deviceId = asString(raw.device_id, '').trim();
+  const state = asString(raw.state, '').trim();
+  if (!deviceId || !state) return null;
+  const provider = asString(raw.provider, '').trim();
+  return {
+    device_id: deviceId,
+    state,
+    ...(provider ? { provider } : {}),
+  };
+}
+
+export function parsePushResultPayload(raw: unknown): PushResultPayload | null {
+  if (!isRecord(raw)) return null;
+  const deviceId = asString(raw.device_id, '').trim();
+  const deliveryId = asString(raw.delivery_id, '').trim();
+  const result = asString(raw.result, '').trim();
+  if (!deviceId || !result) return null;
+  return {
+    device_id: deviceId,
+    delivery_id: deliveryId,
+    result,
+    after_ms: asNumber(raw.after_ms, 0),
   };
 }

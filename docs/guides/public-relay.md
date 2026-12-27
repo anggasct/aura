@@ -160,6 +160,8 @@ aura-relay \
 
 When both `--push-credentials` and `--push-secret-file` are supplied, `aura-relay` also exposes a stateless, zero-database encrypted push gateway (`POST /v1/push/register` and `POST /v1/push/send`) so self-hosted Aura servers can wake Android phones without holding your Firebase service account credentials.
 
+Nothing is sent to the push gateway until an individual phone allows notifications during pairing or in **Settings → Notifications**. Owners can also disable Aura's notification service for all phones at any time in **Settings → This Device → Phones and computers** (**Use Aura's service for notifications**, backed by `channels.app.push.gateway_allowed: false`), in which case Android phones fall through automatically to a matching self-hosted FCM project or an installed UnifiedPush app (with automatic server VAPID signing). Android builds compiled without Firebase configuration or with an empty `AURA_SERVICES_HOST=` compile cleanly and fall through automatically as well.
+
 #### What Others Can See
 
 - **The gateway:** the server key, a phone's Google token, the address of the server, and the time, size, and priority of each message.

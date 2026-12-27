@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -28,6 +29,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/relayproto"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
@@ -600,8 +602,22 @@ func TestAppPushQuietHoursAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ClaimPairingStatus: %v", err)
 	}
-	if _, err := store.UpdateDevicePush(t.Context(), polled.DeviceID, appdevice.PushProviderFCM, "fcm-registration-token-0123456789abcdef", "", nil); err != nil {
-		t.Fatalf("UpdateDevicePush: %v", err)
+	pushPriv, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate p256 key: %v", err)
+	}
+	pushAuth := make([]byte, relayproto.PushAuthSecretBytes)
+	if _, err := rand.Read(pushAuth); err != nil {
+		t.Fatalf("generate auth secret: %v", err)
+	}
+	if _, err := store.UpsertDevicePush(t.Context(), &appdevice.UpsertDevicePushRequest{
+		DeviceID: polled.DeviceID,
+		Provider: appdevice.PushProviderFCM,
+		Target:   "fcm-registration-token-0123456789abcdef",
+		P256DH:   base64.RawURLEncoding.EncodeToString(pushPriv.PublicKey().Bytes()),
+		Auth:     base64.RawURLEncoding.EncodeToString(pushAuth),
+	}, nil); err != nil {
+		t.Fatalf("UpsertDevicePush: %v", err)
 	}
 
 	bCfg := broadcast.Default()

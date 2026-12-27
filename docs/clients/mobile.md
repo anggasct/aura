@@ -5,7 +5,7 @@ The Aura Mobile App brings your personal assistant, approvals, voice chat, and f
 ## Supported Platforms
 
 - **Android (8.0+):** Available in two editions:
-  - **Direct / FOSS Edition:** Includes full feature support, including optional owner-approved SMS capabilities and self-hosted UnifiedPush notifications.
+  - **Direct download:** Includes full feature support, including optional owner-approved SMS capabilities.
   - **Play Store Edition:** Store-compliant build without restricted SMS permissions.
 - **iOS:** Native iOS app with Apple Push Notifications and hardware-backed security.
 
@@ -71,11 +71,21 @@ Your phone can optionally act as a paired **Device Node** for your Aura server. 
 - **Camera & Screen Capture:** Take a photo or share a screen snapshot when requested.
 - **Location:** Check your current location or geofences.
 - **Personal Productivity:** Read or update your calendar, look up contacts, read/copy clipboard text, or view incoming notifications.
-- **SMS (Direct / FOSS Android build only):** Search messages or send an owner-approved SMS.
+- **SMS (Direct download Android build only):** Search messages or send an owner-approved SMS.
 
 ## Push Notifications
 
-Receive instant alerts on your phone when Aura needs an approval, finishes a scheduled task, or sends an owner notice. Configure push transport under **Settings → Channels → App**:
+Receive end-to-end encrypted alerts on your phone when Aura needs an approval, asks a question, receives an incoming call, finishes a long task, or sends a reminder or brief.
 
-- **iOS:** Apple Push Notification service (APNs)
-- **Android:** Firebase Cloud Messaging (FCM) or self-hosted **UnifiedPush**
+- **Per-Phone Consent & Automatic Setup:** Right after connecting your phone (or anytime under **Settings → This Device → Notifications**), Aura asks whether you want notifications on that phone and shows a live preview of what an alert looks like. Allowing notifications registers only that phone (requiring only the `notifications` permission, so it also works on non-admin phones and file-managed servers). Turning notifications off deletes that phone's push registration while keeping the phone connected.
+- **End-to-End Encrypted Transport (RFC 8291 / `aes128gcm`):** Every Android notification is encrypted on your Aura server with a per-phone P-256 key pair and 16-byte secret stored in encrypted device storage (readable while locked after first unlock). Aura negotiates delivery automatically via `GET /v1/app/device/push/options` in order:
+  1. **Aura's notification service (gateway + Google FCM):** Your phone registers its Google token directly with the gateway and gives your Aura server only a sealed handle bound to your server's key. Your Aura server never sees the Google token, and neither Aura's service nor Google can read the title, text, event type, or reference.
+  2. **Your own Firebase project (`channels.app.push.fcm`):** Used automatically when you build your own Android app and configure a matching `project_id` on your server.
+  3. **UnifiedPush:** Automatically uses an installed UnifiedPush distributor app through the official UnifiedPush connector with automatic server **VAPID** signing—no manual endpoint URL pasting needed.
+  - Android builds compile cleanly without `google-services.json` or the Google Services Gradle plugin (including empty `AURA_SERVICES_HOST=` builds), falling through automatically to UnifiedPush or in-app Inbox delivery when Firebase configuration is omitted.
+- **Honest Delivery, Live Server Quiet Hours & Foreground Awareness:**
+  - **One quiet-hours policy on the server:** Quiet hours are controlled live on the server (`broadcast.quiet_hours`) in your time zone—questions, approvals, incoming calls, and test notifications come through, while finished jobs and briefs wait until quiet hours end.
+  - **Per-phone foreground tracking:** An open browser or Desktop window never silences your phone; only a phone currently open in the foreground is skipped. Questions decided elsewhere are dismissed silently (`resolved`).
+  - **Delivery confirmation & test:** Shown notifications send an acknowledgement (`POST /v1/app/device/push/ack`) so **Send a test** (both during pairing and in **Settings → Notifications**) confirms live end-to-end delivery within 30 seconds, ignoring quiet hours. Urgent alerts that no phone displays within 2 minutes (20 seconds for calls) fall back to your connected messenger.
+  - **Automatic lifecycle hygiene:** Aura refreshes push handles weekly in the background, clears registration on next launch if system notification permission is revoked, and deletes the Google push token when a phone is disconnected.
+- **iOS:** Apple Push Notification service (APNs) stays content-free while native iOS encryption is deferred.

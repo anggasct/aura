@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import android.util.Log
 import dev.aura.mobile.crypto.HexCodec
 import dev.aura.mobile.crypto.PlatformCrypto
+import dev.aura.mobile.android.AndroidPushNotifications
 import dev.aura.mobile.protocol.AuraWireJson
 import dev.aura.mobile.protocol.TalkPreferences
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +54,7 @@ class AndroidSecureCredentialStore(
         private const val MASTER_KEY_ALIAS = "dev.aura.mobile.storage_aes_gcm"
         private const val CRED_FILE = "aura_device_state.enc"
         private const val DB_KEY_FILE = "aura_db_key.enc"
+        private const val PUSH_DEDUPE_FILE = "aura_push_dedupe.enc"
         private const val GCM_IV_BYTES = 12
         private const val GCM_TAG_BITS = 128
     }
@@ -97,7 +99,6 @@ class AndroidSecureCredentialStore(
         appLockEnabled: Boolean?,
         palette: AuraPalette?,
         themeMode: AuraThemeMode?,
-        quietHoursEnabled: Boolean?,
     ) = mutex.withLock {
         withContext(Dispatchers.IO) {
             val current = loadUnlocked() ?: return@withContext
@@ -105,7 +106,6 @@ class AndroidSecureCredentialStore(
                 appLockEnabled = appLockEnabled ?: current.appLockEnabled,
                 palette = palette ?: current.palette,
                 themeMode = themeMode ?: current.themeMode,
-                quietHoursEnabled = quietHoursEnabled ?: current.quietHoursEnabled,
             )
             val raw = AuraWireJson.encodeToString(PairedDeviceState.serializer(), updated).encodeToByteArray()
             writeAtomic(File(appContext.filesDir, CRED_FILE), encryptBytes(raw))
@@ -121,15 +121,19 @@ class AndroidSecureCredentialStore(
         }
     }
 
-    override suspend fun updateQuietHoursSchedule(startMinutes: Int, endMinutes: Int) = mutex.withLock {
-        withContext(Dispatchers.IO) {
-            val current = loadUnlocked() ?: return@withContext
-            val updated = current.copy(
-                quietHoursStartMinutes = QuietHoursPolicy.normalizeMinutes(startMinutes),
-                quietHoursEndMinutes = QuietHoursPolicy.normalizeMinutes(endMinutes),
-            )
-            val raw = AuraWireJson.encodeToString(PairedDeviceState.serializer(), updated).encodeToByteArray()
-            writeAtomic(File(appContext.filesDir, CRED_FILE), encryptBytes(raw))
+    fun loadPushDedupeIds(): List<String> {
+        val file = File(appContext.filesDir, PUSH_DEDUPE_FILE)
+        if (!file.exists()) return emptyList()
+        return runCatching {
+            val plain = decryptBytes(file.readBytes()).decodeToString()
+            plain.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        }.getOrDefault(emptyList())
+    }
+
+    fun savePushDedupeIds(ids: List<String>) {
+        runCatching {
+            val raw = ids.joinToString("\n").encodeToByteArray()
+            writeAtomic(File(appContext.filesDir, PUSH_DEDUPE_FILE), encryptBytes(raw))
         }
     }
 
@@ -137,6 +141,8 @@ class AndroidSecureCredentialStore(
         withContext(Dispatchers.IO) {
             File(appContext.filesDir, CRED_FILE).delete()
             File(appContext.filesDir, DB_KEY_FILE).delete()
+            File(appContext.filesDir, PUSH_DEDUPE_FILE).delete()
+            AndroidPushNotifications.resetDeduper()
             Unit
         }
     }

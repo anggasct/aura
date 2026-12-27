@@ -34,7 +34,6 @@ class AdvancedConfigInspectorTest {
             appLockEnabled: Boolean?,
             palette: AuraPalette?,
             themeMode: AuraThemeMode?,
-            quietHoursEnabled: Boolean?,
         ) {}
         override suspend fun wipeAll() {}
     }

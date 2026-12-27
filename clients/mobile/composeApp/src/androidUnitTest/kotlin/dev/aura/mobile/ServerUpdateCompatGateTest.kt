@@ -486,7 +486,6 @@ class ServerUpdateCompatGateTest {
                 appLockEnabled: Boolean?,
                 palette: AuraPalette?,
                 themeMode: AuraThemeMode?,
-                quietHoursEnabled: Boolean?,
             ) {}
             override suspend fun wipeAll() {}
         }
@@ -822,7 +821,6 @@ class ServerUpdateCompatGateTest {
                 appLockEnabled: Boolean?,
                 palette: AuraPalette?,
                 themeMode: AuraThemeMode?,
-                quietHoursEnabled: Boolean?,
             ) {}
             override suspend fun wipeAll() { stored = null }
         }

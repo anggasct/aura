@@ -279,9 +279,11 @@ describe('Phones and computers settings & 4-step Connect a Phone flow', () => {
       expect(screen.getByTestId('pair-done-outside-check')).toHaveTextContent(
         'Tested through the encrypted relay',
       );
-      expect(screen.queryByText(/Test notification/i)).not.toBeInTheDocument();
+      expect(screen.getByTestId('pair-done-waiting-phone')).toHaveTextContent(
+        'Pixel 9 is asking you about notifications',
+      );
 
-      fireEvent.click(screen.getByTestId('pair-done-btn'));
+      fireEvent.click(screen.getByTestId('pair-done-skip-btn'));
       await waitFor(() => expect(screen.getByTestId('phones-and-computers-panel')).toBeInTheDocument());
       expect(screen.getByTestId('device-row-dev_pixel9_1')).toHaveTextContent('Pixel 9');
       expect(screen.getByTestId('connection-summary-headline')).toHaveTextContent(

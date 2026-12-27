@@ -583,13 +583,11 @@ class NativeChatMediaAndErgonomicsTest {
             appLockEnabled: Boolean?,
             palette: AuraPalette?,
             themeMode: AuraThemeMode?,
-            quietHoursEnabled: Boolean?,
         ) {
             state = state?.copy(
                 appLockEnabled = appLockEnabled ?: state?.appLockEnabled ?: false,
                 palette = palette ?: state?.palette ?: AuraPalette.MONOCHROME,
                 themeMode = themeMode ?: state?.themeMode ?: AuraThemeMode.SYSTEM,
-                quietHoursEnabled = quietHoursEnabled ?: state?.quietHoursEnabled ?: false,
             )
         }
         override suspend fun wipeAll() {

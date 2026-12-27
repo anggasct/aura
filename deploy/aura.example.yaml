@@ -205,14 +205,22 @@ channels:
       max_days: 180
     push:
       # Allow paired phones to receive end-to-end encrypted notifications via Aura's push service.
+      # Nothing leaves for the gateway until an individual phone opts in.
       # UnifiedPush is always available on the server with automatic VAPID signing.
       gateway_allowed: true
+      # Optional: use your own Firebase project only if you build your own Android app.
+      # fcm:
+      #   enabled: false
+      #   project_id: ""
+      #   service_account_ref: ""
     relay:
       enabled: false
       # Defaults to the official connection service host embedded at build time (AURA_SERVICES_HOST).
       # url: wss://aura-relay.kirana.dev
 
 broadcast:
+  # Live server quiet hours in the owner's configured time zone (applies to phone notifications and digests;
+  # approvals, questions, incoming calls, and test notifications still come through).
   quiet_hours:
     enabled: false
     start: "23:00"

@@ -3,12 +3,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuraApiError, AuraWorkspaceClient } from '../api/client';
 import {
   parseApprovalCardResponse,
+  parseDevicePushChangedPayload,
   parsePairCodeResponse,
   parsePairedDeviceRows,
+  parsePushResultPayload,
   parseRelayCheckAddressResponse,
   parseRelayStatusResponse,
 } from '../api/relayParsers';
-import type { ConfigDocumentResponse, PairedAppDeviceItem } from '../api/types';
+import type { ApprovalCard, ConfigDocumentResponse, HubFrame, PairedAppDeviceItem } from '../api/types';
 import { RemoteAccessSettingsPanel } from '../features/settings/RemoteAccessSettingsPanel';
 import { MockRuntimeBridge } from './mockBridge';
 
@@ -33,6 +35,7 @@ function makeDoc(overrides?: {
   relayUrl?: string;
   publicBaseUrl?: string;
   phoneAddress?: string;
+  gatewayAllowed?: boolean;
   configMode?: string;
 }): ConfigDocumentResponse {
   const rev = overrides?.revision ?? 3;
@@ -51,6 +54,9 @@ function makeDoc(overrides?: {
           enabled: true,
           public_base_url: overrides?.publicBaseUrl ?? 'http://127.0.0.1:8285',
           phone_address: overrides?.phoneAddress ?? '',
+          push: {
+            gateway_allowed: overrides?.gatewayAllowed ?? true,
+          },
           relay: {
             enabled: overrides?.relayEnabled ?? false,
             url: overrides?.relayUrl ?? '',
@@ -503,5 +509,548 @@ describe('Phones and computers: AC-04, AC-18, AC-19, State Matrix, and Accessibi
       assertNoForbiddenWizardWords(container);
       unmount();
     }
+  });
+
+  it('auto-runs push test after pairing on device.push.changed, confirms arrival on push.result, and handles 30s timeout', async () => {
+    vi.useFakeTimers();
+    const devices: PairedAppDeviceItem[] = [];
+    const testCalls: string[] = [];
+    let testSeq = 0;
+
+    const bridge = new MockRuntimeBridge((path, method) => {
+      if (path === '/v1/app/relay/status' && method === 'GET') {
+        return {
+          enabled: true,
+          mode: 'official',
+          official_url: 'wss://aura-relay.kirana.dev',
+          state: 'connected',
+          relay_url: 'wss://aura-relay.kirana.dev',
+          active_clients: 0,
+        };
+      }
+      if (path === '/v1/app/operations/devices.list' && method === 'POST') {
+        return { data: { rows: devices }, lines: [] };
+      }
+      if (path === '/v1/app/pair/code' && method === 'POST') {
+        return {
+          code_id: 'code_push_1',
+          code: '1234-9876',
+          link: 'https://aura-relay.kirana.dev/p#v=1&code=1234-9876',
+          uri: 'aura://pair?v=1&code=1234-9876',
+          phone_ready: true,
+          cli_command: 'aura node pair',
+          requested_role: 'companion',
+          include_mesh: false,
+          fingerprint: 'sha256:abc',
+          expires_at: new Date(Date.now() + 300_000).toISOString(),
+          transport_mode: 'relay',
+        };
+      }
+      if (path === '/v1/app/approvals/tok_push_1/resolve' && method === 'POST') {
+        devices.push({
+          id: 'dev_pixel_push',
+          name: 'Pixel 9',
+          platform: 'android',
+          via: 'relay',
+          push: { state: 'off' },
+          capabilities: 'chat,approvals,notifications',
+          paired_at: '2026-12-26T10:00:00Z',
+          last_seen_at: '2026-12-26T10:00:00Z',
+          status: 'active',
+        });
+        return { token_id: 'tok_push_1', decision: 'approve' };
+      }
+      if (path === '/v1/app/devices/dev_pixel_push/push/test' && method === 'POST') {
+        testSeq += 1;
+        testCalls.push(`dlv_test_${testSeq}`);
+        return { delivery_id: `dlv_test_${testSeq}` };
+      }
+      return {};
+    });
+
+    const client = new AuraWorkspaceClient(bridge);
+    const approvalCard: ApprovalCard = {
+      token_id: 'tok_push_1',
+      approval_id: 'apr_push_1',
+      kind: 'pairing',
+      risk_class: 'trust_grant',
+      fresh_approval: true,
+      unlock_required: false,
+      session_id: 'sys/pair',
+      turn_id: 'pair_1',
+      tool_name: 'devices.pair',
+      tool_version: 'v1',
+      arguments_digest: 'a'.repeat(64),
+      card_text: 'Is this your phone?',
+      standing_allowed: false,
+      state: 'pending',
+      pairing: {
+        code_id: 'code_push_1',
+        device_name: 'Pixel 9',
+        platform: 'android',
+        role: 'companion',
+        match_number: '42',
+        via: 'relay',
+        abilities: ['Chat and see your history'],
+      },
+      created_at: '2026-12-26T10:00:00Z',
+      expires_at: '2026-12-26T10:10:00Z',
+    };
+
+    const { container, rerender } = render(
+      <RemoteAccessSettingsPanel
+        client={client}
+        doc={makeDoc({ relayEnabled: true, relayUrl: 'wss://aura-relay.kirana.dev' })}
+        approvals={[]}
+        latestPushFrame={null}
+        onApplyPatch={async () => true}
+      />,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Connect your phone' }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('pair-step-2-scan')).toBeInTheDocument();
+
+    rerender(
+      <RemoteAccessSettingsPanel
+        client={client}
+        doc={makeDoc({ relayEnabled: true, relayUrl: 'wss://aura-relay.kirana.dev' })}
+        approvals={[approvalCard]}
+        latestPushFrame={null}
+        onApplyPatch={async () => true}
+      />,
+    );
+    expect(screen.getByTestId('pair-step-3-approve')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('pair-approve-yes-btn'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Waiting for the phone's answer
+    expect(screen.getByTestId('pair-step-4-done')).toBeInTheDocument();
+    expect(screen.getByTestId('pair-done-waiting-phone')).toHaveTextContent(
+      'Pixel 9 is asking you about notifications',
+    );
+    expect(screen.getByTestId('pair-done-skip-btn')).toHaveTextContent('Skip');
+    expect(testCalls).toHaveLength(0);
+    assertNoForbiddenWizardWords(container);
+
+    // Phone registers notifications -> device.push.changed auto-triggers POST /v1/app/devices/dev_pixel_push/push/test
+    const pushChangedFrame: HubFrame = {
+      type: 'device.push.changed',
+      stream: 'system',
+      payload: { device_id: 'dev_pixel_push', state: 'on', provider: 'gateway' },
+    };
+    await act(async () => {
+      rerender(
+        <RemoteAccessSettingsPanel
+          client={client}
+          doc={makeDoc({ relayEnabled: true, relayUrl: 'wss://aura-relay.kirana.dev' })}
+          approvals={[]}
+          latestPushFrame={pushChangedFrame}
+          onApplyPatch={async () => true}
+        />,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(testCalls).toEqual(['dlv_test_1']);
+    expect(screen.getByTestId('pair-done-sending-test')).toHaveTextContent('Sending a test');
+    assertNoForbiddenWizardWords(container);
+
+    // 30s passes with no ack -> "The test hasn't arrived yet" with Send another test + Skip
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('pair-done-test-not-arrived')).toHaveTextContent("The test hasn't arrived yet");
+    expect(screen.getByTestId('pair-done-retry-test-btn')).toHaveTextContent('Send another test');
+    expect(screen.getByTestId('pair-done-skip-btn')).toHaveTextContent('Skip');
+    assertNoForbiddenWizardWords(container);
+
+    // Retry test -> push.result arrives after 2000ms -> "Test notification arrived" + Done
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('pair-done-retry-test-btn'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(testCalls).toEqual(['dlv_test_1', 'dlv_test_2']);
+    expect(screen.getByTestId('pair-done-sending-test')).toHaveTextContent('Sending a test');
+
+    const pushResultFrame: HubFrame = {
+      type: 'push.result',
+      stream: 'system',
+      payload: {
+        device_id: 'dev_pixel_push',
+        delivery_id: 'dlv_test_2',
+        result: 'arrived',
+        after_ms: 2000,
+      },
+    };
+    await act(async () => {
+      rerender(
+        <RemoteAccessSettingsPanel
+          client={client}
+          doc={makeDoc({ relayEnabled: true, relayUrl: 'wss://aura-relay.kirana.dev' })}
+          approvals={[]}
+          latestPushFrame={pushResultFrame}
+          onApplyPatch={async () => true}
+        />,
+      );
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('pair-done-test-arrived')).toHaveTextContent('Test notification arrived');
+    expect(screen.getByTestId('pair-done-test-arrived')).toHaveTextContent('2 seconds after I sent it');
+    expect(screen.getByTestId('pair-done-btn')).toHaveTextContent('Done');
+    assertNoForbiddenWizardWords(container);
+  });
+
+  it('survives reload from devices.list for arrived, unreachable, and off states, turns off push without disconnecting, and toggles gateway_allowed', async () => {
+    const clearPushCalls: string[] = [];
+    const testCalls: string[] = [];
+    const appliedPatches: Array<Record<string, unknown>> = [];
+
+    const persistedPhones: PairedAppDeviceItem[] = [
+      {
+        id: 'dev_arrived',
+        name: 'Pixel Arrived',
+        platform: 'android',
+        via: 'relay',
+        push: {
+          state: 'on',
+          provider: 'gateway',
+          checked_at: '2026-12-26T10:00:00Z',
+          check_result: 'arrived',
+        },
+        capabilities: 'chat,approvals,notifications',
+        paired_at: '2026-12-25T10:00:00Z',
+        last_seen_at: '2026-12-26T10:00:00Z',
+        status: 'active',
+      },
+      {
+        id: 'dev_lost',
+        name: 'Pixel Lost',
+        platform: 'android',
+        via: 'relay',
+        push: { state: 'unreachable' },
+        capabilities: 'chat,approvals,notifications',
+        paired_at: '2026-12-25T10:00:00Z',
+        last_seen_at: '2026-12-26T09:00:00Z',
+        status: 'active',
+      },
+      {
+        id: 'dev_off',
+        name: 'Pixel Off',
+        platform: 'android',
+        via: 'local',
+        push: { state: 'off' },
+        capabilities: 'chat,approvals,notifications',
+        paired_at: '2026-12-25T10:00:00Z',
+        last_seen_at: '2026-12-26T08:00:00Z',
+        status: 'active',
+      },
+    ];
+
+    const bridge = new MockRuntimeBridge((path, method) => {
+      if (path === '/v1/app/relay/status' && method === 'GET') {
+        return {
+          enabled: true,
+          mode: 'official',
+          official_url: 'wss://aura-relay.kirana.dev',
+          state: 'connected',
+          relay_url: 'wss://aura-relay.kirana.dev',
+          active_clients: 1,
+        };
+      }
+      if (path === '/v1/app/operations/devices.list' && method === 'POST') {
+        return { data: { rows: persistedPhones }, lines: [] };
+      }
+      if (path === '/v1/app/devices/dev_arrived/push' && method === 'DELETE') {
+        clearPushCalls.push('dev_arrived');
+        return undefined;
+      }
+      if (path === '/v1/app/devices/dev_lost/push/test' && method === 'POST') {
+        testCalls.push('dev_lost');
+        return { delivery_id: 'dlv_retry_lost' };
+      }
+      return {};
+    });
+
+    const { container } = render(
+      <RemoteAccessSettingsPanel
+        client={new AuraWorkspaceClient(bridge)}
+        doc={makeDoc({ relayEnabled: true, relayUrl: 'wss://aura-relay.kirana.dev', gatewayAllowed: true })}
+        onApplyPatch={async (patch) => {
+          appliedPatches.push(patch);
+          return true;
+        }}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('device-row-dev_arrived')).toBeInTheDocument());
+    assertNoForbiddenWizardWords(container);
+
+    // Reloaded status lines match devices.list push state
+    expect(screen.getByTestId('device-push-status-dev_arrived')).toHaveTextContent('Test notification arrived');
+    expect(screen.getByTestId('device-push-status-dev_lost')).toHaveTextContent(
+      "Notifications don't reach this phone",
+    );
+    expect(screen.getByTestId('send-push-test-btn-dev_lost')).toHaveTextContent('Send a test');
+    expect(screen.getByTestId('device-push-status-dev_off')).toHaveTextContent('Off. Questions wait in Inbox.');
+    expect(screen.getByTestId('turn-on-push-btn-dev_off')).toHaveTextContent('Turn on');
+
+    // Turning off notifications on dev_arrived calls DELETE /v1/app/devices/dev_arrived/push and keeps phone connected
+    fireEvent.click(screen.getByTestId('turn-off-push-btn-dev_arrived'));
+    await waitFor(() => expect(clearPushCalls).toEqual(['dev_arrived']));
+    expect(screen.getByTestId('device-row-dev_arrived')).toBeInTheDocument();
+    expect(screen.getByTestId('device-push-status-dev_arrived')).toHaveTextContent(
+      'Off. Questions wait in Inbox.',
+    );
+
+    // Clicking Send a test on unreachable phone dispatches POST /v1/app/devices/dev_lost/push/test
+    fireEvent.click(screen.getByTestId('send-push-test-btn-dev_lost'));
+    await waitFor(() => expect(testCalls).toEqual(['dev_lost']));
+
+    // Notifications global toggle & Learn more privacy disclosure
+    const toggle = screen.getByTestId('gateway-allowed-toggle') as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+    expect(screen.getByTestId('phones-notifications-section')).toHaveTextContent(
+      "Use Aura's service for notifications",
+    );
+    expect(screen.getByTestId('phones-notifications-section')).toHaveTextContent(
+      "Messages pass through Aura's service and Google. Only your phone can read them.",
+    );
+    const learnMore = screen.getByTestId('notifications-learn-more') as HTMLDetailsElement;
+    expect(learnMore).toHaveTextContent(/Neither sees title, text, event type, or reference/i);
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(appliedPatches).toHaveLength(1));
+    expect(appliedPatches[0]).toEqual({
+      channels: {
+        app: {
+          push: {
+            gateway_allowed: false,
+          },
+        },
+      },
+    });
+  });
+
+  it('parses real-server push endpoints and system frames matching testdata/golden/app-contracts.json', async () => {
+    const fsModName = 'node:fs';
+    const pathModName = 'node:path';
+    const fs = (await import(/* @vite-ignore */ fsModName)) as NodeFsMinimal;
+    const pathMod = (await import(/* @vite-ignore */ pathModName)) as NodePathMinimal;
+    const manifest = JSON.parse(
+      fs.readFileSync(pathMod.resolve('..', '..', 'testdata', 'golden', 'app-contracts.json'), 'utf8'),
+    ) as {
+      rest_endpoints: Array<{
+        method: string;
+        path: string;
+        auth?: string;
+        request_fields?: string[];
+        response_fields?: string[];
+      }>;
+    };
+
+    const pushTestEp = manifest.rest_endpoints.find(
+      (e) => e.method === 'POST' && e.path === '/v1/app/devices/:id/push/test',
+    );
+    const pushDeleteEp = manifest.rest_endpoints.find(
+      (e) => e.method === 'DELETE' && e.path === '/v1/app/devices/:id/push',
+    );
+    const pushOptionsEp = manifest.rest_endpoints.find(
+      (e) => e.method === 'GET' && e.path === '/v1/app/device/push/options',
+    );
+    const pushAckEp = manifest.rest_endpoints.find(
+      (e) => e.method === 'POST' && e.path === '/v1/app/device/push/ack',
+    );
+
+    expect(pushTestEp?.response_fields).toContain('delivery_id');
+    expect(pushDeleteEp).toEqual({
+      method: 'DELETE',
+      path: '/v1/app/devices/:id/push',
+      auth: 'owner',
+    });
+    expect(pushOptionsEp?.response_fields).toEqual(
+      expect.arrayContaining(['providers', 'gateway_url', 'fcm_project_id', 'vapid_public_key']),
+    );
+    expect(pushAckEp?.request_fields).toEqual(expect.arrayContaining(['delivery_id', 'shown']));
+
+    const changed = parseDevicePushChangedPayload({
+      device_id: 'dev_golden_01',
+      state: 'on',
+      provider: 'gateway',
+    });
+    expect(changed).toEqual({
+      device_id: 'dev_golden_01',
+      state: 'on',
+      provider: 'gateway',
+    });
+
+    const result = parsePushResultPayload({
+      device_id: 'dev_golden_01',
+      delivery_id: 'dlv_golden_01',
+      result: 'arrived',
+      after_ms: 1850,
+    });
+    expect(result).toEqual({
+      device_id: 'dev_golden_01',
+      delivery_id: 'dlv_golden_01',
+      result: 'arrived',
+      after_ms: 1850,
+    });
+  });
+
+  it('preserves fast push.result arriving before sendPushTest resolves and refreshes devices for unknown device_id and on Done', async () => {
+    vi.useFakeTimers();
+    let resolveTestHttp!: (val: { delivery_id: string }) => void;
+    let devicesListCalls = 0;
+    const rows: PairedAppDeviceItem[] = [
+      {
+        id: 'dev_fast',
+        name: 'Fast Pixel',
+        platform: 'android',
+        via: 'relay',
+        push: { state: 'on', provider: 'gateway' },
+        capabilities: 'chat,notifications',
+        paired_at: '2026-12-26T10:00:00Z',
+        last_seen_at: '2026-12-26T10:00:00Z',
+        status: 'active',
+      },
+    ];
+
+    const bridge = new MockRuntimeBridge((path, method) => {
+      if (path === '/v1/app/relay/status' && method === 'GET') {
+        return {
+          enabled: true,
+          mode: 'official',
+          official_url: 'wss://aura-relay.kirana.dev',
+          state: 'connected',
+          relay_url: 'wss://aura-relay.kirana.dev',
+          active_clients: 1,
+        };
+      }
+      if (path === '/v1/app/operations/devices.list' && method === 'POST') {
+        devicesListCalls += 1;
+        return { data: { rows: [...rows] }, lines: [] };
+      }
+      if (path === '/v1/app/devices/dev_fast/push/test' && method === 'POST') {
+        return new Promise((resolve) => {
+          resolveTestHttp = resolve;
+        });
+      }
+      return {};
+    });
+
+    const client = new AuraWorkspaceClient(bridge);
+    const { rerender } = render(
+      <RemoteAccessSettingsPanel
+        client={client}
+        doc={makeDoc({ relayEnabled: true, relayUrl: 'wss://aura-relay.kirana.dev' })}
+        latestPushFrame={null}
+        onApplyPatch={async () => true}
+      />,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('device-row-dev_fast')).toBeInTheDocument();
+
+    // Start test (HTTP POST stays pending)
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('send-push-test-btn-dev_fast'));
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('device-push-status-dev_fast')).toHaveTextContent('Sending a test');
+
+    // Fast WS push.result arrives BEFORE HTTP POST 202 resolves
+    const fastResultFrame: HubFrame = {
+      type: 'push.result',
+      stream: 'system',
+      payload: {
+        device_id: 'dev_fast',
+        delivery_id: 'dlv_fast_1',
+        result: 'arrived',
+        after_ms: 450,
+      },
+    };
+    await act(async () => {
+      rerender(
+        <RemoteAccessSettingsPanel
+          client={client}
+          doc={makeDoc({ relayEnabled: true, relayUrl: 'wss://aura-relay.kirana.dev' })}
+          latestPushFrame={fastResultFrame}
+          onApplyPatch={async () => true}
+        />,
+      );
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('device-push-status-dev_fast')).toHaveTextContent('Test notification arrived');
+
+    // Now the HTTP 202 resolves with the same delivery_id -> must stay arrived and never time out after 30s
+    await act(async () => {
+      resolveTestHttp({ delivery_id: 'dlv_fast_1' });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('device-push-status-dev_fast')).toHaveTextContent('Test notification arrived');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(35_000);
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('device-push-status-dev_fast')).toHaveTextContent('Test notification arrived');
+
+    // device.push.changed for a device_id not yet in devices triggers refreshDevices()
+    const callsBeforeUnknown = devicesListCalls;
+    rows.push({
+      id: 'dev_newly_paired',
+      name: 'New Pixel',
+      platform: 'android',
+      via: 'relay',
+      push: { state: 'on', provider: 'gateway' },
+      capabilities: 'chat,notifications',
+      paired_at: '2026-12-26T10:05:00Z',
+      last_seen_at: '2026-12-26T10:05:00Z',
+      status: 'active',
+    });
+    const unknownDeviceFrame: HubFrame = {
+      type: 'device.push.changed',
+      stream: 'system',
+      payload: {
+        device_id: 'dev_newly_paired',
+        state: 'on',
+        provider: 'gateway',
+      },
+    };
+    await act(async () => {
+      rerender(
+        <RemoteAccessSettingsPanel
+          client={client}
+          doc={makeDoc({ relayEnabled: true, relayUrl: 'wss://aura-relay.kirana.dev' })}
+          latestPushFrame={unknownDeviceFrame}
+          onApplyPatch={async () => true}
+        />,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(devicesListCalls).toBeGreaterThan(callsBeforeUnknown);
+    expect(screen.getByTestId('device-row-dev_newly_paired')).toBeInTheDocument();
   });
 });

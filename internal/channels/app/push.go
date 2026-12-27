@@ -174,7 +174,7 @@ func (h *Handler) handleGetPushOptions(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-func (h *Handler) validatePushProviderAvailability(provider, projectID, p256dh string) error {
+func (h *Handler) validatePushProviderAvailability(provider, projectID string, requireProjectID bool) error {
 	pushCfg := h.effectivePushConfig()
 	switch provider {
 	case appdevice.PushProviderGateway:
@@ -188,11 +188,11 @@ func (h *Handler) validatePushProviderAvailability(provider, projectID, p256dh s
 		}
 		expected := strings.TrimSpace(pushCfg.FCM.ProjectID)
 		provided := strings.TrimSpace(projectID)
+		if requireProjectID && provided == "" {
+			return fault.New(ErrorCodePushNotAvailable, "fcm project_id is required for encrypted fcm registration")
+		}
 		if provided != "" && provided != expected {
 			return fault.New(ErrorCodePushNotAvailable, "fcm project_id does not match this server")
-		}
-		if strings.TrimSpace(p256dh) != "" && provided == "" {
-			return fault.New(ErrorCodePushNotAvailable, "fcm project_id is required for encrypted fcm registration")
 		}
 		return nil
 	case appdevice.PushProviderAPNs:
@@ -257,7 +257,7 @@ func (h *Handler) handleSetPush(w http.ResponseWriter, r *http.Request, dev *app
 		})
 		return
 	}
-	if err := h.validatePushProviderAvailability(provider, body.ProjectID, body.P256DH); err != nil {
+	if err := h.validatePushProviderAvailability(provider, body.ProjectID, true); err != nil {
 		writeFaultError(w, err)
 		return
 	}
@@ -358,7 +358,7 @@ func (h *Handler) handlePushTest(w http.ResponseWriter, r *http.Request, dev *ap
 		writeAppError(w, http.StatusConflict, ErrorCodePushNotAvailable, "device has no active push registration")
 		return
 	}
-	if err := h.validatePushProviderAvailability(targetDev.PushProvider, "", ""); err != nil {
+	if err := h.validatePushProviderAvailability(targetDev.PushProvider, "", false); err != nil {
 		writeFaultError(w, err)
 		return
 	}
@@ -368,4 +368,31 @@ func (h *Handler) handlePushTest(w http.ResponseWriter, r *http.Request, dev *ap
 		return
 	}
 	writeJSON(w, http.StatusAccepted, pushTestResponse{DeliveryID: deliveryID})
+}
+
+func (h *Handler) handleDeleteDevicePush(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, targetDeviceID string) {
+	targetDeviceID = strings.ToLower(strings.TrimSpace(targetDeviceID))
+	if targetDeviceID == "" {
+		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "device id is required")
+		return
+	}
+	if dev.ID != targetDeviceID && !dev.HasCapability(appdevice.CapabilityConfigAdmin) {
+		writeAppError(w, http.StatusForbidden, ErrorCodeCapabilityDenied, "missing config_admin capability to clear another device push registration")
+		return
+	}
+	targetDev, found, err := h.store.GetDevice(r.Context(), targetDeviceID)
+	if err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	if !found || !targetDev.Active() || targetDev.OwnerID != dev.OwnerID {
+		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "active device not found")
+		return
+	}
+	if err := h.store.ClearDevicePush(r.Context(), targetDeviceID); err != nil {
+		writeFaultError(w, err)
+		return
+	}
+	h.PublishDevicePushChanged(dev.OwnerID, targetDeviceID, appdevice.PushStatusStateOff, "")
+	w.WriteHeader(http.StatusNoContent)
 }

@@ -9,6 +9,9 @@ androidxCore = "1.15.0"
 androidxCoreSplashscreen = "1.0.1"
 androidxSqlite = "2.4.0"
 androidxCamera = "1.4.1"
+androidxWork = "2.10.0"
+firebaseMessaging = "24.1.2"
+unifiedpushConnector = "3.0.10"
 ktor = "3.0.3"
 kotlinxCoroutines = "1.10.1"
 kotlinxSerialization = "1.8.0"
@@ -29,6 +32,9 @@ androidx-camera-core = { module = "androidx.camera:camera-core", version.ref = "
 androidx-camera-camera2 = { module = "androidx.camera:camera-camera2", version.ref = "androidxCamera" }
 androidx-camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "androidxCamera" }
 androidx-camera-view = { module = "androidx.camera:camera-view", version.ref = "androidxCamera" }
+androidx-work-runtime-ktx = { module = "androidx.work:work-runtime-ktx", version.ref = "androidxWork" }
+firebase-messaging = { module = "com.google.firebase:firebase-messaging", version.ref = "firebaseMessaging" }
+unifiedpush-connector = { module = "org.unifiedpush.android:connector", version.ref = "unifiedpushConnector" }
 
 ktor-client-core = { module = "io.ktor:ktor-client-core", version.ref = "ktor" }
 ktor-client-content-negotiation = { module = "io.ktor:ktor-client-content-negotiation", version.ref = "ktor" }

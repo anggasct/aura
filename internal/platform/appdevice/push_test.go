@@ -2,6 +2,7 @@ package appdevice_test
 
 import (
 	"context"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -25,6 +26,7 @@ import (
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/egress"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/relayproto"
 )
 
 type staticResolver struct {
@@ -199,19 +201,42 @@ func TestPushSenders_APNsFCMUnifiedPushContentFreeAndHardened(t *testing.T) {
 		TokenURI:           fcmSrv.URL + "/token",
 		HTTPClient:         fcmSrv.Client(),
 	})
+	uaPriv, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate p256 key: %v", err)
+	}
+	uaAuth := make([]byte, relayproto.PushAuthSecretBytes)
+	if _, err := rand.Read(uaAuth); err != nil {
+		t.Fatalf("generate auth secret: %v", err)
+	}
+	ciphertext, err := relayproto.EncryptWebPush(uaPriv.PublicKey().Bytes(), uaAuth, []byte(`{"v":1,"delivery_id":"del_1","event":"approval","ref":"tok-123","title":"Aura needs your OK","text":"Run a command","sent_at":"2026-12-09T04:00:00Z"}`))
+	if err != nil {
+		t.Fatalf("EncryptWebPush: %v", err)
+	}
+	encPayload := *payload
+	encPayload.Ciphertext = ciphertext
+
+	if err := fcmSender.Send(ctx, &appdevice.Device{
+		ID:           "dev123456789",
+		PushProvider: appdevice.PushProviderFCM,
+		PushTarget:   "fcm-token",
+	}, payload); err == nil {
+		t.Fatal("expected unencrypted FCM send to be rejected")
+	}
+
 	for range 2 {
 		if err := fcmSender.Send(ctx, &appdevice.Device{
 			ID:           "dev123456789",
 			PushProvider: appdevice.PushProviderFCM,
 			PushTarget:   "fcm-token",
-		}, payload); err != nil {
+		}, &encPayload); err != nil {
 			t.Fatalf("FCM Send: %v", err)
 		}
 	}
 	if oauthCalls != 1 {
 		t.Fatalf("expected cached FCM OAuth2 token, got %d token exchanges", oauthCalls)
 	}
-	if strings.Contains(fcmBody, secretCanary) || !strings.Contains(fcmBody, `"ref_id":"tok-123"`) {
+	if strings.Contains(fcmBody, secretCanary) || strings.Contains(fcmBody, "tok-123") || !strings.Contains(fcmBody, `"e":`) {
 		t.Fatalf("unexpected FCM payload: %s", fcmBody)
 	}
 
@@ -226,7 +251,7 @@ func TestPushSenders_APNsFCMUnifiedPushContentFreeAndHardened(t *testing.T) {
 	if err := upSenderLoopback.Send(ctx, &appdevice.Device{
 		PushProvider: appdevice.PushProviderUnifiedPush,
 		PushTarget:   "https://push.local/up123",
-	}, payload); err == nil {
+	}, &encPayload); err == nil {
 		t.Fatal("expected UnifiedPush to reject loopback IP via egress.Validate")
 	}
 	upSenderRedirect := appdevice.NewUnifiedPushSender(&appdevice.UnifiedPushSenderOptions{
@@ -237,6 +262,12 @@ func TestPushSenders_APNsFCMUnifiedPushContentFreeAndHardened(t *testing.T) {
 		PushProvider: appdevice.PushProviderUnifiedPush,
 		PushTarget:   redirectSrv.URL + "/up123",
 	}, payload); err == nil {
+		t.Fatal("expected UnifiedPush to reject unencrypted payload")
+	}
+	if err := upSenderRedirect.Send(ctx, &appdevice.Device{
+		PushProvider: appdevice.PushProviderUnifiedPush,
+		PushTarget:   redirectSrv.URL + "/up123",
+	}, &encPayload); err == nil {
 		t.Fatal("expected UnifiedPush to reject redirect")
 	}
 }
@@ -264,16 +295,51 @@ func TestPushDispatcher_QuietHoursSupersedeUnregisteredAndFallback(t *testing.T)
 	})
 
 	dev := seedActiveDevice(t, store, resolver, "Pixel 9")
-	if _, err := store.UpdateDevicePush(ctx, dev.ID, appdevice.PushProviderUnifiedPush, "https://push.example.com/topic1", "", staticResolver{ip: net.ParseIP("93.184.216.34")}); err != nil {
-		t.Fatalf("UpdateDevicePush: %v", err)
+	uaPriv, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate p256 key: %v", err)
+	}
+	uaAuth := make([]byte, relayproto.PushAuthSecretBytes)
+	if _, err := rand.Read(uaAuth); err != nil {
+		t.Fatalf("generate auth secret: %v", err)
+	}
+	pubB64 := base64.RawURLEncoding.EncodeToString(uaPriv.PublicKey().Bytes())
+	authB64 := base64.RawURLEncoding.EncodeToString(uaAuth)
+
+	if _, err := store.UpdateDevicePush(ctx, dev.ID, appdevice.PushProviderUnifiedPush, "https://push.example.com/topic1", "", staticResolver{ip: net.ParseIP("93.184.216.34")}); err == nil {
+		t.Fatal("expected key-less UnifiedPush registration to be rejected")
+	}
+	if _, err := store.UpdateDevicePush(ctx, dev.ID, appdevice.PushProviderFCM, "fcm-tok-1", "", nil); err == nil {
+		t.Fatal("expected key-less FCM registration to be rejected")
+	}
+	if _, err := store.UpsertDevicePush(ctx, &appdevice.UpsertDevicePushRequest{
+		DeviceID: dev.ID,
+		Provider: appdevice.PushProviderUnifiedPush,
+		Target:   "https://push.example.com/topic1",
+		P256DH:   pubB64,
+		Auth:     authB64,
+	}, staticResolver{ip: net.ParseIP("93.184.216.34")}); err != nil {
+		t.Fatalf("UpsertDevicePush: %v", err)
 	}
 	if _, err := store.UpdateDeviceNotificationTier(ctx, dev.ID, appdevice.NotificationTierAllFinished); err != nil {
 		t.Fatalf("UpdateDeviceNotificationTier: %v", err)
 	}
-	if _, err := store.UpdateDevicePush(ctx, dev.ID, appdevice.PushProviderUnifiedPush, "http://push.example.com/topic1", "", staticResolver{ip: net.ParseIP("93.184.216.34")}); err == nil {
+	if _, err := store.UpsertDevicePush(ctx, &appdevice.UpsertDevicePushRequest{
+		DeviceID: dev.ID,
+		Provider: appdevice.PushProviderUnifiedPush,
+		Target:   "http://push.example.com/topic1",
+		P256DH:   pubB64,
+		Auth:     authB64,
+	}, staticResolver{ip: net.ParseIP("93.184.216.34")}); err == nil {
 		t.Fatal("expected http:// UnifiedPush target to be rejected")
 	}
-	if _, err := store.UpdateDevicePush(ctx, dev.ID, appdevice.PushProviderUnifiedPush, "https://127.0.0.1/topic1", "", egress.Resolver(nil)); err == nil {
+	if _, err := store.UpsertDevicePush(ctx, &appdevice.UpsertDevicePushRequest{
+		DeviceID: dev.ID,
+		Provider: appdevice.PushProviderUnifiedPush,
+		Target:   "https://127.0.0.1/topic1",
+		P256DH:   pubB64,
+		Auth:     authB64,
+	}, egress.Resolver(nil)); err == nil {
 		t.Fatal("expected loopback UnifiedPush target to be rejected")
 	}
 
@@ -316,6 +382,9 @@ func TestPushDispatcher_QuietHoursSupersedeUnregisteredAndFallback(t *testing.T)
 	}
 	if len(sent) != 1 || sent[0].RefID != "apr-urgent" {
 		t.Fatalf("urgent push must bypass quiet hours, sent=%+v", sent)
+	}
+	if _, err := dispatcher.AckDelivery(ctx, dev.ID, sent[0].DeliveryID, true); err != nil {
+		t.Fatalf("AckDelivery urgent: %v", err)
 	}
 
 	if err := dispatcher.SupersedeByRef(ctx, appdevice.PushEventTurnCompleted, "turn-1"); err != nil {

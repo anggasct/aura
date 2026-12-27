@@ -171,11 +171,20 @@ data class UsageEntryItem(
 )
 
 @Serializable
+data class PairedDevicePushStatus(
+    val state: String = "off",
+    val provider: String = "",
+    @SerialName("checked_at") val checkedAt: String = "",
+    @SerialName("check_result") val checkResult: String = "",
+)
+
+@Serializable
 data class PairedDeviceItem(
     val id: String,
     val name: String = "",
     val platform: String = "",
     val via: String = "",
+    val push: PairedDevicePushStatus? = null,
     val capabilities: List<String> = emptyList(),
     @SerialName("paired_at") val pairedAt: String = "",
     @SerialName("last_seen_at") val lastSeenAt: String = "",
@@ -585,10 +594,21 @@ object GovernanceParsers {
                 is JsonPrimitive -> raw.contentOrNull.orEmpty().split(",").map { it.trim() }.filter { it.isNotEmpty() }
                 else -> emptyList()
             }
+            val pushObj = row["push"] as? JsonObject
+            val pushStatus = pushObj?.let { p ->
+                PairedDevicePushStatus(
+                    state = p.str("state").ifBlank { "off" },
+                    provider = p.str("provider"),
+                    checkedAt = p.str("checked_at"),
+                    checkResult = p.str("check_result"),
+                )
+            }
             PairedDeviceItem(
                 id = id,
                 name = sanitizeUntrustedDisplay(row.str("name"), 80),
                 platform = row.str("platform"),
+                via = row.str("via"),
+                push = pushStatus,
                 capabilities = caps,
                 pairedAt = row.str("paired_at"),
                 lastSeenAt = row.str("last_seen_at"),

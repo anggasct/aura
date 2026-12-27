@@ -65,6 +65,7 @@ import type {
   AppsListResponse,
   ProjectFolderView,
   ProjectView,
+  PushTestResponse,
   RelayCheckAddressResponse,
   RelayDisconnectResponse,
   RelayEnableRequest,
@@ -127,6 +128,7 @@ import {
 } from './setupParsers';
 import {
   parsePairCodeResponse,
+  parsePushTestResponse,
   parseRelayCheckAddressResponse,
   parseRelayStatusResponse,
 } from './relayParsers';
@@ -414,6 +416,21 @@ export class AuraWorkspaceClient {
     return this.bridge.request<RelayReconnectResponse>('/v1/app/relay/reconnect', {
       method: 'POST',
     });
+  }
+
+  async sendPushTest(deviceId: string): Promise<PushTestResponse> {
+    const raw = await this.bridge.request<unknown>(
+      `/v1/app/devices/${encodeURIComponent(deviceId)}/push/test`,
+      { method: 'POST' },
+    );
+    return parsePushTestResponse(raw);
+  }
+
+  async clearDevicePush(deviceId: string): Promise<void> {
+    await this.bridge.request<void>(
+      `/v1/app/devices/${encodeURIComponent(deviceId)}/push`,
+      { method: 'DELETE' },
+    );
   }
 
   async redeemPairing(payload: {

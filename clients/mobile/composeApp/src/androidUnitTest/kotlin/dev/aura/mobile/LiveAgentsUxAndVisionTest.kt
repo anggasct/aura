@@ -86,7 +86,6 @@ class LiveAgentsUxAndVisionTest {
             appLockEnabled: Boolean?,
             palette: AuraPalette?,
             themeMode: AuraThemeMode?,
-            quietHoursEnabled: Boolean?,
         ) = Unit
         override suspend fun wipeAll() { current = null }
     }

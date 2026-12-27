@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
 	"database/sql"
@@ -20,6 +21,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/durable/durabletest"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/relayproto"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
@@ -70,15 +72,26 @@ func seedPushEnabledOwnerDevice(t *testing.T, db *sql.DB, clock func() time.Time
 	if err != nil {
 		t.Fatalf("CreateBootstrapOwnerDevice: %v", err)
 	}
-	if _, err := store.UpdateDevicePush(
+	pushPriv, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate p256 key: %v", err)
+	}
+	pushAuth := make([]byte, relayproto.PushAuthSecretBytes)
+	if _, err := rand.Read(pushAuth); err != nil {
+		t.Fatalf("generate auth secret: %v", err)
+	}
+	if _, err := store.UpsertDevicePush(
 		t.Context(),
-		dev.ID,
-		appdevice.PushProviderUnifiedPush,
-		"https://push.example.com/owner",
-		"",
+		&appdevice.UpsertDevicePushRequest{
+			DeviceID: dev.ID,
+			Provider: appdevice.PushProviderUnifiedPush,
+			Target:   "https://push.example.com/owner",
+			P256DH:   base64.RawURLEncoding.EncodeToString(pushPriv.PublicKey().Bytes()),
+			Auth:     base64.RawURLEncoding.EncodeToString(pushAuth),
+		},
 		staticPublicIPResolver{ip: net.ParseIP("93.184.216.34")},
 	); err != nil {
-		t.Fatalf("UpdateDevicePush: %v", err)
+		t.Fatalf("UpsertDevicePush: %v", err)
 	}
 	return store, dev.ID
 }

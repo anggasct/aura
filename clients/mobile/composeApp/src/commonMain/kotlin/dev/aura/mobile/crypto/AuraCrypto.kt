@@ -16,6 +16,11 @@ expect object PlatformCrypto {
     fun hkdfSha256(ikm: ByteArray, salt: ByteArray, info: ByteArray, length: Int): ByteArray
     fun x25519GenerateKeyPair(): Pair<ByteArray, ByteArray>
     fun x25519KeyAgreement(privateKey32: ByteArray, publicKey32: ByteArray): ByteArray
+    fun p256GenerateKeyPair(): Pair<ByteArray, ByteArray>
+    fun p256PublicKeyFromPrivate(privateKey32: ByteArray): ByteArray
+    fun p256KeyAgreement(privateKey32: ByteArray, peerPublicKey65: ByteArray): ByteArray
+    fun aes128GcmSeal(key16: ByteArray, nonce12: ByteArray, plaintext: ByteArray, aad: ByteArray = ByteArray(0)): ByteArray
+    fun aes128GcmOpen(key16: ByteArray, nonce12: ByteArray, ciphertextWithTag: ByteArray, aad: ByteArray = ByteArray(0)): ByteArray?
     fun aes256GcmSeal(key32: ByteArray, nonce12: ByteArray, plaintext: ByteArray, aad: ByteArray): ByteArray
     fun aes256GcmOpen(key32: ByteArray, nonce12: ByteArray, ciphertextWithTag: ByteArray, aad: ByteArray): ByteArray?
     fun randomBytes(count: Int): ByteArray

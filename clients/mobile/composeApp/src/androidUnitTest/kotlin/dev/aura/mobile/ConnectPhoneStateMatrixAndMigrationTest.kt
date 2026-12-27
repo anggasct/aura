@@ -669,7 +669,7 @@ class ConnectPhoneStateMatrixAndMigrationTest {
         override suspend fun load(): PairedDeviceState? = state
         override suspend fun save(state: PairedDeviceState) { this.state = state }
         override suspend fun updateCursor(hubEpoch: String, lastWsSeq: Long) { state = state?.copy(hubEpoch = hubEpoch, lastWsSeq = lastWsSeq) }
-        override suspend fun updatePreferences(appLockEnabled: Boolean?, palette: AuraPalette?, themeMode: AuraThemeMode?, quietHoursEnabled: Boolean?) {}
+        override suspend fun updatePreferences(appLockEnabled: Boolean?, palette: AuraPalette?, themeMode: AuraThemeMode?) {}
         override suspend fun wipeAll() { state = null }
     }
 

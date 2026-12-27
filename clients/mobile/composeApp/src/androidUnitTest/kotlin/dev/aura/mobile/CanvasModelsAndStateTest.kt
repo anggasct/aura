@@ -658,7 +658,6 @@ class CanvasModelsAndStateTest {
             appLockEnabled: Boolean?,
             palette: AuraPalette?,
             themeMode: AuraThemeMode?,
-            quietHoursEnabled: Boolean?,
         ) = Unit
         override suspend fun wipeAll() { state = null }
     }

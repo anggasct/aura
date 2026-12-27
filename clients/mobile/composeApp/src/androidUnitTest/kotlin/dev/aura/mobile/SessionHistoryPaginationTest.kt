@@ -610,13 +610,11 @@ class SessionHistoryPaginationTest {
             appLockEnabled: Boolean?,
             palette: AuraPalette?,
             themeMode: AuraThemeMode?,
-            quietHoursEnabled: Boolean?,
         ) {
             value = value?.copy(
                 appLockEnabled = appLockEnabled ?: value!!.appLockEnabled,
                 palette = palette ?: value!!.palette,
                 themeMode = themeMode ?: value!!.themeMode,
-                quietHoursEnabled = quietHoursEnabled ?: value!!.quietHoursEnabled,
             )
         }
         override suspend fun wipeAll() { value = null }

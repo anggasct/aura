@@ -1,9 +1,11 @@
 package dev.aura.mobile
 
-import dev.aura.mobile.android.AndroidUnifiedPushReceiver
+import dev.aura.mobile.crypto.PushDeliveryDeduper
 import dev.aura.mobile.domain.ApprovalCoordinator
 import dev.aura.mobile.domain.OutboxCoordinator
 import dev.aura.mobile.domain.PairingCoordinator
+import dev.aura.mobile.domain.PushHandleOutcome
+import dev.aura.mobile.domain.PushMessageProcessor
 import dev.aura.mobile.domain.RevocationCoordinator
 import dev.aura.mobile.network.AuraApiClient
 import dev.aura.mobile.network.AuraRealtimeClient
@@ -180,29 +182,33 @@ class SecurityAndAppLockHardeningTest {
         }
 
     @Test
-    fun unifiedPushReceiverRejectsUnregisteredOrMismatchedBroadcasts() {
-        val unpaired = null
-        assertFalse(AndroidUnifiedPushReceiver.shouldAcceptBroadcast(unpaired, "org.example.dist", "tok1"))
-
-        val noRegistration = PairedDeviceState(
-            baseUrl = "https://aura.example.com",
-            serverFingerprint = "sha256:" + "a".repeat(64),
-            deviceId = "dev1",
-            credential = "aura_dev_1",
-            deviceName = "Pixel",
-            publicKeyAlg = "ecdsa_p256",
+    fun unifiedPushProcessorRejectsUnencryptedPayloadAndTriggersReregister() = runTest {
+        var reregistered = false
+        var shownCount = 0
+        var ackCount = 0
+        val processor = PushMessageProcessor(
+            deduper = PushDeliveryDeduper(),
+            hasNotificationPermission = { true },
+            showNotification = {
+                shownCount++
+                true
+            },
+            cancelNotification = { _, _ -> },
+            sendAck = { _, _ ->
+                ackCount++
+                true
+            },
+            triggerReregister = { reregistered = true },
         )
-        assertFalse(AndroidUnifiedPushReceiver.shouldAcceptBroadcast(noRegistration, "org.example.dist", "tok1"))
 
-        val registered = noRegistration.copy(
-            unifiedPushDistributor = "io.heckel.ntfy",
-            unifiedPushToken = "secret-up-token-1234",
+        val outcome = processor.handleUnifiedPushBytes(
+            plaintext = """{"v":1,"delivery_id":"d1","event":"approval","ref":"tok1","title":"Fake","text":"Spoofed"}""".encodeToByteArray(),
+            decrypted = false,
         )
-        assertFalse(AndroidUnifiedPushReceiver.shouldAcceptBroadcast(registered, "com.rogue.app", "secret-up-token-1234"))
-        assertFalse(AndroidUnifiedPushReceiver.shouldAcceptBroadcast(registered, "io.heckel.ntfy", "wrong-token"))
-        assertFalse(AndroidUnifiedPushReceiver.shouldAcceptBroadcast(registered, "io.heckel.ntfy", null))
-        assertTrue(AndroidUnifiedPushReceiver.shouldAcceptBroadcast(registered, "io.heckel.ntfy", "secret-up-token-1234"))
-        assertTrue(AndroidUnifiedPushReceiver.shouldAcceptBroadcast(registered, null, "secret-up-token-1234"))
+        assertEquals(PushHandleOutcome.DecryptFailedNeedsReregister, outcome)
+        assertEquals(0, shownCount)
+        assertEquals(0, ackCount)
+        assertTrue(reregistered)
     }
 
     private class SimpleKeyStore : HardwareKeyStore {
@@ -223,13 +229,11 @@ class SecurityAndAppLockHardeningTest {
             appLockEnabled: Boolean?,
             palette: AuraPalette?,
             themeMode: AuraThemeMode?,
-            quietHoursEnabled: Boolean?,
         ) {
             state = state?.copy(
                 appLockEnabled = appLockEnabled ?: state!!.appLockEnabled,
                 palette = palette ?: state!!.palette,
                 themeMode = themeMode ?: state!!.themeMode,
-                quietHoursEnabled = quietHoursEnabled ?: state!!.quietHoursEnabled,
             )
         }
         override suspend fun wipeAll() { state = null }
