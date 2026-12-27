@@ -2,7 +2,17 @@ package purchases
 
 import "github.com/anggasct/aura/internal/platform/sqlite"
 
-const schemaStepVersion = 120
+const (
+	schemaStepVersion    = 120
+	schemaStep180Version = 180
+)
+
+const schemaStep180SQL = `
+ALTER TABLE purchase_order ADD COLUMN anomaly_severity TEXT NOT NULL DEFAULT '' CHECK (anomaly_severity IN ('', 'warning', 'urgent'));
+ALTER TABLE purchase_order ADD COLUMN anomaly_checked_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE purchase_order ADD COLUMN anomaly_ack_at TEXT NOT NULL DEFAULT '';
+CREATE INDEX purchase_order_anomaly_sweep_idx ON purchase_order(status, created_at, anomaly_checked_at) WHERE status = 'paid';
+`
 
 const schemaStep120SQL = `
 CREATE TABLE purchase_policy (
@@ -141,6 +151,10 @@ func Schema() sqlite.SchemaOwner {
 			{
 				Version: schemaStepVersion,
 				SQL:     schemaStep120SQL,
+			},
+			{
+				Version: schemaStep180Version,
+				SQL:     schemaStep180SQL,
 			},
 		},
 	}

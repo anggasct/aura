@@ -118,29 +118,21 @@ func isReadModeExfilGuardActive(req *ToolRequest) bool {
 	return !strings.EqualFold(strings.TrimSpace(req.Delegation.Access), "write") && req.Delegation.HasPrivateContext
 }
 
+func TrustTierFor(req *ToolRequest, def *tools.Definition, preGate PreGateDecision) TrustLevel {
+	return trustTierFor(req, def, preGate)
+}
+
 func trustTierFor(req *ToolRequest, def *tools.Definition, preGate PreGateDecision) TrustLevel {
 	if req == nil || def == nil {
 		return TrustLevelL0
 	}
-	if def.Risk == tools.RiskTrustGrant || def.Risk == tools.RiskDestructive {
-		return TrustLevelL0
-	}
-	if def.FreshApproval || def.PreviewUntilApply {
-		return TrustLevelL0
-	}
-	if def.ActionCategory == tools.ActionCategoryPurchase || def.ActionCategory == tools.ActionCategoryOutboundCall {
+	if tools.IsPermanentL0Definition(def) {
 		return TrustLevelL0
 	}
 	if def.IsExternalSink() && isReadModeExfilGuardActive(req) {
 		return TrustLevelL0
 	}
 	if req.Tainted && def.IsExternalSink() {
-		return TrustLevelL0
-	}
-	if def.Name == "exec" || def.Name == "code_execute" {
-		return TrustLevelL0
-	}
-	if strings.HasPrefix(def.Operation, "reviewer.") || strings.HasPrefix(def.Operation, "constitution.") {
 		return TrustLevelL0
 	}
 	if requestClass(req) != principal.ClassOwner {

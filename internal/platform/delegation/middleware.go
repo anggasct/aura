@@ -10,6 +10,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
 )
 
 type callerContextKey struct{}
@@ -80,11 +81,13 @@ func BearerMiddleware(opts BearerMiddlewareOptions) func(http.Handler) http.Hand
 					GrantID:     verified.GrantID,
 				}
 				ctx := WithCaller(r.Context(), &caller)
-				ctx = WithDelegationContext(ctx, DelegationContext{
+				ctx = WithDelegationContext(ctx, &DelegationContext{
 					OwnerID:    verified.OwnerID,
 					GrantID:    verified.GrantID,
 					ActorChain: slices.Clone(verified.ActorChain),
+					Scopes:     slices.Clone(verified.Scopes),
 				})
+				ctx = toolbroker.WithDelegatedScopes(ctx, verified.Scopes)
 				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}

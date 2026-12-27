@@ -2,7 +2,44 @@ package constitution
 
 import "github.com/anggasct/aura/internal/platform/sqlite"
 
-const constitutionSchemaStepVersion = 111
+const (
+	constitutionSchemaStepVersion    = 111
+	constitutionSchemaStep172Version = 179
+)
+
+const schemaStep172SQL = `
+CREATE TABLE constitution_pending_change (
+    id                TEXT PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 64),
+    owner_id          TEXT NOT NULL CHECK (length(trim(owner_id)) > 0),
+    base_version      INTEGER NOT NULL CHECK (base_version >= 0),
+    proposed_json     TEXT NOT NULL CHECK (json_valid(proposed_json)),
+    proposed_sha256   TEXT NOT NULL CHECK (length(proposed_sha256) = 64),
+    change_kind       TEXT NOT NULL CHECK (change_kind IN ('loosening')),
+    summary           TEXT NOT NULL CHECK (length(trim(summary)) BETWEEN 1 AND 500),
+    sig_alg           TEXT NOT NULL CHECK (sig_alg IN ('ed25519','ecdsa_p256','ml_dsa_65')),
+    signer_key_id     TEXT NOT NULL CHECK (length(trim(signer_key_id)) > 0),
+    signature_b64     TEXT NOT NULL CHECK (length(trim(signature_b64)) > 0),
+    effective_at      TEXT NOT NULL CHECK (length(trim(effective_at)) > 0),
+    status            TEXT NOT NULL CHECK (status IN ('pending','promoted','cancelled','superseded')),
+    cancelled_by      TEXT NOT NULL DEFAULT '',
+    cancelled_at      TEXT NOT NULL DEFAULT '',
+    promoted_version  INTEGER NOT NULL DEFAULT 0 CHECK (promoted_version >= 0),
+    superseded_reason TEXT NOT NULL DEFAULT '',
+    created_at        TEXT NOT NULL CHECK (length(trim(created_at)) > 0),
+    updated_at        TEXT NOT NULL CHECK (length(trim(updated_at)) > 0)
+);
+CREATE INDEX constitution_pending_owner_eff_idx ON constitution_pending_change(owner_id, status, effective_at);
+
+CREATE TABLE constitution_sentence (
+    owner_id              TEXT NOT NULL CHECK (length(trim(owner_id)) > 0),
+    constitution_version  INTEGER NOT NULL CHECK (constitution_version >= 1),
+    rule_key              TEXT NOT NULL CHECK (length(trim(rule_key)) BETWEEN 1 AND 128),
+    sentence              TEXT NOT NULL CHECK (length(trim(sentence)) BETWEEN 1 AND 500),
+    created_at            TEXT NOT NULL CHECK (length(trim(created_at)) > 0),
+    PRIMARY KEY (owner_id, constitution_version, rule_key)
+);
+CREATE INDEX constitution_sentence_owner_ver_idx ON constitution_sentence(owner_id, constitution_version);
+`
 
 const schemaStep111SQL = `
 CREATE TABLE constitution_version (
@@ -101,6 +138,7 @@ func Schema() sqlite.SchemaOwner {
 		Name: "constitution",
 		Steps: []sqlite.Step{
 			{Version: constitutionSchemaStepVersion, SQL: schemaStep111SQL},
+			{Version: constitutionSchemaStep172Version, SQL: schemaStep172SQL},
 		},
 	}
 }

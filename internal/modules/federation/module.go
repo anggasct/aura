@@ -1,6 +1,7 @@
 package federation
 
 import (
+	"context"
 	"database/sql"
 	"log/slog"
 	"time"
@@ -19,6 +20,8 @@ type ModuleDeps struct {
 	Reconcilers *effect.ReconcilerRegistry
 	Secrets     secret.Source
 	Resolver    egress.Resolver
+	Delegation  DelegationPort
+	OnChange    func(ctx context.Context)
 	Logger      *slog.Logger
 }
 
@@ -26,6 +29,7 @@ type Module struct {
 	enabled    bool
 	store      *Store
 	client     *Client
+	grants     *PeerGrantService
 	operations *Operations
 	executor   *ToolExecutor
 }
@@ -54,9 +58,19 @@ func New(deps *ModuleDeps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
+	grants, err := NewPeerGrantService(&PeerGrantServiceOptions{
+		Store:      store,
+		Client:     client,
+		Delegation: deps.Delegation,
+		OnChange:   deps.OnChange,
+	})
+	if err != nil {
+		return nil, err
+	}
 	ops, err := NewOperations(&OperationDeps{
 		Store:  store,
 		Client: client,
+		Grants: grants,
 	})
 	if err != nil {
 		return nil, err
@@ -65,9 +79,17 @@ func New(deps *ModuleDeps) (*Module, error) {
 		enabled:    deps.Config.A2AClientEnabled,
 		store:      store,
 		client:     client,
+		grants:     grants,
 		operations: ops,
 		executor:   NewToolExecutor(client),
 	}, nil
+}
+
+func (m *Module) Grants() *PeerGrantService {
+	if m == nil {
+		return nil
+	}
+	return m.grants
 }
 
 func (m *Module) Store() *Store {

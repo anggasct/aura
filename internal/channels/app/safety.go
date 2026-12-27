@@ -83,6 +83,10 @@ func isHaltExemptPath(path string) bool {
 	case path == "/v1/app/safety/stop",
 		path == "/v1/app/safety/resume",
 		path == "/v1/app/operations/"+SafetyResumeOp+"/challenge",
+		path == "/v1/app/reviewer/pause",
+		strings.HasPrefix(path, "/v1/app/limits/pending/") && strings.HasSuffix(path, "/cancel"),
+		strings.HasPrefix(path, "/v1/app/agents/") && strings.HasSuffix(path, "/revoke"),
+		strings.HasPrefix(path, "/v1/app/agents/rights/"),
 		path == "/v1/app/auth/rotate",
 		path == "/v1/app/relay/reconnect",
 		isReminderAnswerPath(path),
@@ -411,7 +415,11 @@ func (h *Handler) handleSafetyDeleteException(w http.ResponseWriter, r *http.Req
 }
 
 func (h *Handler) broadcastSafetyChanged(ownerID, action string) {
-	if h == nil || h.hub == nil || strings.TrimSpace(ownerID) == "" {
+	h.PublishSystemEvent(ownerID, "safety.changed", action)
+}
+
+func (h *Handler) PublishSystemEvent(ownerID, frameType, action string) {
+	if h == nil || h.hub == nil || strings.TrimSpace(ownerID) == "" || strings.TrimSpace(frameType) == "" {
 		return
 	}
 	raw, err := json.Marshal(struct {
@@ -422,7 +430,7 @@ func (h *Handler) broadcastSafetyChanged(ownerID, action string) {
 	}
 	h.hub.Publish(ownerID, &turn.HubFrame{
 		Stream:  turn.HubStreamSystem,
-		Type:    "safety.changed",
+		Type:    frameType,
 		Payload: raw,
 	})
 }

@@ -865,6 +865,102 @@ WHERE grant_id IN (SELECT id FROM descendants)
 	}, ownerID, nil
 }
 
+func (s *Store) RevokeGrantsByTaskID(ctx context.Context, ownerID, taskID string) (RevokeResult, error) {
+	return s.revokeGrantsByFilter(ctx, ownerID, "task_id", taskID)
+}
+
+func (s *Store) RevokeGrantsByActorID(ctx context.Context, ownerID, actorID string) (RevokeResult, error) {
+	return s.revokeGrantsByFilter(ctx, ownerID, "actor_id", actorID)
+}
+
+func (s *Store) revokeGrantsByFilter(ctx context.Context, ownerID, column, value string) (RevokeResult, error) {
+	if s == nil {
+		return RevokeResult{}, errorf(ErrorCodeInvalidArgument, "store must not be nil")
+	}
+	ownerID = strings.TrimSpace(ownerID)
+	value = strings.TrimSpace(value)
+	if ownerID == "" || value == "" {
+		return RevokeResult{}, errorf(ErrorCodeInvalidArgument, "owner_id and filter value must not be empty")
+	}
+	if column != "task_id" && column != "actor_id" {
+		return RevokeResult{}, errorf(ErrorCodeInvalidArgument, "invalid revoke filter column %q", column)
+	}
+	now := s.clock().UTC()
+	nowStr := formatTime(now)
+	var (
+		revokedGrantIDs []string
+		revokedTokens   int64
+	)
+	err := sqlite.RunInTx(ctx, s.db, func(ctx context.Context) error {
+		q := sqlite.Conn(ctx, s.db)
+		query := `
+WITH RECURSIVE descendants(id) AS (
+    SELECT id FROM delegation_grant WHERE owner_id = ? AND ` + column + ` = ? AND revoked_at IS NULL
+    UNION ALL
+    SELECT g.id FROM delegation_grant g JOIN descendants d ON g.parent_grant_id = d.id
+)
+SELECT DISTINCT id FROM descendants`
+		rows, qErr := q.QueryContext(ctx, query, ownerID, value)
+		if qErr != nil {
+			return classifyStorageError(qErr, "query grants to revoke")
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var id string
+			if scanErr := rows.Scan(&id); scanErr != nil {
+				return classifyStorageError(scanErr, "scan grant id to revoke")
+			}
+			revokedGrantIDs = append(revokedGrantIDs, id)
+		}
+		if err := rows.Err(); err != nil {
+			return classifyStorageError(err, "iterate grant ids to revoke")
+		}
+		if len(revokedGrantIDs) == 0 {
+			return nil
+		}
+		updateGrants := `
+WITH RECURSIVE descendants(id) AS (
+    SELECT id FROM delegation_grant WHERE owner_id = ? AND ` + column + ` = ? AND revoked_at IS NULL
+    UNION ALL
+    SELECT g.id FROM delegation_grant g JOIN descendants d ON g.parent_grant_id = d.id
+)
+UPDATE delegation_grant
+SET revoked_at = ?
+WHERE id IN (SELECT id FROM descendants)
+  AND revoked_at IS NULL`
+		if _, execErr := q.ExecContext(ctx, updateGrants, ownerID, value, nowStr); execErr != nil {
+			return classifyStorageError(execErr, "revoke matching grants")
+		}
+		updateTokens := `
+WITH RECURSIVE descendants(id) AS (
+    SELECT id FROM delegation_grant WHERE owner_id = ? AND ` + column + ` = ?
+    UNION ALL
+    SELECT g.id FROM delegation_grant g JOIN descendants d ON g.parent_grant_id = d.id
+)
+UPDATE delegation_token_jti
+SET revoked_at = ?
+WHERE grant_id IN (SELECT id FROM descendants)
+  AND revoked_at IS NULL`
+		res, tokErr := q.ExecContext(ctx, updateTokens, ownerID, value, nowStr)
+		if tokErr != nil {
+			return classifyStorageError(tokErr, "revoke matching grant tokens")
+		}
+		revokedTokens, _ = res.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		return RevokeResult{}, err
+	}
+	res := RevokeResult{
+		GrantID:         value,
+		RevokedGrantIDs: revokedGrantIDs,
+		RevokedTokens:   revokedTokens,
+		RevokedAt:       now,
+	}
+	s.notifyRevokedGrants(ctx, ownerID, value, revokedGrantIDs, now)
+	return res, nil
+}
+
 func (s *Store) notifyRevokedGrants(ctx context.Context, ownerID, grantID string, revokedGrantIDs []string, revokedAt time.Time) {
 	if s.cancelHook != nil && len(revokedGrantIDs) > 0 {
 		if hookErr := s.cancelHook.OnGrantsRevoked(ctx, revokedGrantIDs); hookErr != nil {

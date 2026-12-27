@@ -19,6 +19,8 @@ type ModuleDeps struct {
 	EffectReconciler EffectReconcilerPort
 	Notifier         OwnerNotifierPort
 	DisputeSubmitter DisputeSubmitPort
+	Ceiling          ConstitutionSpendCeilingPort
+	OnChange         func(ctx context.Context)
 	Clock            Clock
 	Logger           *slog.Logger
 }
@@ -53,6 +55,8 @@ func New(deps *ModuleDeps) (*Module, error) {
 		EffectReconciler: deps.EffectReconciler,
 		Notifier:         deps.Notifier,
 		DisputeSubmitter: deps.DisputeSubmitter,
+		Ceiling:          deps.Ceiling,
+		OnChange:         deps.OnChange,
 		Clock:            deps.Clock,
 		Logger:           deps.Logger,
 	})

@@ -2,7 +2,34 @@ package federation
 
 import "github.com/anggasct/aura/internal/platform/sqlite"
 
-const federationSchemaStepVersion = 87
+const (
+	federationSchemaStepVersion    = 87
+	federationSchemaStep174Version = 181
+)
+
+const schemaStep174SQL = `
+ALTER TABLE a2a_peer ADD COLUMN verified_origin TEXT NOT NULL DEFAULT '';
+ALTER TABLE a2a_peer ADD COLUMN pinned_pubkey_alg TEXT NOT NULL DEFAULT '' CHECK (pinned_pubkey_alg IN ('', 'ed25519', 'ecdsa_p256'));
+ALTER TABLE a2a_peer ADD COLUMN pinned_pubkey_b64 TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE a2a_peer_grant (
+    id                    TEXT PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 64),
+    owner_id              TEXT NOT NULL CHECK (length(trim(owner_id)) > 0),
+    peer_id               TEXT NOT NULL REFERENCES a2a_peer(id) ON DELETE CASCADE,
+    verified_origin       TEXT NOT NULL CHECK (length(trim(verified_origin)) > 0),
+    pinned_pubkey_alg     TEXT NOT NULL CHECK (pinned_pubkey_alg IN ('ed25519', 'ecdsa_p256')),
+    pinned_pubkey_b64     TEXT NOT NULL CHECK (length(trim(pinned_pubkey_b64)) > 0),
+    scopes_json           TEXT NOT NULL CHECK (json_valid(scopes_json)),
+    sentence              TEXT NOT NULL CHECK (length(trim(sentence)) BETWEEN 1 AND 500),
+    depth                 INTEGER NOT NULL DEFAULT 0 CHECK (depth = 0),
+    expires_at            TEXT NOT NULL CHECK (length(trim(expires_at)) > 0),
+    revoked_at            TEXT NOT NULL DEFAULT '',
+    revoked_by            TEXT NOT NULL DEFAULT '',
+    created_at            TEXT NOT NULL CHECK (length(trim(created_at)) > 0),
+    updated_at            TEXT NOT NULL CHECK (length(trim(updated_at)) > 0)
+);
+CREATE INDEX a2a_peer_grant_owner_active_idx ON a2a_peer_grant(owner_id, peer_id, revoked_at, expires_at);
+`
 
 const schemaStep87SQL = `
 CREATE TABLE a2a_peer (
@@ -56,6 +83,7 @@ func Schema() sqlite.SchemaOwner {
 		Name: "federation",
 		Steps: []sqlite.Step{
 			{Version: federationSchemaStepVersion, SQL: schemaStep87SQL},
+			{Version: federationSchemaStep174Version, SQL: schemaStep174SQL},
 		},
 	}
 }

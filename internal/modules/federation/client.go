@@ -28,13 +28,42 @@ const (
 	maxResponseBytes = 1 << 20
 )
 
+type AgentCardKey struct {
+	Alg          string `json:"alg"`
+	PublicKeyB64 string `json:"public_key_b64"`
+}
+
 type AgentCard struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description,omitempty"`
-	URL         string         `json:"url"`
-	Version     string         `json:"version,omitempty"`
-	Skills      []AgentSkill   `json:"skills,omitempty"`
-	Auth        *AgentCardAuth `json:"authentication,omitempty"`
+	Name         string         `json:"name"`
+	Description  string         `json:"description,omitempty"`
+	URL          string         `json:"url"`
+	Version      string         `json:"version,omitempty"`
+	Skills       []AgentSkill   `json:"skills,omitempty"`
+	Auth         *AgentCardAuth `json:"authentication,omitempty"`
+	PublicKeyAlg string         `json:"public_key_alg,omitempty"`
+	PublicKeyB64 string         `json:"public_key_b64,omitempty"`
+	PublicKey    *AgentCardKey  `json:"public_key,omitempty"`
+}
+
+func (c *AgentCard) PinnedPublicKey() (alg, pubB64 string) {
+	if c == nil {
+		return "", ""
+	}
+	if strings.TrimSpace(c.PublicKeyAlg) != "" && strings.TrimSpace(c.PublicKeyB64) != "" {
+		return strings.ToLower(strings.TrimSpace(c.PublicKeyAlg)), strings.TrimSpace(c.PublicKeyB64)
+	}
+	if c.PublicKey != nil && strings.TrimSpace(c.PublicKey.Alg) != "" && strings.TrimSpace(c.PublicKey.PublicKeyB64) != "" {
+		return strings.ToLower(strings.TrimSpace(c.PublicKey.Alg)), strings.TrimSpace(c.PublicKey.PublicKeyB64)
+	}
+	return "", ""
+}
+
+func ExtractVerifiedOrigin(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
 }
 
 type AgentSkill struct {

@@ -278,6 +278,7 @@ func operationCatalogs() []operation.Catalog {
 		child.Catalog(),
 		configCatalog(),
 		constitution.Catalog(),
+		constitution.LimitsCatalog(),
 		secretsCatalog(),
 		delegation.Catalog(),
 		desktop.Catalog(),
@@ -1840,9 +1841,12 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	}
 	constitutionMod, err := buildConstitutionModule(&constitutionModuleWiring{
 		cfg:          cfg.Constitution,
+		fullCfg:      cfg,
 		artifactRoot: artifactRoot,
 		db:           a.db,
 		archiveSvc:   archiveMod.Service(),
+		purchasesMod: purchasesMod,
+		models:       budgetedSourceOrNil(cliBudgeted),
 		loc:          ownerLocation(cfg),
 		logger:       a.logger,
 	})
@@ -1865,6 +1869,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		childOperations.Bindings(),
 		configBindings(cfg, a.result.Path, a.result.CapabilityReport),
 		constitutionMod.Bindings(),
+		constitutionMod.LimitsBindings(),
 		secretsBindings(cfg, a.result.Path, a.db),
 		delegationStore.Bindings(),
 		devicesMod.Bindings(),

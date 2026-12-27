@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/tools"
 )
 
 const (
@@ -161,6 +162,7 @@ func Catalog() operation.Catalog {
 				Summary:         "Run a service on a security-critical or irreversible home device",
 				Exposure:        operation.ExposureAgent,
 				Risk:            operation.RiskDestructive,
+				ActionCategory:  tools.ActionCategoryPhysicalSecurity,
 				Commit:          operation.CommitExternal,
 				FreshApproval:   true,
 				ApprovalTTL:     smartHomeApprovalTTL,

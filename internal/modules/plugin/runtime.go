@@ -10,12 +10,14 @@ import (
 
 	"github.com/anggasct/aura/internal/modules/plugin/auth"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/tools"
 )
 
 type ApprovedTool struct {
 	Name            string
 	Description     string
 	Tier            string
+	ActionCategory  tools.ActionCategory
 	Display         []string
 	ExactDisplay    bool
 	NoStandingGrant bool
@@ -224,6 +226,7 @@ func approvedToolsFrom(manifest *Manifest, granted map[GrantKey]string, grantedS
 				Name:            tool.Name,
 				Description:     tool.Description,
 				Tier:            tool.Tier,
+				ActionCategory:  tool.ActionCategory,
 				Display:         slices.Clone(tool.Display),
 				ExactDisplay:    tool.ExactDisplay,
 				NoStandingGrant: tool.NoStandingGrant,

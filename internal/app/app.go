@@ -1141,6 +1141,8 @@ type serverBuild struct {
 	constitutionPreGate      *lateConstitutionPreGate
 	constitutionHaltGate     *lateConstitutionHaltGate
 	constitutionToolObserver *lateConstitutionToolObserver
+	constitutionCeiling      *lateConstitutionCeilingPort
+	delegationCancelHook     *lateDelegationCancelHook
 	haltSvc                  *halt.Service
 	safetySvc                *appSafetyService
 	remoteExecutor           *lateRemoteExecutor
@@ -1945,6 +1947,8 @@ func (b *build) buildKernel(ctx context.Context) error {
 		if s != nil {
 			s.constitutionHaltGate = &lateConstitutionHaltGate{ownerHalt: b.haltGate, required: b.cfg.Constitution.Required}
 			s.constitutionToolObserver = &lateConstitutionToolObserver{}
+			s.constitutionCeiling = &lateConstitutionCeilingPort{}
+			s.delegationCancelHook = &lateDelegationCancelHook{}
 			b.toolObservers = append(b.toolObservers, s.constitutionToolObserver)
 		}
 	}
@@ -1955,15 +1959,22 @@ func (b *build) buildKernel(ctx context.Context) error {
 		}
 		if b.delegationStore == nil {
 			var haltGate delegation.ConstitutionGate
-			if b.server != nil && b.server.constitutionHaltGate != nil {
-				haltGate = b.server.constitutionHaltGate
+			var cancelHook delegation.RevocationCancelHook
+			if b.server != nil {
+				if b.server.constitutionHaltGate != nil {
+					haltGate = b.server.constitutionHaltGate
+				}
+				if b.server.delegationCancelHook != nil {
+					cancelHook = b.server.delegationCancelHook
+				}
 			}
 			delStore, delErr := delegation.NewStore(&delegation.StoreOptions{
-				DB:       b.db,
-				Config:   b.cfg.Delegation,
-				HaltGate: haltGate,
-				Clock:    b.clock.Now,
-				Logger:   b.logger,
+				DB:         b.db,
+				Config:     b.cfg.Delegation,
+				HaltGate:   haltGate,
+				CancelHook: cancelHook,
+				Clock:      b.clock.Now,
+				Logger:     b.logger,
 			})
 			if delErr != nil {
 				return delErr
@@ -1990,6 +2001,9 @@ func (b *build) buildKernel(ctx context.Context) error {
 		}
 		b.builtin = builtin
 		b.artifacts = artifacts
+		if b.server != nil && b.server.constitutionToolObserver != nil {
+			b.server.constitutionToolObserver.BindBroker(broker)
+		}
 	}
 	if err := b.buildBrowser(ctx); err != nil {
 		return err
@@ -3606,8 +3620,11 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		broker:      b.broker,
 		approvers:   s.approvalAdapters,
 		dataDir:     reviewerDataDir,
-		clock:       b.clock,
-		logger:      logger,
+		onChange: func(context.Context) {
+			publishSystemChangedEvent(s.appHub, principal.OwnerID, "reviewer.changed", "updated")
+		},
+		clock:  b.clock,
+		logger: logger,
 	})
 	if err != nil {
 		return err
@@ -3727,8 +3744,12 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		delegationStore: b.delegationStore,
 		effects:         b.broker.Effects(),
 		vault:           b.sharedSecretVault(),
-		clock:           b.clock,
-		logger:          logger,
+		ceiling:         s.constitutionCeiling,
+		onChange: func(context.Context) {
+			publishSystemChangedEvent(s.appHub, principal.OwnerID, "purchases.changed", "updated")
+		},
+		clock:  b.clock,
+		logger: logger,
 	})
 	if err != nil {
 		return err
@@ -3960,12 +3981,30 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	if err := b.registerModule("avatar", s.avatarMod); err != nil {
 		return err
 	}
+	if b.delegationStore == nil {
+		delStore, delErr := delegation.NewStore(&delegation.StoreOptions{
+			DB:         db,
+			Config:     cfg.Delegation,
+			CancelHook: s.delegationCancelHook,
+			Clock:      b.clock.Now,
+			Logger:     logger,
+		})
+		if delErr != nil {
+			return delErr
+		}
+		b.delegationStore = delStore
+	}
+	s.delegationStore = b.delegationStore
 	federationMod, err := federation.New(&federation.ModuleDeps{
-		Config:  cfg.Federation,
-		DB:      db,
-		Journal: b.broker.Effects().Journal(),
-		Secrets: b.liveStrictSecretSource(),
-		Logger:  logger,
+		Config:     cfg.Federation,
+		DB:         db,
+		Journal:    b.broker.Effects().Journal(),
+		Secrets:    b.liveStrictSecretSource(),
+		Delegation: &appFederationDelegationAdapter{store: s.delegationStore},
+		OnChange: func(context.Context) {
+			publishSystemChangedEvent(s.appHub, principal.OwnerID, "agents.changed", "updated")
+		},
+		Logger: logger,
 	})
 	if err != nil {
 		return err
@@ -3974,19 +4013,6 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	if err := b.registerModule("federation", s.federationMod); err != nil {
 		return err
 	}
-	if b.delegationStore == nil {
-		delStore, delErr := delegation.NewStore(&delegation.StoreOptions{
-			DB:     db,
-			Config: cfg.Delegation,
-			Clock:  b.clock.Now,
-			Logger: logger,
-		})
-		if delErr != nil {
-			return delErr
-		}
-		b.delegationStore = delStore
-	}
-	s.delegationStore = b.delegationStore
 	if err := b.registerModule("delegation", s.delegationStore); err != nil {
 		return err
 	}
@@ -4134,17 +4160,28 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	}
 	constitutionMod, err := buildConstitutionModule(&constitutionModuleWiring{
 		cfg:            cfg.Constitution,
+		fullCfg:        cfg,
+		liveCfg:        b.liveCfg,
 		artifactRoot:   b.artifactRoot,
 		db:             db,
 		archiveSvc:     archiveMod.Service(),
+		purchasesMod:   s.purchasesMod,
+		models:         budgetedSourceOrNil(b.budgetedModels()),
 		broadcaster:    s.broadcastMod.Broadcaster(),
 		broadcastCfg:   &cfg.Broadcast,
+		appNotifier:    s.appNotifier,
+		inboxUpdates:   s.inboxUpdates,
+		appHub:         s.appHub,
+		configCtrlRef:  &s.smarthomeConfigCtrlRef,
 		durableRuntime: s.broadcastRuntime,
 		execJobs:       constExecJobs,
 		desktopSvc:     constDesktopSvc,
-		loc:            ownerLocation(cfg),
-		now:            b.clock.Now,
-		logger:         logger,
+		onChange: func(context.Context) {
+			publishSystemChangedEvent(s.appHub, principal.OwnerID, "limits.changed", "updated")
+		},
+		loc:    ownerLocation(cfg),
+		now:    b.clock.Now,
+		logger: logger,
 	})
 	if err != nil {
 		return err
@@ -4154,6 +4191,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 			return err
 		}
 	}
+	_, _ = constitutionMod.Service().PromoteDuePendingChanges(ctx, principal.OwnerID)
 	s.constitutionMod = constitutionMod
 	if s.constitutionPreGate != nil {
 		s.constitutionPreGate.Bind(constitutionMod)
@@ -4167,11 +4205,19 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	if s.constitutionToolObserver != nil {
 		s.constitutionToolObserver.Bind(constitutionMod)
 	}
+	if s.constitutionCeiling != nil {
+		s.constitutionCeiling.Bind(constitutionMod)
+	}
 	if err := b.registerModule("constitution", s.constitutionMod); err != nil {
 		return err
 	}
+	constSvc := constitutionMod.Service()
+	if err := b.group.Add(server.Background("constitution_timelock", func(ctx context.Context) {
+		_ = constSvc.RunTimelockLoop(ctx)
+	})); err != nil {
+		return err
+	}
 	if cfg.Constitution.Enabled {
-		constSvc := constitutionMod.Service()
 		if err := b.group.Add(server.Background("constitution_dead_man", func(ctx context.Context) {
 			ticker := time.NewTicker(15 * time.Minute)
 			defer ticker.Stop()
@@ -4558,6 +4604,9 @@ func (b *build) buildOperations() error {
 		workspaceOperations.Bindings(),
 		projectsOperations.Bindings(),
 	)
+	if b.server != nil && b.server.constitutionMod != nil {
+		bindings = slices.Concat(bindings, b.server.constitutionMod.LimitsBindings())
+	}
 	if b.cfg.Tools == nil {
 		bindings = slices.Concat(bindings, shellexec.NewOperations(b.db, b.clock.Now).Bindings())
 	}
@@ -4776,7 +4825,7 @@ func (b *build) buildProbe() error {
 		}
 		deps.ClarificationStore = s.clarificationStore
 		deps.ClarificationResolver = s.clarificationResolver
-		if cfg.Delegation.Enabled && s.delegationStore != nil {
+		if (cfg.Delegation.Enabled || cfg.Federation.A2AServerEnabled) && s.delegationStore != nil {
 			deps.Capabilities = s.delegationStore
 		}
 		if b.commandCenterMod != nil {
@@ -4802,19 +4851,38 @@ func (b *build) buildProbe() error {
 			if b.servingDir != nil {
 				a2aPersonas = b.servingDir
 			}
+			var canvasSvc *canvas.Service
+			if s.canvasMod != nil {
+				canvasSvc = s.canvasMod.Service()
+			}
 			if a2aTransport, aErr := httpchat.NewA2ATransport(&httpchat.A2ATransportOptions{
-				Personas:        a2aPersonas,
-				Runtime:         b.engine,
-				Sessions:        deps.Sessions,
-				Budgets:         deps.Access.Budgets,
-				KeyBudgets:      deps.KeyBudgets,
-				Bots:            deps.Access.Bots,
-				Evals:           deps.Access.Evals,
-				Ledger:          &a2aTaskLedgerAdapter{store: s.federationMod.Store()},
+				Personas:   a2aPersonas,
+				Runtime:    b.engine,
+				Sessions:   deps.Sessions,
+				Budgets:    deps.Access.Budgets,
+				KeyBudgets: deps.KeyBudgets,
+				Bots:       deps.Access.Bots,
+				Evals:      deps.Access.Evals,
+				Ledger:     &a2aTaskLedgerAdapter{store: s.federationMod.Store()},
+				ScopedData: &appA2AScopedDataAdapter{
+					projects:     b.projectStore,
+					canvasSvc:    canvasSvc,
+					inboxUpdates: s.inboxUpdates,
+					appNotifier:  s.appNotifier,
+					hub:          s.appHub,
+					now:          b.clock.Now,
+				},
+				Location:        ownerLocation(cfg),
 				AnswerTexts:     deps.AnswerTexts,
 				MaxPayloadBytes: cfg.Federation.MaxPayloadBytes,
 			}); aErr == nil {
 				deps.A2A = a2aTransport
+				if s.delegationCancelHook != nil {
+					s.delegationCancelHook.Bind(a2aTransport)
+				}
+			}
+			if s.federationMod.Grants() != nil {
+				deps.A2ATokens = &appA2ATokenExchangerAdapter{grants: s.federationMod.Grants()}
 			}
 		}
 		if b.speechIntake != nil && b.speechService != nil {
@@ -5118,6 +5186,10 @@ func (b *build) buildProbe() error {
 				artifactRoot:       b.artifactRoot,
 				requestRestart:     s.listeners.RequestRestart,
 				botsMod:            s.botsMod,
+				constitutionMod:    s.constitutionMod,
+				federationMod:      s.federationMod,
+				delegationStore:    s.delegationStore,
+				a2aServerEnabled:   cfg.Federation.A2AServerEnabled,
 			},
 			b.logger,
 		)

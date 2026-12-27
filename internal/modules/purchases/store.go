@@ -128,7 +128,8 @@ const orderColumns = `
 	currency, subtotal_minor, shipping_minor, tax_minor, fees_minor, total_minor, tolerance_bps, max_charge_minor,
 	line_items_json, shipping_address_summary, shipping_address_hash, estimated_delivery, return_policy_summary,
 	order_digest, tainted, taint_source, approval_token_id, effect_intent_id, merchant_order_ref,
-	delivery_status, tracking_number, tracking_carrier, dispute_status, failure_code,
+	delivery_status, tracking_number, tracking_carrier, dispute_status,
+	anomaly_severity, anomaly_checked_at, anomaly_ack_at, failure_code,
 	expires_at, created_at, updated_at`
 
 func scanOrder(scanner interface{ Scan(dest ...any) error }) (Order, error) {
@@ -142,7 +143,8 @@ func scanOrder(scanner interface{ Scan(dest ...any) error }) (Order, error) {
 		&o.Currency, &o.SubtotalMinor, &o.ShippingMinor, &o.TaxMinor, &o.FeesMinor, &o.TotalMinor, &o.ToleranceBps, &o.MaxChargeMinor,
 		&lineItemsJSON, &o.ShippingAddressSummary, &o.ShippingAddressHash, &o.EstimatedDelivery, &o.ReturnPolicySummary,
 		&o.OrderDigest, &tainted, &o.TaintSource, &o.ApprovalTokenID, &o.EffectIntentID, &o.MerchantOrderRef,
-		&o.DeliveryStatus, &o.TrackingNumber, &o.TrackingCarrier, &o.DisputeStatus, &o.FailureCode,
+		&o.DeliveryStatus, &o.TrackingNumber, &o.TrackingCarrier, &o.DisputeStatus,
+		&o.AnomalySeverity, &o.AnomalyCheckedAt, &o.AnomalyAckAt, &o.FailureCode,
 		&expiresAt, &createdAt, &updatedAt,
 	)
 	if err != nil {
@@ -182,13 +184,14 @@ func (s *Store) CreateOrder(ctx context.Context, o *Order) error {
 	}
 	_, err = sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		INSERT INTO purchase_order (`+orderColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		o.ID, o.OwnerID, o.SessionID, o.GoalID, o.Status,
 		o.MerchantName, o.MerchantDomain, o.MerchantMCC, o.CheckoutMode, o.CheckoutURL, o.ConnectorID,
 		o.Currency, o.SubtotalMinor, o.ShippingMinor, o.TaxMinor, o.FeesMinor, o.TotalMinor, o.ToleranceBps, o.MaxChargeMinor,
 		string(lineItemsJSON), o.ShippingAddressSummary, o.ShippingAddressHash, o.EstimatedDelivery, o.ReturnPolicySummary,
 		o.OrderDigest, tainted, o.TaintSource, o.ApprovalTokenID, o.EffectIntentID, o.MerchantOrderRef,
-		o.DeliveryStatus, o.TrackingNumber, o.TrackingCarrier, o.DisputeStatus, o.FailureCode,
+		o.DeliveryStatus, o.TrackingNumber, o.TrackingCarrier, o.DisputeStatus,
+		o.AnomalySeverity, o.AnomalyCheckedAt, o.AnomalyAckAt, o.FailureCode,
 		o.ExpiresAt.UTC().Format(time.RFC3339Nano),
 		o.CreatedAt.UTC().Format(time.RFC3339Nano),
 		o.UpdatedAt.UTC().Format(time.RFC3339Nano),
@@ -360,6 +363,88 @@ func (s *Store) UpdateOrderDisputeStatus(ctx context.Context, orderID, disputeSt
 	return nil
 }
 
+func (s *Store) UpdateOrderAnomaly(ctx context.Context, orderID, disputeStatus, severity, checkedAt string, now time.Time) error {
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE purchase_order
+		SET dispute_status = ?, anomaly_severity = ?, anomaly_checked_at = ?, updated_at = ?
+		WHERE id = ?`,
+		disputeStatus, severity, checkedAt, now.UTC().Format(time.RFC3339Nano), orderID,
+	)
+	if err != nil {
+		return fmt.Errorf("update purchase order anomaly: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) MarkOrderAnomalyChecked(ctx context.Context, orderID, checkedAt string) error {
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE purchase_order
+		SET anomaly_checked_at = ?
+		WHERE id = ?`,
+		checkedAt, orderID,
+	)
+	if err != nil {
+		return fmt.Errorf("mark purchase order anomaly checked: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) AckOrderAnomaly(ctx context.Context, orderID, ackAt string, now time.Time) error {
+	return sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		nowStr := now.UTC().Format(time.RFC3339Nano)
+		if _, err := sqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+			UPDATE purchase_order
+			SET dispute_status = ?, anomaly_ack_at = ?, updated_at = ?
+			WHERE id = ?`,
+			DisputeStatusResolved, ackAt, nowStr, orderID,
+		); err != nil {
+			return fmt.Errorf("ack purchase order anomaly: %w", err)
+		}
+		if _, err := sqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+			UPDATE purchase_dispute
+			SET status = ?, updated_at = ?
+			WHERE order_id = ? AND status = ?`,
+			DisputeRecordResolved, nowStr, orderID, DisputeRecordDraft,
+		); err != nil {
+			return fmt.Errorf("resolve draft disputes on anomaly ack: %w", err)
+		}
+		return nil
+	})
+}
+
+func (s *Store) ListPaidOrdersForAnomalySweep(ctx context.Context, minCreatedAt, checkedBefore time.Time, limit int) ([]Order, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT `+orderColumns+`
+		FROM purchase_order
+		WHERE status = ? AND created_at >= ? AND anomaly_ack_at = '' AND (anomaly_checked_at = '' OR anomaly_checked_at <= ?)
+		ORDER BY anomaly_checked_at ASC, created_at DESC
+		LIMIT ?`,
+		OrderStatusPaid,
+		minCreatedAt.UTC().Format(time.RFC3339Nano),
+		checkedBefore.UTC().Format(time.RFC3339Nano),
+		limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list paid orders for anomaly sweep: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Order
+	for rows.Next() {
+		o, sErr := scanOrder(rows)
+		if sErr != nil {
+			return nil, fmt.Errorf("scan paid order for anomaly sweep: %w", sErr)
+		}
+		out = append(out, o)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate paid orders for anomaly sweep: %w", err)
+	}
+	return out, nil
+}
+
 func (s *Store) CreateVirtualCard(ctx context.Context, card *VirtualCard) error {
 	if card == nil {
 		return errorf(ErrorCodeInvalidArgument, "virtual card must not be nil")
@@ -500,6 +585,10 @@ func (s *Store) ComputeSpendUsage(ctx context.Context, ownerID string, policy *P
 }
 
 func (s *Store) ReserveSpendAtomic(ctx context.Context, ledgerID, ownerID, orderID, currency string, reserveMinor int64, now time.Time) (SpendUsage, error) {
+	return s.ReserveSpendAtomicWithCeiling(ctx, ledgerID, ownerID, orderID, currency, reserveMinor, nil, now)
+}
+
+func (s *Store) ReserveSpendAtomicWithCeiling(ctx context.Context, ledgerID, ownerID, orderID, currency string, reserveMinor int64, ceiling *ConstitutionCeiling, now time.Time) (SpendUsage, error) {
 	if reserveMinor <= 0 {
 		return SpendUsage{}, errorf(ErrorCodeInvalidArgument, "reserve_minor must be positive")
 	}
@@ -525,6 +614,11 @@ func (s *Store) ReserveSpendAtomic(ctx context.Context, ledgerID, ownerID, order
 		if math.MaxInt64-curUsage.MonthlyUsedMinor < reserveMinor || curUsage.MonthlyUsedMinor+reserveMinor > policy.MonthlyLimitMinor {
 			return errorf(ErrorCodeLimitExceeded, "order max charge %d exceeds remaining monthly limit %d", reserveMinor, curUsage.MonthlyRemainingMinor)
 		}
+		if ceiling != nil && ceiling.Active {
+			if err := checkOrderAgainstConstitutionCeiling(ceiling, currency, reserveMinor, curUsage.DailyUsedMinor, curUsage.MonthlyUsedMinor); err != nil {
+				return err
+			}
+		}
 		_, execErr := sqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
 			INSERT INTO purchase_spend_ledger (
 				id, owner_id, order_id, currency, reserved_minor, settled_minor, state, created_at, settled_at
@@ -545,6 +639,64 @@ func (s *Store) ReserveSpendAtomic(ctx context.Context, ledgerID, ownerID, order
 		return SpendUsage{}, err
 	}
 	return usage, nil
+}
+
+func (s *Store) SumSpendForCurrency(ctx context.Context, ownerID, currency string, now time.Time) (dailyUsed, monthlyUsed int64, err error) {
+	policy, err := s.GetPolicy(ctx, ownerID, now)
+	if err != nil {
+		return 0, 0, err
+	}
+	dayStart, monthStart := ownerWindowStarts(policy.Timezone, now)
+	cur := strings.ToUpper(strings.TrimSpace(currency))
+	dailyUsed, err = s.sumLedgerSinceCurrency(ctx, ownerID, cur, dayStart)
+	if err != nil {
+		return 0, 0, err
+	}
+	monthlyUsed, err = s.sumLedgerSinceCurrency(ctx, ownerID, cur, monthStart)
+	if err != nil {
+		return 0, 0, err
+	}
+	return dailyUsed, monthlyUsed, nil
+}
+
+func (s *Store) sumLedgerSinceCurrency(ctx context.Context, ownerID, currency string, since time.Time) (int64, error) {
+	query := `
+		SELECT state, reserved_minor, settled_minor
+		FROM purchase_spend_ledger
+		WHERE owner_id = ? AND state IN (?, ?) AND created_at >= ?`
+	args := []any{ownerID, LedgerStateReserved, LedgerStateSettled, since.UTC().Format(time.RFC3339Nano)}
+	if currency != "" {
+		query += ` AND currency = ?`
+		args = append(args, currency)
+	}
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, query, args...)
+	if err != nil {
+		return 0, fmt.Errorf("sum spend ledger by currency: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var total int64
+	for rows.Next() {
+		var state string
+		var reserved, settled int64
+		if sErr := rows.Scan(&state, &reserved, &settled); sErr != nil {
+			return 0, fmt.Errorf("scan spend ledger row: %w", sErr)
+		}
+		amount := reserved
+		if state == LedgerStateSettled {
+			amount = settled
+		}
+		if amount < 0 {
+			return 0, errorf(ErrorCodeInvalidArgument, "corrupt negative ledger amount")
+		}
+		if math.MaxInt64-total < amount {
+			return 0, errorf(ErrorCodeLimitExceeded, "spend ledger total overflow")
+		}
+		total += amount
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("iterate spend ledger: %w", err)
+	}
+	return total, nil
 }
 
 func (s *Store) SettleSpend(ctx context.Context, orderID string, settledMinor int64, now time.Time) error {

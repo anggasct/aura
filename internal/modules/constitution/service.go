@@ -7,10 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/anggasct/aura/internal/platform/sqlite"
+	"github.com/anggasct/aura/internal/platform/tools"
 )
 
 const (
@@ -46,6 +50,25 @@ type DailySpendTracker interface {
 	DailySpendUSD(ctx context.Context, ownerID string) (float64, error)
 }
 
+type OrderSpendQuote struct {
+	OrderID        string
+	MaxChargeMinor int64
+	Currency       string
+}
+
+type PurchaseSpendResolver interface {
+	ResolveOrderSpend(ctx context.Context, ownerID, orderID string) (OrderSpendQuote, error)
+	DailyPurchaseSpendMinor(ctx context.Context, ownerID, currency string) (int64, error)
+	MonthlyPurchaseSpendMinor(ctx context.Context, ownerID, currency string) (int64, error)
+}
+
+type LimitsAlertNotifier interface {
+	NotifyPendingLoosening(ctx context.Context, ownerID string, rec *PendingChangeRecord) error
+	NotifyPendingPromoted(ctx context.Context, ownerID string, rec *PendingChangeRecord, version int) error
+	NotifyPendingSuperseded(ctx context.Context, ownerID string, rec *PendingChangeRecord, reason string) error
+	NotifyImmediateOverride(ctx context.Context, ownerID string, res *SetResult, summary string) error
+}
+
 type ServiceDeps struct {
 	Config            Config
 	Store             *SQLiteStore
@@ -58,6 +81,13 @@ type ServiceDeps struct {
 	Trustees          TrusteeNotifier
 	ChallengeNotifier EstateChallengeNotifier
 	Spend             DailySpendTracker
+	PurchaseSpend     PurchaseSpendResolver
+	LimitModel        LimitModelPort
+	LimitsNotifier    LimitsAlertNotifier
+	PermanentL0Check  func(opClass string) bool
+	OnActivate        func(ctx context.Context) error
+	OnChange          func(ctx context.Context)
+	TimelockDelay     time.Duration
 	Now               func() time.Time
 	Logger            *slog.Logger
 }
@@ -74,6 +104,13 @@ type Service struct {
 	trustees          TrusteeNotifier
 	challengeNotifier EstateChallengeNotifier
 	spend             DailySpendTracker
+	purchaseSpend     PurchaseSpendResolver
+	limitModel        LimitModelPort
+	limitsNotifier    LimitsAlertNotifier
+	permanentL0Check  func(opClass string) bool
+	onActivate        func(ctx context.Context) error
+	onChange          func(ctx context.Context)
+	timelockDelay     time.Duration
 	now               func() time.Time
 	logger            *slog.Logger
 
@@ -121,6 +158,10 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 	if cfg.DeadManGraceHours == 0 {
 		cfg.DeadManGraceHours = DefaultDeadManGraceHours
 	}
+	timelockDelay := deps.TimelockDelay
+	if timelockDelay <= 0 {
+		timelockDelay = DefaultLooseningTimelock
+	}
 	return &Service{
 		cfg:               cfg,
 		store:             deps.Store,
@@ -133,6 +174,13 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		trustees:          deps.Trustees,
 		challengeNotifier: deps.ChallengeNotifier,
 		spend:             deps.Spend,
+		purchaseSpend:     deps.PurchaseSpend,
+		limitModel:        deps.LimitModel,
+		limitsNotifier:    deps.LimitsNotifier,
+		permanentL0Check:  deps.PermanentL0Check,
+		onActivate:        deps.OnActivate,
+		onChange:          deps.OnChange,
+		timelockDelay:     timelockDelay,
 		now:               now,
 		logger:            logger,
 	}, nil
@@ -174,12 +222,30 @@ func (s *Service) VerifyBoot(ctx context.Context, ownerID string) error {
 	if strings.TrimSpace(ownerID) == "" {
 		return errorf(ErrorCodeInvalidArgument, "owner_id must not be empty")
 	}
+	if _, err := s.PromoteDuePendingChanges(ctx, ownerID); err != nil {
+		return err
+	}
 	_, _, err := s.loadVerifiedHead(ctx, ownerID)
 	if err != nil {
 		return err
 	}
 	_, err = s.IsHalted(ctx, ownerID)
 	return err
+}
+
+func (s *Service) notifyChange(ctx context.Context) {
+	if s != nil && s.onChange != nil {
+		s.onChange(ctx)
+	}
+}
+
+func (s *Service) activateOnFirstSignedLimit(ctx context.Context, version int) {
+	if s == nil || version < 1 || s.onActivate == nil {
+		return
+	}
+	if err := s.onActivate(ctx); err != nil {
+		s.logger.WarnContext(ctx, "constitution auto-activation persist failed", "err", err)
+	}
 }
 
 type EstatePolicySummary struct {
@@ -214,6 +280,9 @@ type ShowResult struct {
 func (s *Service) Show(ctx context.Context, ownerID string) (ShowResult, error) {
 	if strings.TrimSpace(ownerID) == "" {
 		return ShowResult{}, errorf(ErrorCodeInvalidArgument, "owner_id must not be empty")
+	}
+	if _, err := s.PromoteDuePendingChanges(ctx, ownerID); err != nil {
+		return ShowResult{}, err
 	}
 	rec, doc, err := s.loadVerifiedHead(ctx, ownerID)
 	if err != nil {
@@ -265,6 +334,7 @@ type SetRequest struct {
 	SigAlg       string            `json:"sig_alg,omitempty"`
 	SignerKeyID  string            `json:"signer_key_id,omitempty"`
 	SignatureB64 string            `json:"signature_b64,omitempty"`
+	Immediate    bool              `json:"immediate,omitempty"`
 }
 
 type SetResult struct {
@@ -275,6 +345,9 @@ type SetResult struct {
 	SigAlg            string `json:"sig_alg"`
 	SignerKeyID       string `json:"signer_key_id"`
 	CreatedAt         string `json:"created_at"`
+	Status            string `json:"status,omitempty"`
+	PendingChangeID   string `json:"pending_change_id,omitempty"`
+	EffectiveAt       string `json:"effective_at,omitempty"`
 }
 
 func (s *Service) PreviewSet(ctx context.Context, ownerID string, req *SetRequest) (SetResult, error) {
@@ -321,6 +394,8 @@ func (s *Service) SetConstitution(ctx context.Context, ownerID string, req *SetR
 	if err := s.SyncConstitutionAnchor(ownerID, res.Version, res.DocumentSHA256, res.SignerKeyID); err != nil {
 		return SetResult{}, err
 	}
+	s.activateOnFirstSignedLimit(ctx, res.Version)
+	s.notifyChange(ctx)
 	return res, nil
 }
 
@@ -396,6 +471,9 @@ func (s *Service) SetConstitutionTx(ctx context.Context, ownerID string, req *Se
 	if err := s.store.ReplaceAccessCircles(ctx, ownerID, nextVer, doc.Circles); err != nil {
 		return SetResult{}, err
 	}
+	if err := s.store.ReplaceSentences(ctx, ownerID, nextVer, RenderConstitutionSentences(&doc), nowStr); err != nil {
+		return SetResult{}, err
+	}
 	return SetResult{
 		OwnerID:           ownerID,
 		Version:           nextVer,
@@ -404,7 +482,564 @@ func (s *Service) SetConstitutionTx(ctx context.Context, ownerID string, req *Se
 		SigAlg:            sigAlg,
 		SignerKeyID:       signerKeyID,
 		CreatedAt:         nowStr,
+		Status:            "applied",
 	}, nil
+}
+
+type ApplyLimitsRequest struct {
+	Document     OwnerConstitution `json:"document"`
+	SigAlg       string            `json:"sig_alg,omitempty"`
+	SignerKeyID  string            `json:"signer_key_id,omitempty"`
+	SignatureB64 string            `json:"signature_b64,omitempty"`
+}
+
+type ApplyLimitsResult struct {
+	Status         string               `json:"status"`
+	Version        int                  `json:"version,omitempty"`
+	DocumentSHA256 string               `json:"document_sha256,omitempty"`
+	Sentences      []SentenceEntry      `json:"sentences,omitempty"`
+	Pending        *PendingChangeRecord `json:"pending,omitempty"`
+	EffectiveAt    string               `json:"effective_at,omitempty"`
+	Split          *DiffClassification  `json:"split,omitempty"`
+	CreatedAt      string               `json:"created_at,omitempty"`
+}
+
+func (s *Service) ApplyLimits(ctx context.Context, ownerID string, req *ApplyLimitsRequest) (ApplyLimitsResult, error) {
+	if strings.TrimSpace(ownerID) == "" {
+		return ApplyLimitsResult{}, errorf(ErrorCodeInvalidArgument, "owner_id must not be empty")
+	}
+	if req == nil {
+		return ApplyLimitsResult{}, errorf(ErrorCodeInvalidArgument, "apply limits request must not be nil")
+	}
+	if _, err := s.PromoteDuePendingChanges(ctx, ownerID); err != nil {
+		return ApplyLimitsResult{}, err
+	}
+	doc := normalizeDocument(&req.Document)
+	if err := validateDocument(&doc); err != nil {
+		return ApplyLimitsResult{}, err
+	}
+	head, currentDoc, err := s.loadVerifiedHead(ctx, ownerID)
+	if err != nil {
+		return ApplyLimitsResult{}, err
+	}
+	diff := ClassifyConstitutionDiff(currentDoc, &doc)
+	switch diff.Kind {
+	case DiffMixed:
+		return ApplyLimitsResult{
+			Status: "mixed",
+			Split:  &diff,
+		}, errorf(ErrorCodeMixedChangeSplitRequired, "cannot combine tightening and loosening limits in one change; apply tightening first, then queue loosening for 24 hours")
+
+	case DiffLoosening:
+		s.mu.Lock()
+		active, exists, qErr := s.store.GetActivePendingChange(ctx, ownerID)
+		if qErr != nil {
+			s.mu.Unlock()
+			return ApplyLimitsResult{}, qErr
+		}
+		if exists {
+			s.mu.Unlock()
+			return ApplyLimitsResult{}, errorf(ErrorCodeConflict, "a pending limit relaxation %q is already waiting until %s; cancel it before queuing another", active.ID, active.EffectiveAt)
+		}
+		canon, cErr := CanonicalJSON(doc)
+		if cErr != nil {
+			s.mu.Unlock()
+			return ApplyLimitsResult{}, cErr
+		}
+		propSHA := sha256Hex(canon)
+		now := s.now().UTC()
+		nowStr := now.Format(time.RFC3339Nano)
+		effectiveAt := now.Add(s.timelockDelay).UTC().Format(time.RFC3339Nano)
+		payload, pErr := PendingChangeSigningPayload(ownerID, head.Version, propSHA, effectiveAt)
+		if pErr != nil {
+			s.mu.Unlock()
+			return ApplyLimitsResult{}, pErr
+		}
+		sigAlg, signerKeyID, sigB64, sErr := s.signOrVerifyOwnerPayload(req.SigAlg, req.SignerKeyID, req.SignatureB64, payload)
+		if sErr != nil {
+			s.mu.Unlock()
+			return ApplyLimitsResult{}, sErr
+		}
+		rec := PendingChangeRecord{
+			ID:             "cpc-" + randomHex(8),
+			OwnerID:        ownerID,
+			BaseVersion:    head.Version,
+			ProposedJSON:   string(canon),
+			ProposedSHA256: propSHA,
+			ChangeKind:     "loosening",
+			Summary:        diff.Summary,
+			SigAlg:         sigAlg,
+			SignerKeyID:    signerKeyID,
+			SignatureB64:   sigB64,
+			EffectiveAt:    effectiveAt,
+			Status:         PendingStatusPending,
+			CreatedAt:      nowStr,
+			UpdatedAt:      nowStr,
+		}
+		if err := sqlite.RunInTx(ctx, s.store.DB(), func(txCtx context.Context) error {
+			if err := s.store.InsertPendingChange(txCtx, &rec); err != nil {
+				return err
+			}
+			if s.anchor != nil {
+				if err := s.anchor.SetPendingChange(ownerID, rec.ID, rec.EffectiveAt, signerKeyID); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			s.mu.Unlock()
+			return ApplyLimitsResult{}, err
+		}
+		s.mu.Unlock()
+		if s.limitsNotifier != nil {
+			if nErr := s.limitsNotifier.NotifyPendingLoosening(ctx, ownerID, &rec); nErr != nil {
+				s.logger.WarnContext(ctx, "notify pending constitution loosening failed", "owner_id", ownerID, "pending_id", rec.ID, "err", nErr)
+			}
+		}
+		s.notifyChange(ctx)
+		return ApplyLimitsResult{
+			Status:         "pending",
+			DocumentSHA256: propSHA,
+			Sentences:      RenderConstitutionSentences(&doc),
+			Pending:        &rec,
+			EffectiveAt:    effectiveAt,
+			CreatedAt:      nowStr,
+		}, nil
+
+	default:
+		res, err := s.SetConstitution(ctx, ownerID, &SetRequest{
+			Document:     doc,
+			SigAlg:       req.SigAlg,
+			SignerKeyID:  req.SignerKeyID,
+			SignatureB64: req.SignatureB64,
+		})
+		if err != nil {
+			return ApplyLimitsResult{}, err
+		}
+		return ApplyLimitsResult{
+			Status:         "applied",
+			Version:        res.Version,
+			DocumentSHA256: res.DocumentSHA256,
+			Sentences:      RenderConstitutionSentences(&doc),
+			CreatedAt:      res.CreatedAt,
+		}, nil
+	}
+}
+
+func (s *Service) SetConstitutionImmediate(ctx context.Context, ownerID string, req *SetRequest) (SetResult, error) {
+	if strings.TrimSpace(ownerID) == "" {
+		return SetResult{}, errorf(ErrorCodeInvalidArgument, "owner_id must not be empty")
+	}
+	if req == nil {
+		return SetResult{}, errorf(ErrorCodeInvalidArgument, "set request must not be nil")
+	}
+	_, currentDoc, err := s.loadVerifiedHead(ctx, ownerID)
+	if err != nil {
+		return SetResult{}, err
+	}
+	doc := normalizeDocument(&req.Document)
+	diff := ClassifyConstitutionDiff(currentDoc, &doc)
+	if active, exists, qErr := s.store.GetActivePendingChange(ctx, ownerID); qErr == nil && exists {
+		nowStr := s.now().UTC().Format(time.RFC3339Nano)
+		_ = s.store.MarkPendingCancelled(ctx, active.ID, "host_cli_immediate", nowStr)
+	}
+	res, err := s.SetConstitutionTx(ctx, ownerID, req)
+	if err != nil {
+		return SetResult{}, err
+	}
+	if s.anchor != nil {
+		if err := s.anchor.PromoteConstitutionHead(ownerID, res.Version, res.DocumentSHA256, res.SignerKeyID); err != nil {
+			return SetResult{}, err
+		}
+	}
+	s.activateOnFirstSignedLimit(ctx, res.Version)
+	s.logger.WarnContext(ctx, "constitution immediate host CLI override applied",
+		"owner_id", ownerID,
+		"version", res.Version,
+		"document_sha256", res.DocumentSHA256,
+		"summary", diff.Summary,
+	)
+	if s.limitsNotifier != nil {
+		if nErr := s.limitsNotifier.NotifyImmediateOverride(ctx, ownerID, &res, diff.Summary); nErr != nil {
+			s.logger.WarnContext(ctx, "notify immediate constitution override failed", "owner_id", ownerID, "err", nErr)
+		}
+	}
+	s.notifyChange(ctx)
+	return res, nil
+}
+
+func (s *Service) CancelPendingChange(ctx context.Context, ownerID, pendingID, actor string) (PendingChangeRecord, error) {
+	if strings.TrimSpace(ownerID) == "" || strings.TrimSpace(pendingID) == "" {
+		return PendingChangeRecord{}, errorf(ErrorCodeInvalidArgument, "owner_id and pending_id are required")
+	}
+	s.mu.Lock()
+	rec, found, err := s.store.GetPendingChange(ctx, pendingID)
+	if err != nil {
+		s.mu.Unlock()
+		return PendingChangeRecord{}, err
+	}
+	if !found || rec.OwnerID != ownerID {
+		s.mu.Unlock()
+		return PendingChangeRecord{}, errorf(ErrorCodeNotFound, "pending change %q not found", pendingID)
+	}
+	if rec.Status != PendingStatusPending {
+		s.mu.Unlock()
+		return PendingChangeRecord{}, errorf(ErrorCodeConflict, "pending change %q is already %s", pendingID, rec.Status)
+	}
+	nowStr := s.now().UTC().Format(time.RFC3339Nano)
+	if strings.TrimSpace(actor) == "" {
+		actor = ownerID
+	}
+	if err := sqlite.RunInTx(ctx, s.store.DB(), func(txCtx context.Context) error {
+		if err := s.store.MarkPendingCancelled(txCtx, pendingID, actor, nowStr); err != nil {
+			return err
+		}
+		if s.anchor != nil {
+			if err := s.anchor.ClearPendingChange(ownerID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		s.mu.Unlock()
+		return PendingChangeRecord{}, err
+	}
+	s.mu.Unlock()
+	rec.Status = PendingStatusCancelled
+	rec.CancelledBy = actor
+	rec.CancelledAt = nowStr
+	rec.UpdatedAt = nowStr
+	s.notifyChange(ctx)
+	return rec, nil
+}
+
+func (s *Service) PromoteDuePendingChanges(ctx context.Context, ownerID string) ([]SetResult, error) {
+	if strings.TrimSpace(ownerID) == "" {
+		return nil, errorf(ErrorCodeInvalidArgument, "owner_id must not be empty")
+	}
+	s.mu.Lock()
+	rec, exists, err := s.store.GetActivePendingChange(ctx, ownerID)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	var oa OwnerAnchor
+	var hasAnchor bool
+	if s.anchor != nil {
+		oa, hasAnchor, err = s.anchor.LoadOwner(ownerID)
+		if err != nil {
+			s.mu.Unlock()
+			return nil, err
+		}
+	}
+	if !exists {
+		if hasAnchor && oa.PendingChangeID != "" {
+			s.mu.Unlock()
+			return nil, errorf(ErrorCodeRollbackDetected, "anchored pending change %q missing from database", oa.PendingChangeID)
+		}
+		s.mu.Unlock()
+		return nil, nil
+	}
+	if hasAnchor {
+		if oa.PendingChangeID != rec.ID || oa.PendingEffectiveAt != rec.EffectiveAt {
+			s.mu.Unlock()
+			return nil, errorf(ErrorCodeRollbackDetected, "pending change %q or effective_at tampered against trust anchor", rec.ID)
+		}
+	}
+	payload, err := PendingChangeSigningPayload(rec.OwnerID, rec.BaseVersion, rec.ProposedSHA256, rec.EffectiveAt)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	if err := s.verifyExplicitSignature(rec.SigAlg, rec.SignerKeyID, rec.SignatureB64, payload); err != nil {
+		s.mu.Unlock()
+		return nil, errorf(ErrorCodeRollbackDetected, "pending change %q signature verification failed: %v", rec.ID, err)
+	}
+	var doc OwnerConstitution
+	if err := json.Unmarshal([]byte(rec.ProposedJSON), &doc); err != nil {
+		s.mu.Unlock()
+		return nil, wrapError(ErrorCodeSignatureInvalid, "decode pending constitution document", err)
+	}
+	canon, err := CanonicalJSON(doc)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	if sha256Hex(canon) != rec.ProposedSHA256 {
+		s.mu.Unlock()
+		return nil, errorf(ErrorCodeRollbackDetected, "pending change %q document digest mismatch", rec.ID)
+	}
+	effTime, err := time.Parse(time.RFC3339Nano, rec.EffectiveAt)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, errorf(ErrorCodeRollbackDetected, "pending change %q has invalid effective_at timestamp", rec.ID)
+	}
+	now := s.now().UTC()
+	if now.Before(effTime) {
+		s.mu.Unlock()
+		return nil, nil
+	}
+
+	prev, hasPrev, err := s.store.LatestVersion(ctx, ownerID)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	if hasPrev {
+		if err := s.verifyVersionChain(ctx, ownerID); err != nil {
+			s.mu.Unlock()
+			return nil, err
+		}
+	}
+	currentVer := 0
+	if hasPrev {
+		currentVer = prev.Version
+	}
+	nowStr := now.Format(time.RFC3339Nano)
+	if rec.BaseVersion != currentVer {
+		const reason = "superseded_by_newer_version"
+		if err := sqlite.RunInTx(ctx, s.store.DB(), func(txCtx context.Context) error {
+			if err := s.store.MarkPendingSuperseded(txCtx, rec.ID, reason, nowStr); err != nil {
+				return err
+			}
+			if s.anchor != nil {
+				if err := s.anchor.ClearPendingChange(ownerID); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			s.mu.Unlock()
+			return nil, err
+		}
+		s.mu.Unlock()
+		rec.Status = PendingStatusSuperseded
+		rec.SupersededReason = reason
+		rec.UpdatedAt = nowStr
+		if s.limitsNotifier != nil {
+			if nErr := s.limitsNotifier.NotifyPendingSuperseded(ctx, ownerID, &rec, reason); nErr != nil {
+				s.logger.WarnContext(ctx, "notify pending constitution superseded failed", "owner_id", ownerID, "pending_id", rec.ID, "err", nErr)
+			}
+		}
+		s.notifyChange(ctx)
+		return nil, nil
+	}
+	nextVer := 1
+	prevSHA := ""
+	if hasPrev {
+		nextVer = prev.Version + 1
+		prevSHA = prev.DocumentSHA256
+	}
+	vPayload, err := ConstitutionSigningPayload(ownerID, nextVer, prevSHA, rec.ProposedSHA256)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	sigAlg, signerKeyID, sigB64, err := s.signOrVerifyOwnerPayload(rec.SigAlg, rec.SignerKeyID, "", vPayload)
+	if err != nil {
+		sigAlg, signerKeyID, sigB64, err = s.signOrVerifyOwnerPayload("", "", "", vPayload)
+		if err != nil {
+			s.mu.Unlock()
+			return nil, err
+		}
+	}
+	verRec := VersionRecord{
+		OwnerID:           ownerID,
+		Version:           nextVer,
+		PrevVersionSHA256: prevSHA,
+		DocumentJSON:      string(canon),
+		DocumentSHA256:    rec.ProposedSHA256,
+		SigAlg:            sigAlg,
+		SignerKeyID:       signerKeyID,
+		SignatureB64:      sigB64,
+		CreatedAt:         nowStr,
+	}
+	if err := sqlite.RunInTx(ctx, s.store.DB(), func(txCtx context.Context) error {
+		if err := s.store.InsertVersion(txCtx, &verRec); err != nil {
+			return err
+		}
+		if err := s.store.ReplaceAccessCircles(txCtx, ownerID, nextVer, doc.Circles); err != nil {
+			return err
+		}
+		if err := s.store.ReplaceSentences(txCtx, ownerID, nextVer, RenderConstitutionSentences(&doc), nowStr); err != nil {
+			return err
+		}
+		if err := s.store.MarkPendingPromoted(txCtx, rec.ID, nextVer, nowStr); err != nil {
+			return err
+		}
+		if s.anchor != nil {
+			if err := s.anchor.PromoteConstitutionHead(ownerID, nextVer, rec.ProposedSHA256, signerKeyID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	s.mu.Unlock()
+	res := SetResult{
+		OwnerID:           ownerID,
+		Version:           nextVer,
+		PrevVersionSHA256: prevSHA,
+		DocumentSHA256:    rec.ProposedSHA256,
+		SigAlg:            sigAlg,
+		SignerKeyID:       signerKeyID,
+		CreatedAt:         nowStr,
+		Status:            "promoted",
+	}
+	if s.limitsNotifier != nil {
+		if nErr := s.limitsNotifier.NotifyPendingPromoted(ctx, ownerID, &rec, nextVer); nErr != nil {
+			s.logger.WarnContext(ctx, "notify pending constitution promoted failed", "owner_id", ownerID, "pending_id", rec.ID, "err", nErr)
+		}
+	}
+	s.notifyChange(ctx)
+	return []SetResult{res}, nil
+}
+
+func (s *Service) PromoteAllDuePendingChanges(ctx context.Context) error {
+	owners, err := s.store.ListPendingOwners(ctx)
+	if err != nil {
+		return err
+	}
+	for _, ownerID := range owners {
+		if _, pErr := s.PromoteDuePendingChanges(ctx, ownerID); pErr != nil {
+			s.logger.WarnContext(ctx, "constitution timelock promotion failed", "owner_id", ownerID, "err", pErr)
+		}
+	}
+	return nil
+}
+
+func (s *Service) RunTimelockLoop(ctx context.Context) error {
+	_ = s.PromoteAllDuePendingChanges(ctx)
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			_ = s.PromoteAllDuePendingChanges(ctx)
+		}
+	}
+}
+
+func (s *Service) ActiveSpendLimits(ctx context.Context, ownerID string) (SpendLimits, bool, error) {
+	if strings.TrimSpace(ownerID) == "" {
+		ownerID = "owner"
+	}
+	if _, err := s.PromoteDuePendingChanges(ctx, ownerID); err != nil {
+		return SpendLimits{}, false, err
+	}
+	head, doc, err := s.loadVerifiedHead(ctx, ownerID)
+	if err != nil {
+		return SpendLimits{}, false, err
+	}
+	if head.Version == 0 || doc == nil || !doc.SpendLimits.HasAnyLimit() {
+		return SpendLimits{}, false, nil
+	}
+	return doc.SpendLimits, true, nil
+}
+
+type IntegrityStatus struct {
+	OK             bool   `json:"ok"`
+	TamperDetected bool   `json:"tamper_detected"`
+	HeadVersion    int    `json:"head_version"`
+	AnchorVersion  int    `json:"anchor_version"`
+	ErrorCode      string `json:"error_code,omitempty"`
+	Message        string `json:"message,omitempty"`
+}
+
+func (s *Service) VerifyIntegrity(ctx context.Context, ownerID string) IntegrityStatus {
+	var st IntegrityStatus
+	if s.anchor != nil {
+		if oa, ok, err := s.anchor.LoadOwner(ownerID); err == nil && ok {
+			st.AnchorVersion = oa.HeadVersion
+		}
+	}
+	if _, err := s.PromoteDuePendingChanges(ctx, ownerID); err != nil {
+		st.TamperDetected = IsCode(err, ErrorCodeRollbackDetected) || IsCode(err, ErrorCodeSignatureInvalid)
+		st.ErrorCode = string(ErrorCodeRollbackDetected)
+		st.Message = err.Error()
+		return st
+	}
+	head, _, err := s.loadVerifiedHead(ctx, ownerID)
+	if err != nil {
+		st.TamperDetected = IsCode(err, ErrorCodeRollbackDetected) || IsCode(err, ErrorCodeSignatureInvalid)
+		st.ErrorCode = string(ErrorCodeRollbackDetected)
+		st.Message = err.Error()
+		return st
+	}
+	st.HeadVersion = head.Version
+	if _, err := s.IsHalted(ctx, ownerID); err != nil {
+		st.TamperDetected = IsCode(err, ErrorCodeRollbackDetected) || IsCode(err, ErrorCodeSignatureInvalid)
+		st.ErrorCode = string(ErrorCodeRollbackDetected)
+		st.Message = err.Error()
+		return st
+	}
+	st.OK = true
+	return st
+}
+
+type LimitsOverview struct {
+	OwnerID        string                `json:"owner_id"`
+	Active         bool                  `json:"active"`
+	Version        int                   `json:"version"`
+	DocumentSHA256 string                `json:"document_sha256,omitempty"`
+	Halted         bool                  `json:"halted"`
+	Document       *OwnerConstitution    `json:"document,omitempty"`
+	Sentences      []SentenceEntry       `json:"sentences"`
+	Pending        *PendingChangeRecord  `json:"pending,omitempty"`
+	PendingHistory []PendingChangeRecord `json:"pending_history,omitempty"`
+	Trust          []TrustStatusRow      `json:"trust"`
+	Integrity      IntegrityStatus       `json:"integrity"`
+}
+
+func (s *Service) Overview(ctx context.Context, ownerID string) (LimitsOverview, error) {
+	if strings.TrimSpace(ownerID) == "" {
+		ownerID = "owner"
+	}
+	integrity := s.VerifyIntegrity(ctx, ownerID)
+	out := LimitsOverview{
+		OwnerID:   ownerID,
+		Integrity: integrity,
+		Sentences: []SentenceEntry{},
+		Trust:     []TrustStatusRow{},
+	}
+	if !integrity.OK {
+		return out, nil
+	}
+	head, doc, err := s.loadVerifiedHead(ctx, ownerID)
+	if err != nil {
+		return out, err
+	}
+	halted, err := s.IsHalted(ctx, ownerID)
+	if err != nil {
+		return out, err
+	}
+	out.Halted = halted
+	out.Version = head.Version
+	out.DocumentSHA256 = head.DocumentSHA256
+	out.Document = doc
+	out.Active = head.Version > 0
+	if head.Version > 0 {
+		sents, sErr := s.store.ListSentences(ctx, ownerID, head.Version)
+		if sErr == nil && len(sents) > 0 {
+			out.Sentences = sents
+		} else if doc != nil {
+			out.Sentences = RenderConstitutionSentences(doc)
+		}
+	}
+	if pending, ok, pErr := s.store.GetActivePendingChange(ctx, ownerID); pErr == nil && ok {
+		out.Pending = &pending
+	}
+	if hist, hErr := s.store.ListPendingChanges(ctx, ownerID); hErr == nil {
+		out.PendingHistory = hist
+	}
+	if trustRows, tErr := s.TrustStatus(ctx, ownerID); tErr == nil && len(trustRows) > 0 {
+		out.Trust = trustRows
+	}
+	return out, nil
 }
 
 type HaltRequest struct {
@@ -687,8 +1322,6 @@ func (s *Service) IsHalted(ctx context.Context, ownerID string) (bool, error) {
 	return halted, nil
 }
 
-// haltState verifies the entire append-only halt/resume ledger against the
-// out-of-DB trust anchor, preventing replay of historical resume signatures.
 func (s *Service) haltState(ctx context.Context, ownerID string) (bool, HaltEventRecord, error) {
 	events, err := s.store.ListHaltEvents(ctx, ownerID)
 	if err != nil {
@@ -754,11 +1387,20 @@ func (s *Service) haltState(ctx context.Context, ownerID string) (bool, HaltEven
 	return latest.EventKind == HaltEventHalt, latest, nil
 }
 
-//nolint:gocritic // matches ConstitutionGate interface contract
-func (s *Service) Evaluate(ctx context.Context, act ActionContext) (Verdict, error) {
+func (s *Service) Evaluate(ctx context.Context, act *ActionContext) (Verdict, error) {
+	if act == nil {
+		return Verdict{}, errorf(ErrorCodeInvalidArgument, "action context must not be nil")
+	}
 	ownerID := strings.TrimSpace(act.OwnerID)
 	if ownerID == "" {
 		ownerID = "owner"
+	}
+
+	if _, err := s.PromoteDuePendingChanges(ctx, ownerID); err != nil {
+		if IsCode(err, ErrorCodeRollbackDetected) || IsCode(err, ErrorCodeSignatureInvalid) {
+			return Verdict{Allowed: false, ReasonCode: string(ErrorCodeRollbackDetected), RuleID: "constitution.pending.anchor"}, err
+		}
+		return Verdict{Allowed: false, ReasonCode: string(ErrorCodeDenied), RuleID: "constitution.pending"}, err
 	}
 
 	_, doc, err := s.loadVerifiedHead(ctx, ownerID)
@@ -778,20 +1420,55 @@ func (s *Service) Evaluate(ctx context.Context, act ActionContext) (Verdict, err
 	}
 
 	if doc != nil {
-		if doc.SpendLimits.MaxTxUSD > 0 && act.EstimatedSpendUSD > doc.SpendLimits.MaxTxUSD {
-			return Verdict{Allowed: false, ReasonCode: "spend_limit_exceeded", RuleID: "constitution.spend.max_tx"}, nil
-		}
-		if doc.SpendLimits.MaxDailySpendUSD > 0 && act.EstimatedSpendUSD > 0 {
-			var spent float64
-			if s.spend != nil {
-				daily, sErr := s.spend.DailySpendUSD(ctx, ownerID)
+		if (act.IsPurchaseAction || act.PurchaseAmountMinor > 0) && doc.SpendLimits.HasAnyLimit() {
+			limitCur := doc.SpendLimits.EffectiveCurrency()
+			actCur := strings.ToUpper(strings.TrimSpace(act.PurchaseCurrency))
+			if actCur == "" || actCur != limitCur {
+				return Verdict{Allowed: false, ReasonCode: string(ErrorCodeCurrencyMismatch), RuleID: "constitution.spend.currency"}, nil
+			}
+			if maxTx := doc.SpendLimits.EffectiveMaxTxMinor(); maxTx > 0 && act.PurchaseAmountMinor > maxTx {
+				return Verdict{Allowed: false, ReasonCode: "spend_limit_exceeded", RuleID: "constitution.spend.max_tx"}, nil
+			}
+			if maxDaily := doc.SpendLimits.EffectiveMaxDailyMinor(); maxDaily > 0 {
+				if s.purchaseSpend == nil {
+					return Verdict{Allowed: false, ReasonCode: "daily_spend_unavailable", RuleID: "constitution.spend.max_daily"}, errorf(ErrorCodeUnavailable, "purchase spend resolver is unavailable")
+				}
+				spent, sErr := s.purchaseSpend.DailyPurchaseSpendMinor(ctx, ownerID, limitCur)
 				if sErr != nil {
 					return Verdict{Allowed: false, ReasonCode: "daily_spend_unavailable", RuleID: "constitution.spend.max_daily"}, sErr
 				}
-				spent = daily
+				if spent > math.MaxInt64-act.PurchaseAmountMinor || spent+act.PurchaseAmountMinor > maxDaily {
+					return Verdict{Allowed: false, ReasonCode: "daily_spend_limit_exceeded", RuleID: "constitution.spend.max_daily"}, nil
+				}
 			}
-			if spent+act.EstimatedSpendUSD > doc.SpendLimits.MaxDailySpendUSD {
-				return Verdict{Allowed: false, ReasonCode: "daily_spend_limit_exceeded", RuleID: "constitution.spend.max_daily"}, nil
+			if maxMonthly := doc.SpendLimits.EffectiveMaxMonthlyMinor(); maxMonthly > 0 {
+				if s.purchaseSpend == nil {
+					return Verdict{Allowed: false, ReasonCode: "monthly_spend_unavailable", RuleID: "constitution.spend.max_monthly"}, errorf(ErrorCodeUnavailable, "purchase spend resolver is unavailable")
+				}
+				spent, sErr := s.purchaseSpend.MonthlyPurchaseSpendMinor(ctx, ownerID, limitCur)
+				if sErr != nil {
+					return Verdict{Allowed: false, ReasonCode: "monthly_spend_unavailable", RuleID: "constitution.spend.max_monthly"}, sErr
+				}
+				if spent > math.MaxInt64-act.PurchaseAmountMinor || spent+act.PurchaseAmountMinor > maxMonthly {
+					return Verdict{Allowed: false, ReasonCode: "monthly_spend_limit_exceeded", RuleID: "constitution.spend.max_monthly"}, nil
+				}
+			}
+		} else {
+			if doc.SpendLimits.MaxTxUSD > 0 && act.EstimatedSpendUSD > doc.SpendLimits.MaxTxUSD {
+				return Verdict{Allowed: false, ReasonCode: "spend_limit_exceeded", RuleID: "constitution.spend.max_tx"}, nil
+			}
+			if doc.SpendLimits.MaxDailySpendUSD > 0 && act.EstimatedSpendUSD > 0 {
+				var spent float64
+				if s.spend != nil {
+					daily, sErr := s.spend.DailySpendUSD(ctx, ownerID)
+					if sErr != nil {
+						return Verdict{Allowed: false, ReasonCode: "daily_spend_unavailable", RuleID: "constitution.spend.max_daily"}, sErr
+					}
+					spent = daily
+				}
+				if spent+act.EstimatedSpendUSD > doc.SpendLimits.MaxDailySpendUSD {
+					return Verdict{Allowed: false, ReasonCode: "daily_spend_limit_exceeded", RuleID: "constitution.spend.max_daily"}, nil
+				}
 			}
 		}
 		if dom := strings.ToLower(strings.TrimSpace(act.TargetDomain)); dom != "" {
@@ -805,11 +1482,21 @@ func (s *Service) Evaluate(ctx context.Context, act ActionContext) (Verdict, err
 				}
 			}
 		}
-		if recip := strings.ToLower(strings.TrimSpace(act.Recipient)); recip != "" {
-			for _, forbidden := range doc.ForbiddenRecipients {
-				f := strings.ToLower(strings.TrimSpace(forbidden))
-				if f != "" && (recip == f || strings.HasSuffix(recip, "@"+f)) {
-					return Verdict{Allowed: false, ReasonCode: "forbidden_recipient", RuleID: "constitution.forbidden_recipient"}, nil
+		if len(doc.ForbiddenRecipients) > 0 {
+			candidates := make([]string, 0, len(act.Recipients)+1)
+			candidates = append(candidates, act.Recipients...)
+			if r := strings.TrimSpace(act.Recipient); r != "" {
+				candidates = append(candidates, r)
+			}
+			if MatchesForbiddenRecipient(candidates, doc.ForbiddenRecipients) {
+				return Verdict{Allowed: false, ReasonCode: "forbidden_recipient", RuleID: "constitution.forbidden_recipient"}, nil
+			}
+			if act.IsOutboundComm {
+				if act.RecipientUnverifiable {
+					return Verdict{Allowed: false, ReasonCode: string(ErrorCodeRecipientUnverifiable), RuleID: "constitution.forbidden_recipient.unverifiable"}, nil
+				}
+				if act.GroupMembershipUnknown {
+					return Verdict{Allowed: true, RequireFreshBiometric: true, ReasonCode: string(ErrorCodeGroupUnverifiable), RuleID: "constitution.forbidden_recipient.group"}, nil
 				}
 			}
 		}
@@ -841,7 +1528,7 @@ func (s *Service) Evaluate(ctx context.Context, act ActionContext) (Verdict, err
 		}
 	}
 
-	if isImmutableLockAction(&act) {
+	if isImmutableLockAction(act) {
 		return Verdict{
 			Allowed:               true,
 			RequireFreshBiometric: true,
@@ -877,8 +1564,18 @@ func (s *Service) HasActiveConstitution(ctx context.Context, ownerID string) (bo
 	return head.Version > 0, nil
 }
 
+func (s *Service) isPermanentL0OperationClass(opClass string) bool {
+	if opClass == "destructive" || opClass == "trust_grant" || opClass == "tainted_external_sink" || tools.IsPermanentL0OperationClass(opClass) {
+		return true
+	}
+	if s != nil && s.permanentL0Check != nil && s.permanentL0Check(opClass) {
+		return true
+	}
+	return false
+}
+
 func (s *Service) EffectiveTrustLevel(ctx context.Context, ownerID, opClass, risk string, tainted, externalSink bool) (string, error) {
-	if risk == "destructive" || risk == "trust_grant" || (tainted && externalSink) || strings.HasPrefix(opClass, "constitution.") {
+	if risk == "destructive" || risk == "trust_grant" || (tainted && externalSink) || s.isPermanentL0OperationClass(opClass) {
 		return TrustLevelL0, nil
 	}
 	head, _, err := s.loadVerifiedHead(ctx, ownerID)
@@ -1019,6 +1716,49 @@ func (s *Service) TrustPromote(ctx context.Context, ownerID string, req *TrustPr
 	return s.trustPromoteWithAuthority(ctx, ownerID, req, false)
 }
 
+func (s *Service) TrustPromoteWithVerifiedOwnerProof(ctx context.Context, ownerID string, req *TrustPromoteRequest) (TrustPromoteResult, error) {
+	res, err := s.trustPromoteWithAuthority(ctx, ownerID, req, true)
+	if err == nil {
+		s.notifyChange(ctx)
+	}
+	return res, err
+}
+
+func (s *Service) TrustDemote(ctx context.Context, ownerID, opClass, actor string) (TrustStateRecord, error) {
+	if strings.TrimSpace(ownerID) == "" || strings.TrimSpace(opClass) == "" {
+		return TrustStateRecord{}, errorf(ErrorCodeInvalidArgument, "owner_id and operation_class are required")
+	}
+	opClass = strings.TrimSpace(opClass)
+	s.mu.Lock()
+	nowStr := s.now().UTC().Format(time.RFC3339Nano)
+	rec, exists, err := s.store.GetTrustState(ctx, ownerID, opClass)
+	if err != nil {
+		s.mu.Unlock()
+		return TrustStateRecord{}, err
+	}
+	if !exists {
+		rec = TrustStateRecord{
+			OwnerID:        ownerID,
+			OperationClass: opClass,
+		}
+	}
+	rec.Level = TrustLevelL0
+	rec.PromotedAt = ""
+	rec.SigAlg = ""
+	rec.SignerKeyID = ""
+	rec.SignatureB64 = ""
+	rec.LastEvaluatedAt = nowStr
+	rec.UpdatedAt = nowStr
+	if err := s.store.UpsertTrustState(ctx, &rec); err != nil {
+		s.mu.Unlock()
+		return TrustStateRecord{}, err
+	}
+	s.mu.Unlock()
+	s.logger.InfoContext(ctx, "trust ladder demoted to L0", "owner_id", ownerID, "operation_class", opClass, "actor", actor)
+	s.notifyChange(ctx)
+	return rec, nil
+}
+
 func (s *Service) trustPromoteWithAuthority(ctx context.Context, ownerID string, req *TrustPromoteRequest, allowVerifiedBiometricSign bool) (TrustPromoteResult, error) {
 	if strings.TrimSpace(ownerID) == "" {
 		return TrustPromoteResult{}, errorf(ErrorCodeInvalidArgument, "owner_id must not be empty")
@@ -1027,7 +1767,7 @@ func (s *Service) trustPromoteWithAuthority(ctx context.Context, ownerID string,
 		return TrustPromoteResult{}, errorf(ErrorCodeInvalidArgument, "operation_class is required")
 	}
 	opClass := strings.TrimSpace(req.OperationClass)
-	if opClass == "destructive" || opClass == "trust_grant" || opClass == "tainted_external_sink" || strings.HasPrefix(opClass, "constitution.") {
+	if s.isPermanentL0OperationClass(opClass) {
 		return TrustPromoteResult{}, errorf(ErrorCodeForbidden, "operation class %q is permanently pinned at L0", opClass)
 	}
 	if req.TargetLevel != TrustLevelL1 && req.TargetLevel != TrustLevelL2 {
@@ -1537,7 +2277,6 @@ func (s *Service) EvaluateDeadManSwitch(ctx context.Context, ownerID string) (De
 			return DeadManEvaluation{}, wrapError(ErrorCodeInternal, "corrupt estate grace_started_at timestamp", parseErr)
 		}
 		if now.Sub(graceStart) >= grace {
-			// Safety invariant: dead-man expiry NEVER shreds automatically; it only halts and alerts trustees.
 			haltRes, signerKeyID, hErr := s.haltLocked(ctx, ownerID, &HaltRequest{Reason: "dead_man_switch_expired"})
 			if hErr != nil {
 				s.mu.Unlock()
@@ -1686,8 +2425,6 @@ func (s *Service) EstateRecover(ctx context.Context, ownerID string, req *Estate
 		clear(dek)
 	}
 
-	// Shred DEKs and tombstone shred_circles BEFORE exporting preserve_circles.
-	// Once ShredCircles begins, any subsequent failure is post-effect (ErrorCodeInternal).
 	shredded, err := s.circleKey.ShredCircles(ownerID, pol.ShredCircles)
 	if err != nil {
 		s.mu.Unlock()
@@ -1958,8 +2695,14 @@ func validateDocument(doc *OwnerConstitution) error {
 	if doc.FormatVersion != DocumentFormatVersion {
 		return errorf(ErrorCodeInvalidArgument, "unsupported constitution format_version %q", doc.FormatVersion)
 	}
-	if doc.SpendLimits.MaxTxUSD < 0 || doc.SpendLimits.MaxDailySpendUSD < 0 {
+	if doc.SpendLimits.MaxTxUSD < 0 || doc.SpendLimits.MaxDailySpendUSD < 0 ||
+		doc.SpendLimits.MaxTxMinor < 0 || doc.SpendLimits.MaxDailyMinor < 0 || doc.SpendLimits.MaxMonthlyMinor < 0 {
 		return errorf(ErrorCodeInvalidArgument, "spend limits must not be negative")
+	}
+	if cur := strings.TrimSpace(doc.SpendLimits.Currency); cur != "" {
+		if len(cur) != 3 {
+			return errorf(ErrorCodeInvalidArgument, "spend_limits.currency %q must be a 3-letter ISO-4217 code", cur)
+		}
 	}
 	for _, w := range doc.QuietWindows {
 		if _, err := parseHHMM(w.StartHHMM); err != nil {
@@ -1967,6 +2710,11 @@ func validateDocument(doc *OwnerConstitution) error {
 		}
 		if _, err := parseHHMM(w.EndHHMM); err != nil {
 			return errorf(ErrorCodeInvalidArgument, "invalid quiet window end_hhmm %q", w.EndHHMM)
+		}
+		if tz := strings.TrimSpace(w.Timezone); tz != "" {
+			if _, err := time.LoadLocation(tz); err != nil {
+				return errorf(ErrorCodeInvalidArgument, "invalid quiet window timezone %q", tz)
+			}
 		}
 	}
 	for _, c := range doc.Circles {

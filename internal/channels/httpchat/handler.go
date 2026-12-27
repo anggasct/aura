@@ -100,6 +100,7 @@ type Options struct {
 	TeamKeepalive          time.Duration
 	MCP                    MCPHandler
 	A2A                    A2AHandler
+	A2ATokens              A2ATokenExchanger
 	HaltGate               halt.Gate
 	MaxBodyBytes           int64
 	RequestsPerMinute      int
@@ -223,6 +224,18 @@ func NewHandler(opts *Options) (*Handler, error) {
 			serve:     a2aHandler.ServeA2A,
 		}
 	}
+	if opts.A2ATokens != nil {
+		exchanger := opts.A2ATokens
+		tokenLimiter := newRateLimiter(defaultA2ACardRPM)
+		h.routes[routeA2AExchange] = route{
+			method:     http.MethodPost,
+			authExempt: true,
+			skipSlots:  true,
+			serve: func(w http.ResponseWriter, r *http.Request, _ *Principal) {
+				serveA2ATokenExchange(w, r, exchanger, tokenLimiter, h.maxBodyBytes)
+			},
+		}
+	}
 	return h, nil
 }
 
@@ -321,16 +334,19 @@ func (h *Handler) authenticate(r *http.Request) (caller Principal, slotKey strin
 		if h.capabilities == nil {
 			return Principal{}, "", &errInvalidAPIKey, "delegation_unavailable"
 		}
-		expectedAud, requiredScope, allowed := expectedDelegationTarget(r.URL.Path)
+		expectedAud, allowed := expectedDelegationTarget(r.URL.Path)
 		if !allowed {
 			return Principal{}, "", &errInvalidAPIKey, "delegation_route_denied"
 		}
-		verified, err := h.capabilities.VerifyAndConsume(r.Context(), presented, expectedAud, requiredScope)
+		verified, err := h.capabilities.VerifyAndConsume(r.Context(), presented, expectedAud, "")
 		if err != nil {
 			if fault.HasCode(err, delegation.ErrorCodeHalted) {
 				return Principal{}, "", &errDelegationHalted, "delegation_halted"
 			}
 			return Principal{}, "", &errInvalidAPIKey, "delegation_invalid"
+		}
+		if r.URL.Path == routeA2ARPC && !hasAnyValidA2AScope(verified.Scopes) {
+			return Principal{}, "", &errInvalidAPIKey, "delegation_scope_invalid"
 		}
 		class := principal.ClassOwner
 		if r.URL.Path == routeA2ARPC {
@@ -371,14 +387,14 @@ func (h *Handler) authenticate(r *http.Request) (caller Principal, slotKey strin
 	return principalFor(&key), key.ID, nil, ""
 }
 
-func expectedDelegationTarget(path string) (audience, scope string, allowed bool) {
+func expectedDelegationTarget(path string) (audience string, allowed bool) {
 	switch path {
 	case routeMCP:
-		return routeMCP, "", true
+		return routeMCP, true
 	case routeA2ARPC:
-		return routeA2ARPC, A2AScopeInvoke, true
+		return routeA2ARPC, true
 	default:
-		return "", "", false
+		return "", false
 	}
 }
 

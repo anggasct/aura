@@ -1,6 +1,10 @@
 package constitution
 
-import "context"
+import (
+	"context"
+	"math"
+	"strings"
+)
 
 const (
 	DocumentFormatVersion = "constitution.v1"
@@ -59,20 +63,28 @@ func ValidTrustLevel(l string) bool {
 }
 
 type ActionContext struct {
-	OwnerID            string
-	PrincipalID        string
-	OperationID        string
-	OperationClass     string
-	Risk               string
-	Tainted            bool
-	ReachesNetwork     bool
-	ExternalSink       bool
-	EstimatedSpendUSD  float64
-	TargetDomain       string
-	Recipient          string
-	TargetCircle       string
-	TargetResourceKind string
-	TargetResourceID   string
+	OwnerID                string
+	PrincipalID            string
+	OperationID            string
+	OperationClass         string
+	Risk                   string
+	Tainted                bool
+	ReachesNetwork         bool
+	ExternalSink           bool
+	EstimatedSpendUSD      float64
+	IsPurchaseAction       bool
+	PurchaseOrderID        string
+	PurchaseAmountMinor    int64
+	PurchaseCurrency       string
+	TargetDomain           string
+	Recipient              string
+	Recipients             []string
+	IsOutboundComm         bool
+	RecipientUnverifiable  bool
+	GroupMembershipUnknown bool
+	TargetCircle           string
+	TargetResourceKind     string
+	TargetResourceID       string
 }
 
 type Verdict struct {
@@ -84,12 +96,58 @@ type Verdict struct {
 
 type ConstitutionGate interface {
 	IsHalted(ctx context.Context, ownerID string) (bool, error)
-	Evaluate(ctx context.Context, act ActionContext) (Verdict, error)
+	Evaluate(ctx context.Context, act *ActionContext) (Verdict, error)
 }
 
 type SpendLimits struct {
+	Currency         string  `json:"currency,omitempty"`
+	MaxTxMinor       int64   `json:"max_tx_minor,omitempty"`
+	MaxDailyMinor    int64   `json:"max_daily_minor,omitempty"`
+	MaxMonthlyMinor  int64   `json:"max_monthly_minor,omitempty"`
 	MaxTxUSD         float64 `json:"max_tx_usd,omitempty"`
 	MaxDailySpendUSD float64 `json:"max_daily_spend_usd,omitempty"`
+}
+
+func (l SpendLimits) EffectiveCurrency() string {
+	cur := strings.ToUpper(strings.TrimSpace(l.Currency))
+	if cur != "" {
+		return cur
+	}
+	if l.HasAnyLimit() {
+		return "USD"
+	}
+	return ""
+}
+
+func (l SpendLimits) EffectiveMaxTxMinor() int64 {
+	if l.MaxTxMinor > 0 {
+		return l.MaxTxMinor
+	}
+	if l.MaxTxUSD > 0 {
+		return int64(math.Round(l.MaxTxUSD * 100))
+	}
+	return 0
+}
+
+func (l SpendLimits) EffectiveMaxDailyMinor() int64 {
+	if l.MaxDailyMinor > 0 {
+		return l.MaxDailyMinor
+	}
+	if l.MaxDailySpendUSD > 0 {
+		return int64(math.Round(l.MaxDailySpendUSD * 100))
+	}
+	return 0
+}
+
+func (l SpendLimits) EffectiveMaxMonthlyMinor() int64 {
+	if l.MaxMonthlyMinor > 0 {
+		return l.MaxMonthlyMinor
+	}
+	return 0
+}
+
+func (l SpendLimits) HasAnyLimit() bool {
+	return l.EffectiveMaxTxMinor() > 0 || l.EffectiveMaxDailyMinor() > 0 || l.EffectiveMaxMonthlyMinor() > 0
 }
 
 type QuietWindow struct {

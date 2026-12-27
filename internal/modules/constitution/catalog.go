@@ -82,6 +82,7 @@ func Catalog() operation.Catalog {
 					{Name: "sig_alg", Kind: operation.KindString, Summary: "signature algorithm (ed25519, ecdsa_p256, ml_dsa_65)"},
 					{Name: "signer_key_id", Kind: operation.KindString, Summary: "owner signing key id"},
 					{Name: "signature_b64", Kind: operation.KindString, Summary: "optional external owner signature over canonical payload"},
+					{Name: "immediate", Kind: operation.KindBoolean, Default: json.RawMessage(`false`), Surfaces: []operation.Surface{operation.SurfaceCLI}, Summary: "apply a loosening change immediately on the local host terminal CLI without waiting 24 hours"},
 				},
 				Output: recordOutput(
 					"owner_id",
@@ -91,6 +92,9 @@ func Catalog() operation.Catalog {
 					"sig_alg",
 					"signer_key_id",
 					"created_at",
+					"status",
+					"pending_change_id",
+					"effective_at",
 				),
 			},
 			{
@@ -287,6 +291,40 @@ func Catalog() operation.Catalog {
 					"export_output",
 					"halt_event_id",
 					"dead_man_state",
+				),
+			},
+		},
+	}
+}
+
+func LimitsCatalog() operation.Catalog {
+	return operation.Catalog{
+		Group: operation.Group{
+			Name:    LimitsGroupName,
+			Summary: "Translate and inspect signed owner limits",
+		},
+		Descriptors: []operation.Descriptor{
+			{
+				ID:          OperationLimitsUnderstand,
+				Summary:     "Translate a plain-language limit into a structured checkable clause",
+				Description: "Parses an owner-written safety rule into one of the five mechanically checkable limit kinds and returns a deterministic confirmation sentence without modifying limits.",
+				Exposure:    operation.ExposureOwner,
+				Risk:        operation.RiskRead,
+				Commit:      operation.CommitNone,
+				Params: []operation.Param{
+					{Name: "text", Kind: operation.KindString, Required: true, Position: 1, Rest: true, MinLength: 1, MaxLength: maxUnderstandInputBytes, Summary: "plain-language limit sentence"},
+					{Name: "timezone", Kind: operation.KindString, MaxLength: 64, Summary: "optional IANA timezone for quiet hours"},
+					{Name: "currency", Kind: operation.KindString, MaxLength: 8, Summary: "optional ISO-4217 currency code for spend limits"},
+				},
+				Output: recordOutput(
+					"checkable",
+					"kind",
+					"sentence",
+					"change_kind",
+					"timelock_hours",
+					"proposed_document",
+					"reason",
+					"suggested_instruction",
 				),
 			},
 		},

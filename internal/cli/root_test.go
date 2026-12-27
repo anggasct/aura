@@ -12,7 +12,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 
 	wantTop := []string{
 		"agents", "ambient", "apikey", "approvals", "archive", "attachments", "automation", "avatar", "backup", "benchmarks", "bindings", "bot", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "constitution", "cron", "delegation", "desktop", "devices", "diagnostics", "doctor",
-		"effects", "evals", "exec", "federation", "goals", "grants", "handoff", "home", "hooks", "images", "improve", "interpreter", "kb", "limitations", "mcp", "meetings", "memory", "mesh",
+		"effects", "evals", "exec", "federation", "goals", "grants", "handoff", "home", "hooks", "images", "improve", "interpreter", "kb", "limitations", "limits", "mcp", "meetings", "memory", "mesh",
 		"models", "node", "nodes", "owner", "pairing", "persona", "plan", "plugin", "principal", "privacy", "proactive", "profile", "projects", "purchases", "reminder", "resume", "reviewer", "safety",
 		"secrets", "security", "server", "sessions", "setup", "skills", "staff", "status", "stop", "storage", "sync", "talk", "telephony", "todo", "update", "usage", "version", "voice", "web", "workflow", "workspace",
 	}
@@ -71,6 +71,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"interpreter":  {"install", "list", "remove"},
 		"kb":           {"add", "check", "embed", "folder", "list", "rebuild", "refresh", "remove", "show", "trust", "unembed", "untrust"},
 		"limitations":  {"add", "list", "promote-eval", "show", "summary", "triage"},
+		"limits":       {"understand"},
 		"mcp":          {"list", "serve", "trust"},
 		"meetings":     {"ask", "erase", "extend", "followup-apply", "followup-send", "get", "list", "notes-edit", "pause", "resume", "search", "start", "stop", "transcript"},
 		"memory":       {"consolidate", "forget", "graph-rebuild", "graph-search", "inspect", "playbooks-approve", "playbooks-list", "playbooks-retire", "purge", "search"},

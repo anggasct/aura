@@ -33,6 +33,7 @@ type Deps struct {
 	ClarificationResolver durable.ClarificationResolver
 	MCP                   MCPHandler
 	A2A                   A2AHandler
+	A2ATokens             A2ATokenExchanger
 	Speech                *SpeechDeps
 	HaltGate              halt.Gate
 	Location              *time.Location
@@ -106,6 +107,7 @@ func New(deps *Deps) (*Server, error) {
 		TeamKeepalive:         deps.TeamKeepalive,
 		MCP:                   deps.MCP,
 		A2A:                   deps.A2A,
+		A2ATokens:             deps.A2ATokens,
 		HaltGate:              deps.HaltGate,
 		MaxBodyBytes:          deps.Config.MaxBodyBytes,
 		RequestsPerMinute:     deps.Config.RequestsPerMinute,

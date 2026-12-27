@@ -93,6 +93,34 @@ type EstatePolicyRecord struct {
 	UpdatedAt            string   `json:"updated_at"`
 }
 
+const (
+	PendingStatusPending    = "pending"
+	PendingStatusPromoted   = "promoted"
+	PendingStatusCancelled  = "cancelled"
+	PendingStatusSuperseded = "superseded"
+)
+
+type PendingChangeRecord struct {
+	ID               string `json:"id"`
+	OwnerID          string `json:"owner_id"`
+	BaseVersion      int    `json:"base_version"`
+	ProposedJSON     string `json:"proposed_json"`
+	ProposedSHA256   string `json:"proposed_sha256"`
+	ChangeKind       string `json:"change_kind"`
+	Summary          string `json:"summary"`
+	SigAlg           string `json:"sig_alg"`
+	SignerKeyID      string `json:"signer_key_id"`
+	SignatureB64     string `json:"signature_b64"`
+	EffectiveAt      string `json:"effective_at"`
+	Status           string `json:"status"`
+	CancelledBy      string `json:"cancelled_by,omitempty"`
+	CancelledAt      string `json:"cancelled_at,omitempty"`
+	PromotedVersion  int    `json:"promoted_version,omitempty"`
+	SupersededReason string `json:"superseded_reason,omitempty"`
+	CreatedAt        string `json:"created_at"`
+	UpdatedAt        string `json:"updated_at"`
+}
+
 type SQLiteStore struct {
 	db  *sql.DB
 	now func() time.Time
@@ -529,4 +557,214 @@ func (s *SQLiteStore) UpdateEstateDeadManState(ctx context.Context, ownerID, sta
 		return classifyStorageError(err, "update estate dead-man state")
 	}
 	return nil
+}
+
+func (s *SQLiteStore) InsertPendingChange(ctx context.Context, rec *PendingChangeRecord) error {
+	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		INSERT INTO constitution_pending_change (
+			id, owner_id, base_version, proposed_json, proposed_sha256, change_kind,
+			summary, sig_alg, signer_key_id, signature_b64, effective_at,
+			status, cancelled_by, cancelled_at, promoted_version, superseded_reason, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, rec.ID, rec.OwnerID, rec.BaseVersion, rec.ProposedJSON, rec.ProposedSHA256, rec.ChangeKind,
+		rec.Summary, rec.SigAlg, rec.SignerKeyID, rec.SignatureB64, rec.EffectiveAt,
+		rec.Status, rec.CancelledBy, rec.CancelledAt, rec.PromotedVersion, rec.SupersededReason, rec.CreatedAt, rec.UpdatedAt)
+	if err != nil {
+		return classifyStorageError(err, "insert pending constitution change")
+	}
+	return nil
+}
+
+func scanPendingChange(scanner interface{ Scan(dest ...any) error }) (PendingChangeRecord, error) {
+	var rec PendingChangeRecord
+	err := scanner.Scan(
+		&rec.ID, &rec.OwnerID, &rec.BaseVersion, &rec.ProposedJSON, &rec.ProposedSHA256, &rec.ChangeKind,
+		&rec.Summary, &rec.SigAlg, &rec.SignerKeyID, &rec.SignatureB64, &rec.EffectiveAt,
+		&rec.Status, &rec.CancelledBy, &rec.CancelledAt, &rec.PromotedVersion, &rec.SupersededReason, &rec.CreatedAt, &rec.UpdatedAt,
+	)
+	return rec, err
+}
+
+func (s *SQLiteStore) GetPendingChange(ctx context.Context, id string) (PendingChangeRecord, bool, error) {
+	row := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+		SELECT id, owner_id, base_version, proposed_json, proposed_sha256, change_kind,
+		       summary, sig_alg, signer_key_id, signature_b64, effective_at,
+		       status, cancelled_by, cancelled_at, promoted_version, superseded_reason, created_at, updated_at
+		FROM constitution_pending_change
+		WHERE id = ?
+	`, id)
+	rec, err := scanPendingChange(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PendingChangeRecord{}, false, nil
+	}
+	if err != nil {
+		return PendingChangeRecord{}, false, classifyStorageError(err, "get pending constitution change")
+	}
+	return rec, true, nil
+}
+
+func (s *SQLiteStore) GetActivePendingChange(ctx context.Context, ownerID string) (PendingChangeRecord, bool, error) {
+	row := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+		SELECT id, owner_id, base_version, proposed_json, proposed_sha256, change_kind,
+		       summary, sig_alg, signer_key_id, signature_b64, effective_at,
+		       status, cancelled_by, cancelled_at, promoted_version, superseded_reason, created_at, updated_at
+		FROM constitution_pending_change
+		WHERE owner_id = ? AND status = 'pending'
+		ORDER BY created_at DESC
+		LIMIT 1
+	`, ownerID)
+	rec, err := scanPendingChange(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PendingChangeRecord{}, false, nil
+	}
+	if err != nil {
+		return PendingChangeRecord{}, false, classifyStorageError(err, "get active pending constitution change")
+	}
+	return rec, true, nil
+}
+
+func (s *SQLiteStore) ListPendingChanges(ctx context.Context, ownerID string) ([]PendingChangeRecord, error) {
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT id, owner_id, base_version, proposed_json, proposed_sha256, change_kind,
+		       summary, sig_alg, signer_key_id, signature_b64, effective_at,
+		       status, cancelled_by, cancelled_at, promoted_version, superseded_reason, created_at, updated_at
+		FROM constitution_pending_change
+		WHERE owner_id = ?
+		ORDER BY created_at DESC
+		LIMIT 50
+	`, ownerID)
+	if err != nil {
+		return nil, classifyStorageError(err, "list pending constitution changes")
+	}
+	defer func() { _ = rows.Close() }()
+	var out []PendingChangeRecord
+	for rows.Next() {
+		rec, scanErr := scanPendingChange(rows)
+		if scanErr != nil {
+			return nil, classifyStorageError(scanErr, "scan pending constitution change")
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifyStorageError(err, "iterate pending constitution changes")
+	}
+	return out, nil
+}
+
+func (s *SQLiteStore) ListPendingOwners(ctx context.Context) ([]string, error) {
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT DISTINCT owner_id FROM constitution_pending_change WHERE status = 'pending'
+	`)
+	if err != nil {
+		return nil, classifyStorageError(err, "list pending constitution owners")
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var ownerID string
+		if err := rows.Scan(&ownerID); err != nil {
+			return nil, classifyStorageError(err, "scan pending constitution owner")
+		}
+		out = append(out, ownerID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifyStorageError(err, "iterate pending constitution owners")
+	}
+	return out, nil
+}
+
+func (s *SQLiteStore) MarkPendingCancelled(ctx context.Context, id, cancelledBy, cancelledAt string) error {
+	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE constitution_pending_change
+		SET status = 'cancelled', cancelled_by = ?, cancelled_at = ?, updated_at = ?
+		WHERE id = ? AND status = 'pending'
+	`, cancelledBy, cancelledAt, cancelledAt, id)
+	if err != nil {
+		return classifyStorageError(err, "cancel pending constitution change")
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return errorf(ErrorCodeConflict, "pending change %q is no longer pending", id)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) MarkPendingPromoted(ctx context.Context, id string, promotedVersion int, updatedAt string) error {
+	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE constitution_pending_change
+		SET status = 'promoted', promoted_version = ?, updated_at = ?
+		WHERE id = ? AND status = 'pending'
+	`, promotedVersion, updatedAt, id)
+	if err != nil {
+		return classifyStorageError(err, "mark pending constitution change promoted")
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return errorf(ErrorCodeConflict, "pending change %q is no longer pending", id)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) MarkPendingSuperseded(ctx context.Context, id, reason, updatedAt string) error {
+	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE constitution_pending_change
+		SET status = 'superseded', superseded_reason = ?, updated_at = ?
+		WHERE id = ? AND status = 'pending'
+	`, reason, updatedAt, id)
+	if err != nil {
+		return classifyStorageError(err, "mark pending constitution change superseded")
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return errorf(ErrorCodeConflict, "pending change %q is no longer pending", id)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) ReplaceSentences(ctx context.Context, ownerID string, version int, sentences []SentenceEntry, createdAt string) error {
+	conn := sqlite.Conn(ctx, s.db)
+	if _, err := conn.ExecContext(ctx, `
+		DELETE FROM constitution_sentence WHERE owner_id = ? AND constitution_version = ?
+	`, ownerID, version); err != nil {
+		return classifyStorageError(err, "clear constitution sentences")
+	}
+	for _, entry := range sentences {
+		key := strings.TrimSpace(entry.RuleKey)
+		sent := strings.TrimSpace(entry.Sentence)
+		if key == "" || sent == "" {
+			continue
+		}
+		if _, err := conn.ExecContext(ctx, `
+			INSERT INTO constitution_sentence (owner_id, constitution_version, rule_key, sentence, created_at)
+			VALUES (?, ?, ?, ?, ?)
+		`, ownerID, version, key, sent, createdAt); err != nil {
+			return classifyStorageError(err, "insert constitution sentence")
+		}
+	}
+	return nil
+}
+
+func (s *SQLiteStore) ListSentences(ctx context.Context, ownerID string, version int) ([]SentenceEntry, error) {
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
+		SELECT rule_key, sentence
+		FROM constitution_sentence
+		WHERE owner_id = ? AND constitution_version = ?
+		ORDER BY rule_key ASC
+	`, ownerID, version)
+	if err != nil {
+		return nil, classifyStorageError(err, "list constitution sentences")
+	}
+	defer func() { _ = rows.Close() }()
+	var out []SentenceEntry
+	for rows.Next() {
+		var entry SentenceEntry
+		if err := rows.Scan(&entry.RuleKey, &entry.Sentence); err != nil {
+			return nil, classifyStorageError(err, "scan constitution sentence")
+		}
+		out = append(out, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, classifyStorageError(err, "iterate constitution sentences")
+	}
+	return out, nil
 }

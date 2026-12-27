@@ -166,18 +166,138 @@ type Definition struct {
 type ActionCategory string
 
 const (
-	ActionCategoryNone         ActionCategory = ""
-	ActionCategoryPurchase     ActionCategory = "purchase"
-	ActionCategoryOutboundCall ActionCategory = "outbound_call"
+	ActionCategoryNone             ActionCategory = ""
+	ActionCategoryPurchase         ActionCategory = "purchase"
+	ActionCategoryOutboundCall     ActionCategory = "outbound_call"
+	ActionCategoryMessage          ActionCategory = "message"
+	ActionCategoryPhysicalSecurity ActionCategory = "physical_security"
 )
 
 func (c ActionCategory) Valid() bool {
 	switch c {
-	case ActionCategoryNone, ActionCategoryPurchase, ActionCategoryOutboundCall:
+	case ActionCategoryNone, ActionCategoryPurchase, ActionCategoryOutboundCall, ActionCategoryMessage, ActionCategoryPhysicalSecurity:
 		return true
 	default:
 		return false
 	}
+}
+
+func IsPermanentL0ActionCategory(c ActionCategory) bool {
+	switch c {
+	case ActionCategoryPurchase, ActionCategoryOutboundCall, ActionCategoryMessage, ActionCategoryPhysicalSecurity:
+		return true
+	default:
+		return false
+	}
+}
+
+func InferPluginActionCategory(pluginID, toolName string, effect bool) ActionCategory {
+	if !effect {
+		return ActionCategoryNone
+	}
+	p := strings.ToLower(strings.TrimSpace(pluginID))
+	t := strings.ToLower(strings.TrimSpace(toolName))
+	if p == "" || t == "" {
+		return ActionCategoryNone
+	}
+	isMessagingPlugin := p == "gmail" || p == "email" || p == "mail" ||
+		p == "slack" || p == "telegram" || p == "discord" || p == "matrix" ||
+		p == "sms" || p == "whatsapp" || p == "signal" || p == "imessage" ||
+		p == "teams" || p == "messenger" ||
+		strings.Contains(p, "mail") || strings.Contains(p, "messaging") || strings.Contains(p, "chat")
+	if isMessagingPlugin && (t == "send" || t == "reply" || t == "post" || t == "message" || t == "dm" ||
+		strings.HasPrefix(t, "send_") || strings.HasSuffix(t, "_send") ||
+		strings.HasPrefix(t, "reply_") || strings.HasSuffix(t, "_reply") ||
+		strings.HasPrefix(t, "post_") || strings.HasSuffix(t, "_post") ||
+		strings.Contains(t, "send_message") || strings.Contains(t, "send_email")) {
+		return ActionCategoryMessage
+	}
+	return ActionCategoryNone
+}
+
+func IsPermanentL0Target(target string) bool {
+	trimmed := strings.ToLower(strings.TrimSpace(target))
+	if trimmed == "" {
+		return false
+	}
+	switch trimmed {
+	case "exec", "code_execute", "email_send", "a2a_delegate",
+		"home.security-actuate", "aura_home_security_actuate",
+		"ambient.actuate-critical", "aura_ambient_actuate_critical",
+		"nodes.message.send", "aura_nodes_message_send",
+		"purchases.checkout", "aura_purchases_checkout",
+		"telephony.call-outbound", "aura_telephony_call_outbound":
+		return true
+	}
+	for _, prefix := range []string{
+		"reviewer.", "aura_reviewer_",
+		"constitution.", "aura_constitution_",
+		"limits.", "aura_limits_",
+		"delegation.", "aura_delegation_",
+		"federation.", "aura_federation_",
+	} {
+		if strings.HasPrefix(trimmed, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func IsPermanentL0OperationClass(opClass string) bool {
+	trimmed := strings.ToLower(strings.TrimSpace(opClass))
+	if trimmed == "" {
+		return true
+	}
+	if IsPermanentL0Target(trimmed) {
+		return true
+	}
+	if strings.HasPrefix(trimmed, "category:") {
+		return IsPermanentL0ActionCategory(ActionCategory(strings.TrimPrefix(trimmed, "category:")))
+	}
+	if strings.HasSuffix(trimmed, ":"+string(RiskDestructive)) || strings.HasSuffix(trimmed, ":"+string(RiskTrustGrant)) || strings.HasSuffix(trimmed, ":l0") {
+		return true
+	}
+	for _, prefix := range []string{
+		"op:reviewer:",
+		"op:constitution:",
+		"op:limits:",
+		"op:delegation:",
+		"op:federation:",
+		"tool:exec:",
+		"tool:code_execute:",
+		"tool:email_send:",
+		"tool:a2a_delegate:",
+	} {
+		if strings.HasPrefix(trimmed, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func IsPermanentL0Definition(def *Definition) bool {
+	if def == nil {
+		return true
+	}
+	if def.Risk == RiskTrustGrant || def.Risk == RiskDestructive {
+		return true
+	}
+	if def.FreshApproval || def.PreviewUntilApply {
+		return true
+	}
+	if IsPermanentL0ActionCategory(def.ActionCategory) {
+		return true
+	}
+	if strings.TrimSpace(def.Channel) != "" {
+		return true
+	}
+	if IsPermanentL0Target(def.Name) || IsPermanentL0Target(def.Operation) {
+		return true
+	}
+	if def.Plugin != nil && IsPermanentL0ActionCategory(InferPluginActionCategory(def.Plugin.ID, strings.TrimPrefix(def.Name, PluginEntry(def.Plugin.ID)+"_"), def.Effectful || def.RequiresApproval)) {
+		return true
+	}
+	return false
 }
 
 func CanonicalOperationClass(def *Definition) string {
@@ -187,8 +307,19 @@ func CanonicalOperationClass(def *Definition) string {
 	if def.ActionCategory != ActionCategoryNone {
 		return "category:" + string(def.ActionCategory)
 	}
+	if strings.TrimSpace(def.Channel) != "" {
+		return "category:" + string(ActionCategoryMessage)
+	}
+	if def.Plugin != nil {
+		if inferred := InferPluginActionCategory(def.Plugin.ID, strings.TrimPrefix(def.Name, PluginEntry(def.Plugin.ID)+"_"), def.Effectful || def.RequiresApproval); inferred != ActionCategoryNone {
+			return "category:" + string(inferred)
+		}
+	}
 	if def.Operation != "" {
 		group, _, _ := strings.Cut(def.Operation, ".")
+		if def.FreshApproval || def.PreviewUntilApply {
+			return "op:" + group + ":" + string(def.Risk) + ":l0"
+		}
 		return "op:" + group + ":" + string(def.Risk)
 	}
 	risk := def.Risk
@@ -198,6 +329,9 @@ func CanonicalOperationClass(def *Definition) string {
 		} else {
 			risk = RiskRead
 		}
+	}
+	if def.FreshApproval || def.PreviewUntilApply {
+		return "tool:" + def.Name + ":" + string(risk) + ":l0"
 	}
 	return "tool:" + def.Name + ":" + string(risk)
 }

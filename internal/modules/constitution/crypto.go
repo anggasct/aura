@@ -151,7 +151,6 @@ func (ecdsaP256Provider) Verify(publicKey, message, signature []byte) error {
 	if ecdsa.VerifyASN1(pub, digest[:], signature) {
 		return nil
 	}
-	// Support IEEE P1363 raw r||s 64-byte signatures from hardware enclaves.
 	if len(signature) == 64 {
 		r := new(big.Int).SetBytes(signature[:32])
 		s := new(big.Int).SetBytes(signature[32:])
@@ -489,8 +488,6 @@ func (k *KeyStore) AllKeyIDs() []string {
 	return ids
 }
 
-// CanonicalJSON encodes v according to RFC 8785 (JCS): UTF-16 code-unit key
-// ordering, minimal number formatting, and no insignificant whitespace.
 func CanonicalJSON(v any) ([]byte, error) {
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -613,8 +610,6 @@ func writeJCSString(buf *bytes.Buffer, s string) error {
 	return nil
 }
 
-// formatJCSFloat formats IEEE-754 floats according to RFC 8785 §3.2.2.3
-// (ECMAScript Number::toString).
 func formatJCSFloat(f float64) string {
 	if f == 0 {
 		return "0"
@@ -624,7 +619,6 @@ func formatJCSFloat(f float64) string {
 		return strconv.FormatFloat(f, 'f', -1, 64)
 	}
 	s := strconv.FormatFloat(f, 'e', -1, 64)
-	// Strip leading zero from 2-digit exponent if RFC 8785 expects minimal exponent (e.g. e+07 -> e+7).
 	if idx := strings.IndexByte(s, 'e'); idx != -1 && idx+2 < len(s) {
 		sign := s[idx+1]
 		expDigits := strings.TrimLeft(s[idx+2:], "0")
@@ -685,6 +679,16 @@ func writeFileAtomic0600(path string, data []byte) error {
 	}
 	cleanup = false
 	return nil
+}
+
+func PendingChangeSigningPayload(ownerID string, baseVersion int, proposedSHA256, effectiveAt string) ([]byte, error) {
+	return CanonicalJSON(map[string]any{
+		"domain":          "constitution.pending.v1",
+		"owner_id":        ownerID,
+		"base_version":    baseVersion,
+		"proposed_sha256": proposedSHA256,
+		"effective_at":    effectiveAt,
+	})
 }
 
 func ConstitutionSigningPayload(ownerID string, version int, prevSHA256, docSHA256 string) ([]byte, error) {
