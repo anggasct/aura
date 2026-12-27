@@ -290,6 +290,9 @@ func (s *PeerGrantService) CreateGrant(ctx context.Context, ownerID string, req 
 	if peer.Status == PeerStatusRevoked {
 		return PeerGrant{}, fault.New(ErrorCodePeerNotApproved, "revoked peer cannot receive new grants")
 	}
+	if strings.TrimSpace(peer.VerifiedOrigin) == "" || strings.TrimSpace(peer.PinnedPubKeyAlg) == "" || strings.TrimSpace(peer.PinnedPubKeyB64) == "" {
+		return PeerGrant{}, errInvalidArgument("peer must have verified_origin and pinned public key before granting rights")
+	}
 	now := s.now().UTC()
 	if peer.Status == PeerStatusQuarantined {
 		if err := s.store.ApprovePeer(ctx, peer.ID, scopes, now); err != nil {
@@ -298,15 +301,18 @@ func (s *PeerGrantService) CreateGrant(ctx context.Context, ownerID string, req 
 	}
 	expiresAt := now.Add(ttl)
 	grant := PeerGrant{
-		ID:        "apg_" + strings.ToLower(rand.Text()),
-		OwnerID:   ownerID,
-		PeerID:    peer.ID,
-		Scopes:    scopes,
-		Sentence:  RenderPeerGrantSentence(peer.Name, scopes, expiresAt),
-		Depth:     0,
-		ExpiresAt: expiresAt,
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:              "apg_" + strings.ToLower(rand.Text()),
+		OwnerID:         ownerID,
+		PeerID:          peer.ID,
+		VerifiedOrigin:  peer.VerifiedOrigin,
+		PinnedPubKeyAlg: peer.PinnedPubKeyAlg,
+		PinnedPubKeyB64: peer.PinnedPubKeyB64,
+		Scopes:          scopes,
+		Sentence:        RenderPeerGrantSentence(peer.Name, scopes, expiresAt),
+		Depth:           0,
+		ExpiresAt:       expiresAt,
+		CreatedAt:       now,
+		UpdatedAt:       now,
 	}
 	if err := s.store.CreatePeerGrant(ctx, &grant); err != nil {
 		return PeerGrant{}, err
@@ -461,6 +467,11 @@ func (s *PeerGrantService) ExchangePeerAssertion(ctx context.Context, req *PeerT
 	}
 	if grant.PeerID != peer.ID || grant.OwnerID != peer.OwnerID {
 		return PeerMintedToken{}, fault.New(ErrorCodeScopeDenied, "grant does not belong to peer")
+	}
+	if grant.VerifiedOrigin != peer.VerifiedOrigin ||
+		grant.PinnedPubKeyAlg != peer.PinnedPubKeyAlg ||
+		grant.PinnedPubKeyB64 != peer.PinnedPubKeyB64 {
+		return PeerMintedToken{}, fault.New(ErrorCodeAssertionInvalid, "peer identity or pinned public key no longer matches grant")
 	}
 	if grant.RevokedAt != "" {
 		return PeerMintedToken{}, fault.New(ErrorCodeGrantRevoked, "peer grant has been revoked")

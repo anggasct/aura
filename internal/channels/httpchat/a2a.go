@@ -157,8 +157,17 @@ func serveA2ATokenExchange(w http.ResponseWriter, r *http.Request, exchanger A2A
 	resp, err := exchanger.ExchangePeerAssertion(r.Context(), &req)
 	if err != nil {
 		w.Header().Set("Cache-Control", "no-store")
-		writeJSONStatus(w, http.StatusUnauthorized, map[string]any{
-			"error": map[string]any{"code": "a2a_token_exchange_failed", "message": err.Error()},
+		status := http.StatusUnauthorized
+		errCode := "a2a_token_exchange_failed"
+		if code, ok := fault.CodeString(err); ok {
+			switch code {
+			case "a2a_peer_not_approved", "scope_denied", "a2a_grant_revoked":
+				status = http.StatusForbidden
+				errCode = code
+			}
+		}
+		writeJSONStatus(w, status, map[string]any{
+			"error": map[string]any{"code": errCode, "message": err.Error()},
 		})
 		return
 	}
@@ -722,6 +731,12 @@ func (t *A2ATransport) handleScopedCalendarFreeBusy(w http.ResponseWriter, r *ht
 	ownerID := cmp.Or(strings.TrimSpace(caller.ID), principal.OwnerID)
 	slots, err := t.scopedData.CalendarFreeBusy(r.Context(), ownerID, from, to)
 	if err != nil {
+		if fault.HasCode(err, ErrorCodeCalendarNotConfigured) {
+			writeJSONStatus(w, http.StatusServiceUnavailable, map[string]any{
+				"error": map[string]any{"code": string(ErrorCodeCalendarNotConfigured), "message": err.Error()},
+			})
+			return
+		}
 		writeError(w, &errInternal)
 		return
 	}

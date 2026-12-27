@@ -24,6 +24,7 @@ type ModuleDeps struct {
 	PurchaseSpend     PurchaseSpendResolver
 	LimitModel        LimitModelPort
 	LimitsNotifier    LimitsAlertNotifier
+	PermanentL0Check  func(opClass string) bool
 	OnActivate        func(ctx context.Context) error
 	OnChange          func(ctx context.Context)
 	TimelockDelay     time.Duration
@@ -87,6 +88,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 		PurchaseSpend:     deps.PurchaseSpend,
 		LimitModel:        deps.LimitModel,
 		LimitsNotifier:    deps.LimitsNotifier,
+		PermanentL0Check:  deps.PermanentL0Check,
 		OnActivate:        deps.OnActivate,
 		OnChange:          deps.OnChange,
 		TimelockDelay:     deps.TimelockDelay,

@@ -149,17 +149,17 @@ func (h *Handler) routeReviewer(w http.ResponseWriter, r *http.Request, dev *app
 		}
 		h.handleReviewerOverview(w, r)
 	case rest == "pause" && r.Method == http.MethodPost:
-		if !requireAnyCap(w, dev, appdevice.CapabilityApprovals, appdevice.CapabilityConfigAdmin) {
+		if !requireOwnerDevice(w, dev) || !requireAnyCap(w, dev, appdevice.CapabilityApprovals, appdevice.CapabilityConfigAdmin) {
 			return
 		}
 		h.handleReviewerPause(w, r, dev)
 	case rest == "resume/challenge" && r.Method == http.MethodPost:
-		if !requireAnyCap(w, dev, appdevice.CapabilityApprovals, appdevice.CapabilityConfigAdmin) {
+		if !requireOwnerDevice(w, dev) || !requireCap(w, dev, appdevice.CapabilityConfigAdmin) {
 			return
 		}
 		h.handleReviewerResumeChallenge(w, dev)
 	case rest == "resume" && r.Method == http.MethodPost:
-		if !requireAnyCap(w, dev, appdevice.CapabilityApprovals, appdevice.CapabilityConfigAdmin) {
+		if !requireOwnerDevice(w, dev) || !requireCap(w, dev, appdevice.CapabilityConfigAdmin) {
 			return
 		}
 		h.handleReviewerResume(w, r, dev)
@@ -169,7 +169,7 @@ func (h *Handler) routeReviewer(w http.ResponseWriter, r *http.Request, dev *app
 		}
 		h.handleReviewerRuleCreate(w, r, dev)
 	case strings.HasPrefix(rest, "rules/") && strings.HasSuffix(rest, "/undo") && r.Method == http.MethodPost:
-		if !requireAnyCap(w, dev, appdevice.CapabilityApprovals, appdevice.CapabilityConfigAdmin) {
+		if !requireOwnerDevice(w, dev) || !requireAnyCap(w, dev, appdevice.CapabilityApprovals, appdevice.CapabilityConfigAdmin) {
 			return
 		}
 		ruleID := strings.TrimSuffix(strings.TrimPrefix(rest, "rules/"), "/undo")
@@ -209,7 +209,7 @@ func (h *Handler) routeReviewer(w http.ResponseWriter, r *http.Request, dev *app
 		}
 		h.handleReviewerSuggestionAccept(w, r, dev, sugID)
 	case strings.HasPrefix(rest, "suggestions/") && strings.HasSuffix(rest, "/dismiss") && r.Method == http.MethodPost:
-		if !requireAnyCap(w, dev, appdevice.CapabilityApprovals, appdevice.CapabilityConfigAdmin) {
+		if !requireOwnerDevice(w, dev) || !requireAnyCap(w, dev, appdevice.CapabilityApprovals, appdevice.CapabilityConfigAdmin) {
 			return
 		}
 		sugID := strings.TrimSuffix(strings.TrimPrefix(rest, "suggestions/"), "/dismiss")

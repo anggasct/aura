@@ -20,10 +20,11 @@ CREATE TABLE constitution_pending_change (
     signer_key_id     TEXT NOT NULL CHECK (length(trim(signer_key_id)) > 0),
     signature_b64     TEXT NOT NULL CHECK (length(trim(signature_b64)) > 0),
     effective_at      TEXT NOT NULL CHECK (length(trim(effective_at)) > 0),
-    status            TEXT NOT NULL CHECK (status IN ('pending','promoted','cancelled')),
+    status            TEXT NOT NULL CHECK (status IN ('pending','promoted','cancelled','superseded')),
     cancelled_by      TEXT NOT NULL DEFAULT '',
     cancelled_at      TEXT NOT NULL DEFAULT '',
     promoted_version  INTEGER NOT NULL DEFAULT 0 CHECK (promoted_version >= 0),
+    superseded_reason TEXT NOT NULL DEFAULT '',
     created_at        TEXT NOT NULL CHECK (length(trim(created_at)) > 0),
     updated_at        TEXT NOT NULL CHECK (length(trim(updated_at)) > 0)
 );

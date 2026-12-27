@@ -254,7 +254,7 @@ func IsPermanentL0OperationClass(opClass string) bool {
 	if strings.HasPrefix(trimmed, "category:") {
 		return IsPermanentL0ActionCategory(ActionCategory(strings.TrimPrefix(trimmed, "category:")))
 	}
-	if strings.HasSuffix(trimmed, ":"+string(RiskDestructive)) || strings.HasSuffix(trimmed, ":"+string(RiskTrustGrant)) {
+	if strings.HasSuffix(trimmed, ":"+string(RiskDestructive)) || strings.HasSuffix(trimmed, ":"+string(RiskTrustGrant)) || strings.HasSuffix(trimmed, ":l0") {
 		return true
 	}
 	for _, prefix := range []string{
@@ -307,8 +307,19 @@ func CanonicalOperationClass(def *Definition) string {
 	if def.ActionCategory != ActionCategoryNone {
 		return "category:" + string(def.ActionCategory)
 	}
+	if strings.TrimSpace(def.Channel) != "" {
+		return "category:" + string(ActionCategoryMessage)
+	}
+	if def.Plugin != nil {
+		if inferred := InferPluginActionCategory(def.Plugin.ID, strings.TrimPrefix(def.Name, PluginEntry(def.Plugin.ID)+"_"), def.Effectful || def.RequiresApproval); inferred != ActionCategoryNone {
+			return "category:" + string(inferred)
+		}
+	}
 	if def.Operation != "" {
 		group, _, _ := strings.Cut(def.Operation, ".")
+		if def.FreshApproval || def.PreviewUntilApply {
+			return "op:" + group + ":" + string(def.Risk) + ":l0"
+		}
 		return "op:" + group + ":" + string(def.Risk)
 	}
 	risk := def.Risk
@@ -318,6 +329,9 @@ func CanonicalOperationClass(def *Definition) string {
 		} else {
 			risk = RiskRead
 		}
+	}
+	if def.FreshApproval || def.PreviewUntilApply {
+		return "tool:" + def.Name + ":" + string(risk) + ":l0"
 	}
 	return "tool:" + def.Name + ":" + string(risk)
 }

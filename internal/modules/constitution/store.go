@@ -94,29 +94,31 @@ type EstatePolicyRecord struct {
 }
 
 const (
-	PendingStatusPending   = "pending"
-	PendingStatusPromoted  = "promoted"
-	PendingStatusCancelled = "cancelled"
+	PendingStatusPending    = "pending"
+	PendingStatusPromoted   = "promoted"
+	PendingStatusCancelled  = "cancelled"
+	PendingStatusSuperseded = "superseded"
 )
 
 type PendingChangeRecord struct {
-	ID              string `json:"id"`
-	OwnerID         string `json:"owner_id"`
-	BaseVersion     int    `json:"base_version"`
-	ProposedJSON    string `json:"proposed_json"`
-	ProposedSHA256  string `json:"proposed_sha256"`
-	ChangeKind      string `json:"change_kind"`
-	Summary         string `json:"summary"`
-	SigAlg          string `json:"sig_alg"`
-	SignerKeyID     string `json:"signer_key_id"`
-	SignatureB64    string `json:"signature_b64"`
-	EffectiveAt     string `json:"effective_at"`
-	Status          string `json:"status"`
-	CancelledBy     string `json:"cancelled_by,omitempty"`
-	CancelledAt     string `json:"cancelled_at,omitempty"`
-	PromotedVersion int    `json:"promoted_version,omitempty"`
-	CreatedAt       string `json:"created_at"`
-	UpdatedAt       string `json:"updated_at"`
+	ID               string `json:"id"`
+	OwnerID          string `json:"owner_id"`
+	BaseVersion      int    `json:"base_version"`
+	ProposedJSON     string `json:"proposed_json"`
+	ProposedSHA256   string `json:"proposed_sha256"`
+	ChangeKind       string `json:"change_kind"`
+	Summary          string `json:"summary"`
+	SigAlg           string `json:"sig_alg"`
+	SignerKeyID      string `json:"signer_key_id"`
+	SignatureB64     string `json:"signature_b64"`
+	EffectiveAt      string `json:"effective_at"`
+	Status           string `json:"status"`
+	CancelledBy      string `json:"cancelled_by,omitempty"`
+	CancelledAt      string `json:"cancelled_at,omitempty"`
+	PromotedVersion  int    `json:"promoted_version,omitempty"`
+	SupersededReason string `json:"superseded_reason,omitempty"`
+	CreatedAt        string `json:"created_at"`
+	UpdatedAt        string `json:"updated_at"`
 }
 
 type SQLiteStore struct {
@@ -562,11 +564,11 @@ func (s *SQLiteStore) InsertPendingChange(ctx context.Context, rec *PendingChang
 		INSERT INTO constitution_pending_change (
 			id, owner_id, base_version, proposed_json, proposed_sha256, change_kind,
 			summary, sig_alg, signer_key_id, signature_b64, effective_at,
-			status, cancelled_by, cancelled_at, promoted_version, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			status, cancelled_by, cancelled_at, promoted_version, superseded_reason, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, rec.ID, rec.OwnerID, rec.BaseVersion, rec.ProposedJSON, rec.ProposedSHA256, rec.ChangeKind,
 		rec.Summary, rec.SigAlg, rec.SignerKeyID, rec.SignatureB64, rec.EffectiveAt,
-		rec.Status, rec.CancelledBy, rec.CancelledAt, rec.PromotedVersion, rec.CreatedAt, rec.UpdatedAt)
+		rec.Status, rec.CancelledBy, rec.CancelledAt, rec.PromotedVersion, rec.SupersededReason, rec.CreatedAt, rec.UpdatedAt)
 	if err != nil {
 		return classifyStorageError(err, "insert pending constitution change")
 	}
@@ -578,7 +580,7 @@ func scanPendingChange(scanner interface{ Scan(dest ...any) error }) (PendingCha
 	err := scanner.Scan(
 		&rec.ID, &rec.OwnerID, &rec.BaseVersion, &rec.ProposedJSON, &rec.ProposedSHA256, &rec.ChangeKind,
 		&rec.Summary, &rec.SigAlg, &rec.SignerKeyID, &rec.SignatureB64, &rec.EffectiveAt,
-		&rec.Status, &rec.CancelledBy, &rec.CancelledAt, &rec.PromotedVersion, &rec.CreatedAt, &rec.UpdatedAt,
+		&rec.Status, &rec.CancelledBy, &rec.CancelledAt, &rec.PromotedVersion, &rec.SupersededReason, &rec.CreatedAt, &rec.UpdatedAt,
 	)
 	return rec, err
 }
@@ -587,7 +589,7 @@ func (s *SQLiteStore) GetPendingChange(ctx context.Context, id string) (PendingC
 	row := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
 		SELECT id, owner_id, base_version, proposed_json, proposed_sha256, change_kind,
 		       summary, sig_alg, signer_key_id, signature_b64, effective_at,
-		       status, cancelled_by, cancelled_at, promoted_version, created_at, updated_at
+		       status, cancelled_by, cancelled_at, promoted_version, superseded_reason, created_at, updated_at
 		FROM constitution_pending_change
 		WHERE id = ?
 	`, id)
@@ -605,7 +607,7 @@ func (s *SQLiteStore) GetActivePendingChange(ctx context.Context, ownerID string
 	row := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
 		SELECT id, owner_id, base_version, proposed_json, proposed_sha256, change_kind,
 		       summary, sig_alg, signer_key_id, signature_b64, effective_at,
-		       status, cancelled_by, cancelled_at, promoted_version, created_at, updated_at
+		       status, cancelled_by, cancelled_at, promoted_version, superseded_reason, created_at, updated_at
 		FROM constitution_pending_change
 		WHERE owner_id = ? AND status = 'pending'
 		ORDER BY created_at DESC
@@ -625,7 +627,7 @@ func (s *SQLiteStore) ListPendingChanges(ctx context.Context, ownerID string) ([
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
 		SELECT id, owner_id, base_version, proposed_json, proposed_sha256, change_kind,
 		       summary, sig_alg, signer_key_id, signature_b64, effective_at,
-		       status, cancelled_by, cancelled_at, promoted_version, created_at, updated_at
+		       status, cancelled_by, cancelled_at, promoted_version, superseded_reason, created_at, updated_at
 		FROM constitution_pending_change
 		WHERE owner_id = ?
 		ORDER BY created_at DESC
@@ -695,6 +697,22 @@ func (s *SQLiteStore) MarkPendingPromoted(ctx context.Context, id string, promot
 	`, promotedVersion, updatedAt, id)
 	if err != nil {
 		return classifyStorageError(err, "mark pending constitution change promoted")
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return errorf(ErrorCodeConflict, "pending change %q is no longer pending", id)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) MarkPendingSuperseded(ctx context.Context, id, reason, updatedAt string) error {
+	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE constitution_pending_change
+		SET status = 'superseded', superseded_reason = ?, updated_at = ?
+		WHERE id = ? AND status = 'pending'
+	`, reason, updatedAt, id)
+	if err != nil {
+		return classifyStorageError(err, "mark pending constitution change superseded")
 	}
 	n, _ := res.RowsAffected()
 	if n == 0 {

@@ -2,6 +2,7 @@ package purchases_test
 
 import (
 	"context"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -203,5 +204,24 @@ func TestPurchasesConstitutionCeilingAndPostSettlementAnomalySweep(t *testing.T)
 	}
 	if flagged2 != 0 {
 		t.Fatalf("second sweep re-flagged %d already-handled orders, want 0", flagged2)
+	}
+
+	issuer.mu.Lock()
+	issuer.txsByCard[cardWarn] = []purchases.CardTransaction{
+		{ExternalTxID: "tx_neg", ExternalCardID: cardWarn, AmountMinor: -100, Currency: "USD", Status: purchases.TxStatusSettled, OccurredAt: clock.Now()},
+	}
+	issuer.mu.Unlock()
+	if _, err := svc.ReconcileOrder(ctx, "owner", ordWarn.ID); !fault.HasCode(err, purchases.ErrorCodeCheckoutFailed) {
+		t.Fatalf("ReconcileOrder negative amount = %v, want %s", err, purchases.ErrorCodeCheckoutFailed)
+	}
+
+	issuer.mu.Lock()
+	issuer.txsByCard[cardWarn] = []purchases.CardTransaction{
+		{ExternalTxID: "tx_ov1", ExternalCardID: cardWarn, AmountMinor: math.MaxInt64 - 10, Currency: "USD", Status: purchases.TxStatusSettled, OccurredAt: clock.Now()},
+		{ExternalTxID: "tx_ov2", ExternalCardID: cardWarn, AmountMinor: 100, Currency: "USD", Status: purchases.TxStatusSettled, OccurredAt: clock.Now()},
+	}
+	issuer.mu.Unlock()
+	if _, err := svc.ReconcileOrder(ctx, "owner", ordWarn.ID); !fault.HasCode(err, purchases.ErrorCodeCheckoutFailed) {
+		t.Fatalf("ReconcileOrder overflow amount = %v, want %s", err, purchases.ErrorCodeCheckoutFailed)
 	}
 }

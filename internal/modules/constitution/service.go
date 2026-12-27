@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/tools"
 )
 
@@ -64,6 +65,7 @@ type PurchaseSpendResolver interface {
 type LimitsAlertNotifier interface {
 	NotifyPendingLoosening(ctx context.Context, ownerID string, rec *PendingChangeRecord) error
 	NotifyPendingPromoted(ctx context.Context, ownerID string, rec *PendingChangeRecord, version int) error
+	NotifyPendingSuperseded(ctx context.Context, ownerID string, rec *PendingChangeRecord, reason string) error
 	NotifyImmediateOverride(ctx context.Context, ownerID string, res *SetResult, summary string) error
 }
 
@@ -82,6 +84,7 @@ type ServiceDeps struct {
 	PurchaseSpend     PurchaseSpendResolver
 	LimitModel        LimitModelPort
 	LimitsNotifier    LimitsAlertNotifier
+	PermanentL0Check  func(opClass string) bool
 	OnActivate        func(ctx context.Context) error
 	OnChange          func(ctx context.Context)
 	TimelockDelay     time.Duration
@@ -104,6 +107,7 @@ type Service struct {
 	purchaseSpend     PurchaseSpendResolver
 	limitModel        LimitModelPort
 	limitsNotifier    LimitsAlertNotifier
+	permanentL0Check  func(opClass string) bool
 	onActivate        func(ctx context.Context) error
 	onChange          func(ctx context.Context)
 	timelockDelay     time.Duration
@@ -173,6 +177,7 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		purchaseSpend:     deps.PurchaseSpend,
 		limitModel:        deps.LimitModel,
 		limitsNotifier:    deps.LimitsNotifier,
+		permanentL0Check:  deps.PermanentL0Check,
 		onActivate:        deps.OnActivate,
 		onChange:          deps.OnChange,
 		timelockDelay:     timelockDelay,
@@ -235,7 +240,7 @@ func (s *Service) notifyChange(ctx context.Context) {
 }
 
 func (s *Service) activateOnFirstSignedLimit(ctx context.Context, version int) {
-	if s == nil || version != 1 || s.onActivate == nil {
+	if s == nil || version < 1 || s.onActivate == nil {
 		return
 	}
 	if err := s.onActivate(ctx); err != nil {
@@ -571,15 +576,19 @@ func (s *Service) ApplyLimits(ctx context.Context, ownerID string, req *ApplyLim
 			CreatedAt:      nowStr,
 			UpdatedAt:      nowStr,
 		}
-		if err := s.store.InsertPendingChange(ctx, &rec); err != nil {
+		if err := sqlite.RunInTx(ctx, s.store.DB(), func(txCtx context.Context) error {
+			if err := s.store.InsertPendingChange(txCtx, &rec); err != nil {
+				return err
+			}
+			if s.anchor != nil {
+				if err := s.anchor.SetPendingChange(ownerID, rec.ID, rec.EffectiveAt, signerKeyID); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
 			s.mu.Unlock()
 			return ApplyLimitsResult{}, err
-		}
-		if s.anchor != nil {
-			if err := s.anchor.SetPendingChange(ownerID, rec.ID, rec.EffectiveAt, signerKeyID); err != nil {
-				s.mu.Unlock()
-				return ApplyLimitsResult{}, err
-			}
 		}
 		s.mu.Unlock()
 		if s.limitsNotifier != nil {
@@ -681,15 +690,19 @@ func (s *Service) CancelPendingChange(ctx context.Context, ownerID, pendingID, a
 	if strings.TrimSpace(actor) == "" {
 		actor = ownerID
 	}
-	if err := s.store.MarkPendingCancelled(ctx, pendingID, actor, nowStr); err != nil {
+	if err := sqlite.RunInTx(ctx, s.store.DB(), func(txCtx context.Context) error {
+		if err := s.store.MarkPendingCancelled(txCtx, pendingID, actor, nowStr); err != nil {
+			return err
+		}
+		if s.anchor != nil {
+			if err := s.anchor.ClearPendingChange(ownerID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		s.mu.Unlock()
 		return PendingChangeRecord{}, err
-	}
-	if s.anchor != nil {
-		if err := s.anchor.ClearPendingChange(ownerID); err != nil {
-			s.mu.Unlock()
-			return PendingChangeRecord{}, err
-		}
 	}
 	s.mu.Unlock()
 	rec.Status = PendingStatusCancelled
@@ -778,6 +791,39 @@ func (s *Service) PromoteDuePendingChanges(ctx context.Context, ownerID string) 
 			return nil, err
 		}
 	}
+	currentVer := 0
+	if hasPrev {
+		currentVer = prev.Version
+	}
+	nowStr := now.Format(time.RFC3339Nano)
+	if rec.BaseVersion != currentVer {
+		const reason = "superseded_by_newer_version"
+		if err := sqlite.RunInTx(ctx, s.store.DB(), func(txCtx context.Context) error {
+			if err := s.store.MarkPendingSuperseded(txCtx, rec.ID, reason, nowStr); err != nil {
+				return err
+			}
+			if s.anchor != nil {
+				if err := s.anchor.ClearPendingChange(ownerID); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			s.mu.Unlock()
+			return nil, err
+		}
+		s.mu.Unlock()
+		rec.Status = PendingStatusSuperseded
+		rec.SupersededReason = reason
+		rec.UpdatedAt = nowStr
+		if s.limitsNotifier != nil {
+			if nErr := s.limitsNotifier.NotifyPendingSuperseded(ctx, ownerID, &rec, reason); nErr != nil {
+				s.logger.WarnContext(ctx, "notify pending constitution superseded failed", "owner_id", ownerID, "pending_id", rec.ID, "err", nErr)
+			}
+		}
+		s.notifyChange(ctx)
+		return nil, nil
+	}
 	nextVer := 1
 	prevSHA := ""
 	if hasPrev {
@@ -797,7 +843,6 @@ func (s *Service) PromoteDuePendingChanges(ctx context.Context, ownerID string) 
 			return nil, err
 		}
 	}
-	nowStr := now.Format(time.RFC3339Nano)
 	verRec := VersionRecord{
 		OwnerID:           ownerID,
 		Version:           nextVer,
@@ -809,27 +854,28 @@ func (s *Service) PromoteDuePendingChanges(ctx context.Context, ownerID string) 
 		SignatureB64:      sigB64,
 		CreatedAt:         nowStr,
 	}
-	if err := s.store.InsertVersion(ctx, &verRec); err != nil {
-		s.mu.Unlock()
-		return nil, err
-	}
-	if err := s.store.ReplaceAccessCircles(ctx, ownerID, nextVer, doc.Circles); err != nil {
-		s.mu.Unlock()
-		return nil, err
-	}
-	if err := s.store.ReplaceSentences(ctx, ownerID, nextVer, RenderConstitutionSentences(&doc), nowStr); err != nil {
-		s.mu.Unlock()
-		return nil, err
-	}
-	if err := s.store.MarkPendingPromoted(ctx, rec.ID, nextVer, nowStr); err != nil {
-		s.mu.Unlock()
-		return nil, err
-	}
-	if s.anchor != nil {
-		if err := s.anchor.PromoteConstitutionHead(ownerID, nextVer, rec.ProposedSHA256, signerKeyID); err != nil {
-			s.mu.Unlock()
-			return nil, err
+	if err := sqlite.RunInTx(ctx, s.store.DB(), func(txCtx context.Context) error {
+		if err := s.store.InsertVersion(txCtx, &verRec); err != nil {
+			return err
 		}
+		if err := s.store.ReplaceAccessCircles(txCtx, ownerID, nextVer, doc.Circles); err != nil {
+			return err
+		}
+		if err := s.store.ReplaceSentences(txCtx, ownerID, nextVer, RenderConstitutionSentences(&doc), nowStr); err != nil {
+			return err
+		}
+		if err := s.store.MarkPendingPromoted(txCtx, rec.ID, nextVer, nowStr); err != nil {
+			return err
+		}
+		if s.anchor != nil {
+			if err := s.anchor.PromoteConstitutionHead(ownerID, nextVer, rec.ProposedSHA256, signerKeyID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		s.mu.Unlock()
+		return nil, err
 	}
 	s.mu.Unlock()
 	res := SetResult{
@@ -1518,8 +1564,18 @@ func (s *Service) HasActiveConstitution(ctx context.Context, ownerID string) (bo
 	return head.Version > 0, nil
 }
 
+func (s *Service) isPermanentL0OperationClass(opClass string) bool {
+	if opClass == "destructive" || opClass == "trust_grant" || opClass == "tainted_external_sink" || tools.IsPermanentL0OperationClass(opClass) {
+		return true
+	}
+	if s != nil && s.permanentL0Check != nil && s.permanentL0Check(opClass) {
+		return true
+	}
+	return false
+}
+
 func (s *Service) EffectiveTrustLevel(ctx context.Context, ownerID, opClass, risk string, tainted, externalSink bool) (string, error) {
-	if risk == "destructive" || risk == "trust_grant" || (tainted && externalSink) || tools.IsPermanentL0OperationClass(opClass) {
+	if risk == "destructive" || risk == "trust_grant" || (tainted && externalSink) || s.isPermanentL0OperationClass(opClass) {
 		return TrustLevelL0, nil
 	}
 	head, _, err := s.loadVerifiedHead(ctx, ownerID)
@@ -1711,7 +1767,7 @@ func (s *Service) trustPromoteWithAuthority(ctx context.Context, ownerID string,
 		return TrustPromoteResult{}, errorf(ErrorCodeInvalidArgument, "operation_class is required")
 	}
 	opClass := strings.TrimSpace(req.OperationClass)
-	if opClass == "destructive" || opClass == "trust_grant" || opClass == "tainted_external_sink" || tools.IsPermanentL0OperationClass(opClass) {
+	if s.isPermanentL0OperationClass(opClass) {
 		return TrustPromoteResult{}, errorf(ErrorCodeForbidden, "operation class %q is permanently pinned at L0", opClass)
 	}
 	if req.TargetLevel != TrustLevelL1 && req.TargetLevel != TrustLevelL2 {
@@ -2654,6 +2710,11 @@ func validateDocument(doc *OwnerConstitution) error {
 		}
 		if _, err := parseHHMM(w.EndHHMM); err != nil {
 			return errorf(ErrorCodeInvalidArgument, "invalid quiet window end_hhmm %q", w.EndHHMM)
+		}
+		if tz := strings.TrimSpace(w.Timezone); tz != "" {
+			if _, err := time.LoadLocation(tz); err != nil {
+				return errorf(ErrorCodeInvalidArgument, "invalid quiet window timezone %q", tz)
+			}
 		}
 	}
 	for _, c := range doc.Circles {

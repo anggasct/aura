@@ -67,11 +67,16 @@ func TestCatalogPermanentL0Invariants(t *testing.T) {
 		Plugin:           &tools.PluginRef{ID: "slack", Description: "Send an outbound Slack message"},
 	})
 
+	permanentL0Ops := buildPermanentL0OperationSet()
 	constDB := sqlitetest.OpenMigrated(t, constitution.Schema())
 	constMod, err := constitution.New(&constitution.ModuleDeps{
 		Config:   constitution.Config{Enabled: true},
 		DataRoot: t.TempDir(),
 		DB:       constDB,
+		PermanentL0Check: func(opClass string) bool {
+			_, ok := permanentL0Ops[strings.ToLower(strings.TrimSpace(opClass))]
+			return ok
+		},
 	})
 	if err != nil {
 		t.Fatalf("constitution.New: %v", err)
@@ -142,18 +147,16 @@ func TestCatalogPermanentL0Invariants(t *testing.T) {
 			t.Errorf("reviewer.DefinitionTargetInfo(%s / op=%s / cat=%s).Eligible = true, want false", def.Name, def.Operation, def.ActionCategory)
 		}
 
-		if tools.IsPermanentL0ActionCategory(def.ActionCategory) || tools.IsPermanentL0Target(canonical) || tools.IsPermanentL0Target(def.Name) {
-			if _, pErr := constMod.Service().TrustPromoteWithVerifiedOwnerProof(t.Context(), principal.OwnerID, &constitution.TrustPromoteRequest{
-				OperationClass: canonical,
-				TargetLevel:    "L1",
-				ReplayPassed:   true,
-			}); !fault.HasCode(pErr, constitution.ErrorCodeForbidden) {
-				t.Errorf("constitution TrustPromote(%s) = %v, want %s", canonical, pErr, constitution.ErrorCodeForbidden)
-			}
-			lvl, lErr := constMod.Service().EffectiveTrustLevel(t.Context(), principal.OwnerID, canonical, string(def.Risk), false, def.ExternalSink)
-			if lErr != nil || lvl != "L0" {
-				t.Errorf("constitution EffectiveTrustLevel(%s) = (%q, %v), want (L0, nil)", canonical, lvl, lErr)
-			}
+		if _, pErr := constMod.Service().TrustPromoteWithVerifiedOwnerProof(t.Context(), principal.OwnerID, &constitution.TrustPromoteRequest{
+			OperationClass: canonical,
+			TargetLevel:    "L1",
+			ReplayPassed:   true,
+		}); !fault.HasCode(pErr, constitution.ErrorCodeForbidden) {
+			t.Errorf("constitution TrustPromote(%s / def=%s) = %v, want %s", canonical, def.Name, pErr, constitution.ErrorCodeForbidden)
+		}
+		lvl, lErr := constMod.Service().EffectiveTrustLevel(t.Context(), principal.OwnerID, canonical, string(def.Risk), false, def.ExternalSink)
+		if lErr != nil || lvl != "L0" {
+			t.Errorf("constitution EffectiveTrustLevel(%s / def=%s) = (%q, %v), want (L0, nil)", canonical, def.Name, lvl, lErr)
 		}
 	}
 

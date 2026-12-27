@@ -1995,7 +1995,7 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			Method:         http.MethodGet,
 			Path:           "/v1/app/agents",
 			Auth:           "owner_config_admin",
-			ResponseFields: sortedFields("grants", "peers", "tasks"),
+			ResponseFields: sortedFields("a2a_server_enabled", "grants", "peers", "tasks"),
 		},
 		{
 			Method:        http.MethodPost,
@@ -2030,7 +2030,7 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			Path:           "/v1/app/receipts/verify",
 			Auth:           "owner_approvals_or_config_admin",
 			RequestFields:  fieldsOf[VerifyReceiptRequest](),
-			ResponseFields: sortedFields("error", "receipt", "sentence", "verified"),
+			ResponseFields: sortedFields("effect_intent_id", "error", "receipt", "receipt_id", "sentence", "sig_alg", "signer_key_id", "verified"),
 		},
 	}
 

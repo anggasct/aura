@@ -25418,6 +25418,7 @@ func buildConstitutionModule(w *constitutionModuleWiring) (*constitution.Module,
 			return ctrl.PersistConstitutionEnabled(ctx)
 		}
 	}
+	permanentL0Ops := buildPermanentL0OperationSet()
 	return constitution.New(&constitution.ModuleDeps{
 		Config:   w.cfg,
 		DataRoot: dataRoot,
@@ -25437,11 +25438,33 @@ func buildConstitutionModule(w *constitutionModuleWiring) (*constitution.Module,
 		PurchaseSpend:     purchaseSpend,
 		LimitModel:        limitModel,
 		LimitsNotifier:    limitsNotifier,
-		OnActivate:        onActivate,
-		OnChange:          w.onChange,
-		Now:               w.now,
-		Logger:            w.logger,
+		PermanentL0Check: func(opClass string) bool {
+			_, ok := permanentL0Ops[strings.ToLower(strings.TrimSpace(opClass))]
+			return ok
+		},
+		OnActivate: onActivate,
+		OnChange:   w.onChange,
+		Now:        w.now,
+		Logger:     w.logger,
 	})
+}
+
+func buildPermanentL0OperationSet() map[string]struct{} {
+	out := make(map[string]struct{})
+	for _, cat := range operationCatalogs() {
+		for i := range cat.Descriptors {
+			d := &cat.Descriptors[i]
+			if d.Risk == operation.RiskDestructive ||
+				d.Risk == operation.RiskTrustGrant ||
+				d.FreshApproval ||
+				d.Confirmation == operation.ConfirmPreviewUntilApply ||
+				tools.IsPermanentL0ActionCategory(d.ActionCategory) ||
+				tools.IsPermanentL0Target(d.ID) {
+				out[strings.ToLower(strings.TrimSpace(d.ID))] = struct{}{}
+			}
+		}
+	}
+	return out
 }
 
 type lateConstitutionPreGate struct {
@@ -25916,6 +25939,18 @@ func (n *appConstitutionLimitsNotifier) NotifyPendingPromoted(ctx context.Contex
 	return n.dispatch(ctx, ownerID, "limits-promoted-"+rec.ID, rec.ID, title, body, false, "pending_promoted")
 }
 
+func (n *appConstitutionLimitsNotifier) NotifyPendingSuperseded(ctx context.Context, ownerID string, rec *constitution.PendingChangeRecord, reason string) error {
+	if n == nil {
+		return fault.New(constitution.ErrorCodeUnavailable, "constitution limits notifier is nil")
+	}
+	if rec == nil {
+		return nil
+	}
+	title := "Scheduled limit relaxation was superseded"
+	body := fmt.Sprintf("Pending change %s was not applied because a newer limit version was saved first (%s).", rec.ID, cmp.Or(strings.TrimSpace(reason), "superseded_by_newer_version"))
+	return n.dispatch(ctx, ownerID, "limits-superseded-"+rec.ID, rec.ID, title, body, false, "pending_superseded")
+}
+
 func (n *appConstitutionLimitsNotifier) NotifyImmediateOverride(ctx context.Context, ownerID string, res *constitution.SetResult, summary string) error {
 	if n == nil {
 		return fault.New(constitution.ErrorCodeUnavailable, "constitution limits notifier is nil")
@@ -26059,6 +26094,8 @@ func (a *appAgentsServiceAdapter) Overview(ctx context.Context, ownerID string) 
 		Grants []federation.PeerGrant `json:"grants"`
 	}
 	var outPeers []peerWithGrants
+	var outGrants []federation.PeerGrant
+	var outTasks []federation.Task
 	if a.fed != nil && a.fed.Store() != nil {
 		peers, err := a.fed.Store().ListPeers(ctx, ownerID)
 		if err != nil {
@@ -26068,6 +26105,12 @@ func (a *appAgentsServiceAdapter) Overview(ctx context.Context, ownerID string) 
 		if err != nil {
 			return nil, err
 		}
+		tasks, err := a.fed.Store().ListTasks(ctx, ownerID, 50)
+		if err != nil {
+			return nil, err
+		}
+		outGrants = grants
+		outTasks = tasks
 		byPeer := make(map[string][]federation.PeerGrant)
 		for i := range grants {
 			byPeer[grants[i].PeerID] = append(byPeer[grants[i].PeerID], grants[i])
@@ -26086,12 +26129,22 @@ func (a *appAgentsServiceAdapter) Overview(ctx context.Context, ownerID string) 
 	if outPeers == nil {
 		outPeers = []peerWithGrants{}
 	}
+	if outGrants == nil {
+		outGrants = []federation.PeerGrant{}
+	}
+	if outTasks == nil {
+		outTasks = []federation.Task{}
+	}
 	return json.Marshal(struct {
-		A2AServerEnabled bool             `json:"a2a_server_enabled"`
-		Peers            []peerWithGrants `json:"peers"`
+		A2AServerEnabled bool                   `json:"a2a_server_enabled"`
+		Peers            []peerWithGrants       `json:"peers"`
+		Grants           []federation.PeerGrant `json:"grants"`
+		Tasks            []federation.Task      `json:"tasks"`
 	}{
 		A2AServerEnabled: a.a2aServerEnabled,
 		Peers:            outPeers,
+		Grants:           outGrants,
+		Tasks:            outTasks,
 	})
 }
 
@@ -26232,15 +26285,24 @@ func (a *appAgentsServiceAdapter) VerifyReceipt(ctx context.Context, ownerID str
 	if verifyErr != nil {
 		errMsg = verifyErr.Error()
 	}
+	actor := "Aura"
+	if len(receipt.ActorChain) > 0 {
+		actor = strings.Join(receipt.ActorChain, " -> ")
+	}
+	sentence := fmt.Sprintf("Action %s by %s settled (%s) on %s.", receipt.EffectIntentID, actor, receipt.Outcome, receipt.SettledAt.UTC().Format("2006-01-02 15:04 UTC"))
 	return json.Marshal(struct {
-		Verified       bool   `json:"verified"`
-		ReceiptID      string `json:"receipt_id"`
-		EffectIntentID string `json:"effect_intent_id"`
-		SignerKeyID    string `json:"signer_key_id"`
-		SigAlg         string `json:"sig_alg"`
-		Error          string `json:"error,omitempty"`
+		Verified       bool                             `json:"verified"`
+		Receipt        platformdelegation.ActionReceipt `json:"receipt"`
+		Sentence       string                           `json:"sentence"`
+		ReceiptID      string                           `json:"receipt_id"`
+		EffectIntentID string                           `json:"effect_intent_id"`
+		SignerKeyID    string                           `json:"signer_key_id"`
+		SigAlg         string                           `json:"sig_alg"`
+		Error          string                           `json:"error,omitempty"`
 	}{
 		Verified:       verifyErr == nil,
+		Receipt:        receipt,
+		Sentence:       sentence,
 		ReceiptID:      receipt.ID,
 		EffectIntentID: receipt.EffectIntentID,
 		SignerKeyID:    receipt.SignerKeyID,
@@ -26439,7 +26501,7 @@ func (a *appA2AScopedDataAdapter) ReadView(ctx context.Context, ownerID, viewID 
 }
 
 func (a *appA2AScopedDataAdapter) CalendarFreeBusy(_ context.Context, _ string, _, _ time.Time) ([]httpchat.A2AFreeBusySlot, error) {
-	return []httpchat.A2AFreeBusySlot{}, nil
+	return nil, fault.New(httpchat.ErrorCodeCalendarNotConfigured, "calendar free/busy provider is not configured")
 }
 
 func (a *appA2AScopedDataAdapter) LeaveInboxMessage(ctx context.Context, req *httpchat.A2ALeaveMessageRequest) (string, error) {

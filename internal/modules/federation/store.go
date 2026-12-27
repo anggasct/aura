@@ -53,34 +53,37 @@ type Peer struct {
 }
 
 type PeerGrant struct {
-	ID        string    `json:"id"`
-	OwnerID   string    `json:"owner_id"`
-	PeerID    string    `json:"peer_id"`
-	Scopes    []string  `json:"scopes"`
-	Sentence  string    `json:"sentence"`
-	Depth     int       `json:"depth"`
-	ExpiresAt time.Time `json:"expires_at"`
-	RevokedAt string    `json:"revoked_at,omitempty"`
-	RevokedBy string    `json:"revoked_by,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID              string    `json:"id"`
+	OwnerID         string    `json:"owner_id"`
+	PeerID          string    `json:"peer_id"`
+	VerifiedOrigin  string    `json:"verified_origin"`
+	PinnedPubKeyAlg string    `json:"pinned_pubkey_alg"`
+	PinnedPubKeyB64 string    `json:"pinned_pubkey_b64"`
+	Scopes          []string  `json:"scopes"`
+	Sentence        string    `json:"sentence"`
+	Depth           int       `json:"depth"`
+	ExpiresAt       time.Time `json:"expires_at"`
+	RevokedAt       string    `json:"revoked_at,omitempty"`
+	RevokedBy       string    `json:"revoked_by,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 type Task struct {
-	ID             string
-	OwnerID        string
-	Direction      string
-	PeerID         string
-	PersonaID      string
-	ExternalTaskID string
-	IdempotencyKey string
-	State          string
-	EffectIntentID string
-	Tainted        bool
-	TaintSource    string
-	Summary        string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID             string    `json:"id"`
+	OwnerID        string    `json:"owner_id"`
+	Direction      string    `json:"direction"`
+	PeerID         string    `json:"peer_id,omitempty"`
+	PersonaID      string    `json:"persona_id"`
+	ExternalTaskID string    `json:"external_task_id,omitempty"`
+	IdempotencyKey string    `json:"idempotency_key,omitempty"`
+	State          string    `json:"state"`
+	EffectIntentID string    `json:"effect_intent_id,omitempty"`
+	Tainted        bool      `json:"tainted"`
+	TaintSource    string    `json:"taint_source,omitempty"`
+	Summary        string    `json:"summary,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 type Store struct {
@@ -394,9 +397,10 @@ func (s *Store) CreatePeerGrant(ctx context.Context, g *PeerGrant) error {
 		return fault.Wrap(ErrorCodeInvalidArgument, "marshal peer grant scopes", err)
 	}
 	_, err = sqlite.Conn(ctx, s.db).ExecContext(ctx, `
-INSERT INTO a2a_peer_grant (id, owner_id, peer_id, scopes_json, sentence, depth, expires_at, revoked_at, revoked_by, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, 0, ?, '', '', ?, ?)`,
-		g.ID, g.OwnerID, g.PeerID, string(scopesJSON), g.Sentence,
+INSERT INTO a2a_peer_grant (id, owner_id, peer_id, verified_origin, pinned_pubkey_alg, pinned_pubkey_b64, scopes_json, sentence, depth, expires_at, revoked_at, revoked_by, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, '', '', ?, ?)`,
+		g.ID, g.OwnerID, g.PeerID, g.VerifiedOrigin, g.PinnedPubKeyAlg, g.PinnedPubKeyB64,
+		string(scopesJSON), g.Sentence,
 		sqlite.FormatTime(g.ExpiresAt), sqlite.FormatTime(g.CreatedAt), sqlite.FormatTime(g.UpdatedAt))
 	if err != nil {
 		return classifyStoreErr("create peer grant", err)
@@ -404,12 +408,12 @@ VALUES (?, ?, ?, ?, ?, 0, ?, '', '', ?, ?)`,
 	return nil
 }
 
-const peerGrantColumns = `id, owner_id, peer_id, scopes_json, sentence, depth, expires_at, revoked_at, revoked_by, created_at, updated_at`
+const peerGrantColumns = `id, owner_id, peer_id, verified_origin, pinned_pubkey_alg, pinned_pubkey_b64, scopes_json, sentence, depth, expires_at, revoked_at, revoked_by, created_at, updated_at`
 
 func scanPeerGrant(row rowScanner) (PeerGrant, error) {
 	var g PeerGrant
 	var scopesRaw, expiresStr, createdStr, updatedStr string
-	if err := row.Scan(&g.ID, &g.OwnerID, &g.PeerID, &scopesRaw, &g.Sentence, &g.Depth,
+	if err := row.Scan(&g.ID, &g.OwnerID, &g.PeerID, &g.VerifiedOrigin, &g.PinnedPubKeyAlg, &g.PinnedPubKeyB64, &scopesRaw, &g.Sentence, &g.Depth,
 		&expiresStr, &g.RevokedAt, &g.RevokedBy, &createdStr, &updatedStr); err != nil {
 		return PeerGrant{}, err
 	}

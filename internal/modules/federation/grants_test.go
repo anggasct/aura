@@ -284,8 +284,30 @@ func TestPeerGrantLifecycleEd25519AndECDSAAndRevocationCascade(t *testing.T) {
 	})
 	if _, err := svc.ExchangePeerAssertion(ctx, &federation.PeerTokenExchangeRequest{
 		Assertion: afterRevokeAssertion,
-	}); err == nil {
-		t.Fatal("exchanging assertion against revoked grant must fail")
+	}); !fault.HasCode(err, federation.ErrorCodeGrantRevoked) {
+		t.Fatalf("exchanging assertion against revoked grant = %v, want %s", err, federation.ErrorCodeGrantRevoked)
+	}
+
+	if ecGrant.VerifiedOrigin != ecPeer.VerifiedOrigin ||
+		ecGrant.PinnedPubKeyAlg != ecPeer.PinnedPubKeyAlg ||
+		ecGrant.PinnedPubKeyB64 != ecPeer.PinnedPubKeyB64 {
+		t.Fatalf("grant did not pin peer origin/key: grant=%+v peer=%+v", ecGrant, ecPeer)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE a2a_peer SET verified_origin = 'https://evil.example' WHERE id = ?`, ecPeer.ID); err != nil {
+		t.Fatalf("tamper peer origin: %v", err)
+	}
+	ecMismatchAssertion := signES256Assertion(t, ecPriv, map[string]any{
+		"iss":      ecPeer.ID,
+		"aud":      federation.AssertionAudience,
+		"grant_id": ecGrant.ID,
+		"jti":      "jti-ec-2",
+		"iat":      now.Unix(),
+		"exp":      now.Add(30 * time.Second).Unix(),
+	})
+	if _, err := svc.ExchangePeerAssertion(ctx, &federation.PeerTokenExchangeRequest{
+		Assertion: ecMismatchAssertion,
+	}); !fault.HasCode(err, federation.ErrorCodeAssertionInvalid) {
+		t.Fatalf("exchanging assertion after peer origin change = %v, want %s", err, federation.ErrorCodeAssertionInvalid)
 	}
 
 	if _, err := svc.RevokePeer(ctx, "owner", ecPeer.ID, "owner"); err != nil {

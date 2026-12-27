@@ -245,6 +245,18 @@ func constraintEqual(a, b *ArgumentConstraint) bool {
 	return true
 }
 
+func normalizeKeywordSet(keywords []string) []string {
+	out := make([]string, 0, len(keywords))
+	for _, kw := range keywords {
+		norm := strings.ToLower(strings.TrimSpace(kw))
+		if norm != "" && !slices.Contains(out, norm) {
+			out = append(out, norm)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 func IsRuleLoosening(existing, next *Rule) bool {
 	if existing == nil || next == nil {
 		return true
@@ -252,10 +264,10 @@ func IsRuleLoosening(existing, next *Rule) bool {
 	if ruleEffectStrictness(next.Effect) < ruleEffectStrictness(existing.Effect) {
 		return true
 	}
-	if !existing.Enabled && next.Enabled {
-		return true
-	}
 	if existing.Effect == RuleEffectAllow && next.Effect == RuleEffectAllow {
+		if !existing.Enabled && next.Enabled {
+			return true
+		}
 		for _, t := range next.Scope.Targets {
 			if !slices.Contains(existing.Scope.Targets, t) {
 				return true
@@ -274,6 +286,13 @@ func IsRuleLoosening(existing, next *Rule) bool {
 		}
 		if !existing.Scope.AllowWhenTainted && next.Scope.AllowWhenTainted {
 			return true
+		}
+		oldKWs := normalizeKeywordSet(existing.Scope.DomainKeywords)
+		newKWs := normalizeKeywordSet(next.Scope.DomainKeywords)
+		if len(oldKWs) > 0 {
+			if len(newKWs) == 0 || !slices.Equal(oldKWs, newKWs) {
+				return true
+			}
 		}
 		for i := range existing.Scope.ArgumentConstraints {
 			found := false
@@ -309,6 +328,9 @@ func IsRuleLoosening(existing, next *Rule) bool {
 		if existing.Enabled && !next.Enabled {
 			return true
 		}
+		if existing.Scope.AllowWhenTainted && !next.Scope.AllowWhenTainted {
+			return true
+		}
 		for _, t := range existing.Scope.Targets {
 			if len(next.Scope.Targets) > 0 && !slices.Contains(next.Scope.Targets, t) {
 				return true
@@ -317,8 +339,37 @@ func IsRuleLoosening(existing, next *Rule) bool {
 		if len(existing.Scope.Targets) == 0 && len(next.Scope.Targets) > 0 {
 			return true
 		}
-		if len(next.Scope.ArgumentConstraints) > len(existing.Scope.ArgumentConstraints) {
+		oldKWs := normalizeKeywordSet(existing.Scope.DomainKeywords)
+		newKWs := normalizeKeywordSet(next.Scope.DomainKeywords)
+		if !slices.Equal(oldKWs, newKWs) {
 			return true
+		}
+		if strings.TrimSpace(existing.Scope.SemanticCondition) != strings.TrimSpace(next.Scope.SemanticCondition) {
+			return true
+		}
+		for i := range next.Scope.ArgumentConstraints {
+			found := false
+			for j := range existing.Scope.ArgumentConstraints {
+				if constraintEqual(&next.Scope.ArgumentConstraints[i], &existing.Scope.ArgumentConstraints[j]) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return true
+			}
+		}
+		oldExp := effectiveRuleExpiry(existing)
+		newExp := effectiveRuleExpiry(next)
+		if newExp != "" {
+			if oldExp == "" {
+				return true
+			}
+			oldT, oldErr := time.Parse(time.RFC3339Nano, oldExp)
+			newT, newErr := time.Parse(time.RFC3339Nano, newExp)
+			if oldErr != nil || newErr != nil || newT.Before(oldT) {
+				return true
+			}
 		}
 		return false
 	}

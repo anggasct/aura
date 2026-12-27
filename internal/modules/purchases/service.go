@@ -665,14 +665,9 @@ func (s *Service) ReconcileOrder(ctx context.Context, ownerID, orderID string) (
 	if err != nil {
 		return ReconcileResult{}, wrapError(ErrorCodeCheckoutFailed, "query issuer transactions failed", err)
 	}
-	var activeTxs []CardTransaction
-	var totalCharged int64
-	for i := range txs {
-		tx := &txs[i]
-		if isActiveChargeTxStatus(tx.Status) {
-			activeTxs = append(activeTxs, *tx)
-			totalCharged += tx.AmountMinor
-		}
+	activeTxs, totalCharged, sumErr := sumActiveCardTransactions(txs)
+	if sumErr != nil {
+		return ReconcileResult{}, sumErr
 	}
 
 	now := s.clock.Now().UTC()
@@ -935,14 +930,10 @@ func (s *Service) RunPostSettlementAnomalySweep(ctx context.Context) (int, error
 			s.logger.WarnContext(ctx, "post-settlement issuer lookup failed", "component", "purchases", "order_id", o.ID, "error", tErr.Error())
 			continue
 		}
-		var activeTxs []CardTransaction
-		var totalCharged int64
-		for j := range txs {
-			tx := &txs[j]
-			if isActiveChargeTxStatus(tx.Status) {
-				activeTxs = append(activeTxs, *tx)
-				totalCharged += tx.AmountMinor
-			}
+		activeTxs, totalCharged, sumErr := sumActiveCardTransactions(txs)
+		if sumErr != nil {
+			s.logger.WarnContext(ctx, "post-settlement issuer transaction sum rejected", "component", "purchases", "order_id", o.ID, "error", sumErr.Error())
+			continue
 		}
 		nowStr := now.Format(time.RFC3339Nano)
 		switch {
@@ -996,6 +987,26 @@ func (s *Service) notifyChange(ctx context.Context) {
 
 func isActiveChargeTxStatus(status string) bool {
 	return status == TxStatusAuthorized || status == TxStatusCaptured || status == TxStatusSettled
+}
+
+func sumActiveCardTransactions(txs []CardTransaction) ([]CardTransaction, int64, error) {
+	var activeTxs []CardTransaction
+	var totalCharged int64
+	for i := range txs {
+		tx := &txs[i]
+		if !isActiveChargeTxStatus(tx.Status) {
+			continue
+		}
+		if tx.AmountMinor < 0 {
+			return nil, 0, errorf(ErrorCodeCheckoutFailed, "issuer reported negative transaction amount %d", tx.AmountMinor)
+		}
+		if math.MaxInt64-totalCharged < tx.AmountMinor {
+			return nil, 0, errorf(ErrorCodeCheckoutFailed, "issuer transaction total overflows int64")
+		}
+		activeTxs = append(activeTxs, *tx)
+		totalCharged += tx.AmountMinor
+	}
+	return activeTxs, totalCharged, nil
 }
 
 func (s *Service) loadConstitutionCeiling(ctx context.Context, ownerID string) (ConstitutionCeiling, bool, error) {

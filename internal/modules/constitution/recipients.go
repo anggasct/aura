@@ -2,8 +2,10 @@ package constitution
 
 import (
 	"encoding/json"
+	"math"
 	"net/mail"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -118,33 +120,52 @@ func ExtractRecipients(def *tools.Definition, rawArgs []byte) ExtractedRecipient
 	return out
 }
 
+func scalarToString(raw any) (string, bool) {
+	switch v := raw.(type) {
+	case string:
+		return strings.TrimSpace(v), true
+	case json.Number:
+		return strings.TrimSpace(v.String()), true
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v {
+			return "", false
+		}
+		return strconv.FormatInt(int64(v), 10), true
+	case int:
+		return strconv.Itoa(v), true
+	case int64:
+		return strconv.FormatInt(v, 10), true
+	default:
+		return "", false
+	}
+}
+
 func extractStringValues(m map[string]any, key string) (values []string, present, valid bool) {
 	raw, exists := m[key]
 	if !exists || raw == nil {
 		return nil, false, true
 	}
-	switch v := raw.(type) {
-	case string:
-		trimmed := strings.TrimSpace(v)
-		if trimmed == "" {
+	if s, ok := scalarToString(raw); ok {
+		if s == "" {
 			return nil, true, true
 		}
-		return []string{trimmed}, true, true
-	case []any:
-		out := make([]string, 0, len(v))
-		for _, elem := range v {
-			s, ok := elem.(string)
-			if !ok {
-				return nil, true, false
-			}
-			if trimmed := strings.TrimSpace(s); trimmed != "" {
-				out = append(out, trimmed)
-			}
-		}
-		return out, true, true
-	default:
+		return []string{s}, true, true
+	}
+	arr, ok := raw.([]any)
+	if !ok {
 		return nil, true, false
 	}
+	out := make([]string, 0, len(arr))
+	for _, elem := range arr {
+		s, elemOK := scalarToString(elem)
+		if !elemOK {
+			return nil, true, false
+		}
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	return out, true, true
 }
 
 func normalizeRecipientValue(channelPrefix, key, raw string, groupUnknown *bool) []string {
@@ -152,7 +173,9 @@ func normalizeRecipientValue(channelPrefix, key, raw string, groupUnknown *bool)
 	if trimmed == "" {
 		return nil
 	}
-	if key == "to" || key == "cc" || key == "bcc" || key == "email" || key == "emails" || strings.Contains(trimmed, "@") {
+	lower := strings.ToLower(trimmed)
+	isMatrixID := strings.HasPrefix(lower, "matrix:") || (strings.HasPrefix(lower, "@") && strings.Contains(lower[1:], ":"))
+	if !isMatrixID && (key == "to" || key == "cc" || key == "bcc" || key == "email" || key == "emails" || strings.Contains(trimmed, "@")) {
 		if addrs, err := mail.ParseAddressList(trimmed); err == nil && len(addrs) > 0 {
 			var out []string
 			for _, a := range addrs {
@@ -172,12 +195,63 @@ func normalizeRecipientValue(channelPrefix, key, raw string, groupUnknown *bool)
 	return normalizeSingleToken(channelPrefix, key, trimmed, groupUnknown)
 }
 
+func isSlackChannelToken(raw, lower, channelPrefix string) bool {
+	if strings.HasPrefix(lower, "slack:") {
+		restRaw := raw[len("slack:"):]
+		restLow := lower[len("slack:"):]
+		if len(restRaw) >= 2 && (restRaw[0] == 'C' || restRaw[0] == 'G') && isASCIIAlnum(restRaw[1:]) {
+			return true
+		}
+		if len(restLow) >= 2 && (restLow[0] == 'c' || restLow[0] == 'g') && isASCIIAlnum(restLow[1:]) && containsASCIIDigit(restLow[1:]) {
+			return true
+		}
+		return false
+	}
+	if channelPrefix == "slack" {
+		if len(raw) >= 2 && (raw[0] == 'C' || raw[0] == 'G') && isASCIIAlnum(raw[1:]) {
+			return true
+		}
+		if len(lower) >= 2 && (lower[0] == 'c' || lower[0] == 'g') && isASCIIAlnum(lower[1:]) && containsASCIIDigit(lower[1:]) {
+			return true
+		}
+	}
+	return false
+}
+
+func isASCIIAlnum(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func containsASCIIDigit(s string) bool {
+	for i := range len(s) {
+		if s[i] >= '0' && s[i] <= '9' {
+			return true
+		}
+	}
+	return false
+}
+
 func normalizeSingleToken(channelPrefix, key, raw string, groupUnknown *bool) []string {
-	s := strings.ToLower(strings.TrimSpace(raw))
+	trimmedRaw := strings.TrimSpace(raw)
+	s := strings.ToLower(trimmedRaw)
 	if s == "" {
 		return nil
 	}
-	if strings.HasPrefix(s, "!") || strings.HasPrefix(s, "#") {
+	if strings.HasPrefix(s, "!") || strings.HasPrefix(s, "#") ||
+		strings.HasPrefix(s, "telegram:group:") ||
+		strings.HasPrefix(s, "discord:channel:") ||
+		strings.HasPrefix(s, "matrix:!") ||
+		isSlackChannelToken(trimmedRaw, s, channelPrefix) {
 		*groupUnknown = true
 	}
 	if key == "chat_id" && strings.HasPrefix(s, "-") {
@@ -206,6 +280,25 @@ func normalizeSingleToken(channelPrefix, key, raw string, groupUnknown *bool) []
 		out = append(out, "domain:"+dom)
 		return out
 	}
+	if strings.HasPrefix(s, "matrix:") {
+		inner := strings.TrimPrefix(s, "matrix:")
+		out = append(out, s)
+		if inner != "" {
+			out = append(out, inner)
+		}
+		return out
+	}
+	if strings.HasPrefix(s, "@") && strings.Contains(s[1:], ":") {
+		out = append(out, "matrix:"+s, s)
+		return out
+	}
+	if strings.Contains(s, ":") {
+		out = append(out, s)
+		if _, rest, ok := strings.Cut(s, ":"); ok && rest != "" {
+			out = append(out, rest)
+		}
+		return out
+	}
 	if strings.Contains(s, "@") && !strings.HasPrefix(s, "@") {
 		if addr, err := mail.ParseAddress(s); err == nil && strings.Contains(addr.Address, "@") {
 			s = strings.ToLower(strings.TrimSpace(addr.Address))
@@ -219,7 +312,8 @@ func normalizeSingleToken(channelPrefix, key, raw string, groupUnknown *bool) []
 			return out
 		}
 	}
-	if key == "phone" || key == "to_number" || key == "phone_number" || key == "number" || channelPrefix == "phone" || looksLikePhoneNumber(s) {
+	isPhoneKey := key == "phone" || key == "to_number" || key == "phone_number" || key == "number" || channelPrefix == "phone"
+	if isPhoneKey {
 		norm := normalizePhone(s)
 		if norm != "" {
 			out = append(out, "phone:"+norm, norm)
@@ -228,6 +322,20 @@ func normalizeSingleToken(channelPrefix, key, raw string, groupUnknown *bool) []
 	}
 	if channelPrefix != "" {
 		out = append(out, channelPrefix+":"+s)
+		if looksLikePhoneNumber(s) && strings.HasPrefix(s, "+") {
+			if norm := normalizePhone(s); norm != "" {
+				out = append(out, "phone:"+norm, norm)
+			}
+		}
+		out = append(out, s)
+		return out
+	}
+	if looksLikePhoneNumber(s) {
+		norm := normalizePhone(s)
+		if norm != "" {
+			out = append(out, "phone:"+norm, norm)
+			return out
+		}
 	}
 	out = append(out, s)
 	return out
@@ -277,23 +385,29 @@ func canonicalizeForbiddenEntry(raw string) (kind, value string) {
 	if strings.HasPrefix(s, "domain:") {
 		return "domain", strings.TrimPrefix(s, "domain:")
 	}
-	if strings.HasPrefix(s, "@") && strings.Contains(s[1:], ".") {
-		return "domain", strings.TrimPrefix(s, "@")
-	}
 	if strings.HasPrefix(s, "email:") {
 		return "email", strings.TrimPrefix(s, "email:")
 	}
 	if strings.HasPrefix(s, "phone:") {
 		return "phone", normalizePhone(strings.TrimPrefix(s, "phone:"))
 	}
+	if strings.HasPrefix(s, "matrix:") {
+		return "exact", s
+	}
+	if strings.HasPrefix(s, "@") && strings.Contains(s[1:], ":") {
+		return "exact", "matrix:" + s
+	}
+	if strings.Contains(s, ":") {
+		return "exact", s
+	}
+	if strings.HasPrefix(s, "@") && strings.Contains(s[1:], ".") {
+		return "domain", strings.TrimPrefix(s, "@")
+	}
 	if strings.Contains(s, "@") && !strings.HasPrefix(s, "@") {
 		return "email", s
 	}
 	if looksLikePhoneNumber(s) {
 		return "phone", normalizePhone(s)
-	}
-	if strings.Contains(s, ":") {
-		return "exact", s
 	}
 	if strings.Contains(s, ".") && !strings.HasPrefix(s, "@") {
 		return "domain", s
@@ -329,7 +443,11 @@ func MatchesForbiddenRecipient(candidates, forbidden []string) bool {
 					return true
 				}
 			default:
-				if c == fVal || strings.HasSuffix(c, ":"+fVal) {
+				if strings.Contains(fVal, ":") {
+					if c == fVal {
+						return true
+					}
+				} else if c == fVal || strings.HasSuffix(c, ":"+fVal) {
 					return true
 				}
 			}

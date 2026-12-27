@@ -320,4 +320,39 @@ func TestAppSafetyExtendedRoutesUnlockProofAndProtectiveActions(t *testing.T) {
 	if st != http.StatusOK {
 		t.Fatalf("POST /v1/app/receipts/verify = %d %s", st, raw)
 	}
+
+	revCtrl.loosening = true
+	st, _, _ = doJSON(t, http.MethodPatch, rig.server.URL+"/v1/app/reviewer/rules/rvr_1", tok, map[string]any{"name": "Widened"}, nil)
+	if st != http.StatusForbidden {
+		t.Fatalf("PATCH loosening reviewer rule without proof = %d, want 403", st)
+	}
+	revCtrl.loosening = false
+	st, _, raw = doJSON(t, http.MethodPatch, rig.server.URL+"/v1/app/reviewer/rules/rvr_1", tok, map[string]any{"name": "Narrowed"}, nil)
+	if st != http.StatusOK {
+		t.Fatalf("PATCH tightening reviewer rule without proof = %d %s, want 200", st, raw)
+	}
+
+	_, approvalsTok, _ := rig.pairDevice(t, []string{appdevice.CapabilityApprovals})
+	st, _, _ = doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/reviewer/resume/challenge", approvalsTok, nil, nil)
+	if st != http.StatusForbidden {
+		t.Fatalf("POST /v1/app/reviewer/resume/challenge with approvals-only = %d, want 403", st)
+	}
+	st, _, _ = doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/reviewer/resume", approvalsTok, map[string]any{"nonce": "n", "sig_format": "ed25519", "signature_b64": "AA=="}, nil)
+	if st != http.StatusForbidden {
+		t.Fatalf("POST /v1/app/reviewer/resume with approvals-only = %d, want 403", st)
+	}
+	st, _, raw = doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/reviewer/pause", approvalsTok, nil, nil)
+	if st != http.StatusOK {
+		t.Fatalf("POST /v1/app/reviewer/pause with approvals-only = %d %s, want 200", st, raw)
+	}
+
+	_, adminOnlyTok, _ := rig.pairDevice(t, []string{appdevice.CapabilityConfigAdmin})
+	st, _, raw = doJSON(t, http.MethodGet, rig.server.URL+"/v1/app/purchases/ord_1", adminOnlyTok, nil, nil)
+	if st != http.StatusOK {
+		t.Fatalf("GET /v1/app/purchases/ord_1 with config_admin = %d %s, want 200", st, raw)
+	}
+	st, _, raw = doJSON(t, http.MethodPost, rig.server.URL+"/v1/app/purchases/ord_1/reconcile", adminOnlyTok, nil, nil)
+	if st != http.StatusOK {
+		t.Fatalf("POST /v1/app/purchases/ord_1/reconcile with config_admin = %d %s, want 200", st, raw)
+	}
 }

@@ -53,10 +53,11 @@ func (s *stubPurchaseSpend) MonthlyPurchaseSpendMinor(_ context.Context, _, curr
 }
 
 type stubLimitsNotifier struct {
-	mu        sync.Mutex
-	pending   []string
-	promoted  []string
-	immediate []int
+	mu         sync.Mutex
+	pending    []string
+	promoted   []string
+	superseded []string
+	immediate  []int
 }
 
 func (n *stubLimitsNotifier) NotifyPendingLoosening(_ context.Context, _ string, rec *constitution.PendingChangeRecord) error {
@@ -70,6 +71,13 @@ func (n *stubLimitsNotifier) NotifyPendingPromoted(_ context.Context, _ string, 
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.promoted = append(n.promoted, rec.ID)
+	return nil
+}
+
+func (n *stubLimitsNotifier) NotifyPendingSuperseded(_ context.Context, _ string, rec *constitution.PendingChangeRecord, _ string) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.superseded = append(n.superseded, rec.ID)
 	return nil
 }
 
@@ -544,5 +552,216 @@ func TestLimits24hTimelockAutoActivateCancelRestartTamperAndHostCLI(t *testing.T
 	demoted, err := mod2.Service().TrustDemote(ctx, "owner", "calendar.create", "owner-phone")
 	if err != nil || demoted.Level != "L0" {
 		t.Fatalf("TrustDemote = (%+v, %v), want L0", demoted, err)
+	}
+}
+
+func TestRecipientExtractorNumericIDsMatrixAndGroupEscalation(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := sqlitetest.OpenMigrated(t, constitution.Schema())
+	mod, err := constitution.New(&constitution.ModuleDeps{
+		Config:   constitution.Config{Enabled: true},
+		DataRoot: t.TempDir(),
+		DB:       db,
+	})
+	if err != nil {
+		t.Fatalf("constitution.New: %v", err)
+	}
+	if _, err := mod.Service().SetConstitution(ctx, "owner", &constitution.SetRequest{
+		Document: constitution.OwnerConstitution{
+			ForbiddenRecipients: []string{
+				"telegram:123456789",
+				"discord:123456789012345678",
+				"matrix:@alice:matrix.org",
+				"@bob:chat.example.org",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("SetConstitution: %v", err)
+	}
+	preGate := constitution.NewToolBrokerPreGate(mod.Service(), "owner")
+
+	tgDef := &tools.Definition{Name: "telegram_send", Channel: "telegram", ActionCategory: tools.ActionCategoryMessage, Effectful: true}
+	decTGStr, err := preGate.EvaluatePreGate(ctx, &toolbroker.ToolRequest{
+		ToolName:  "telegram_send",
+		Arguments: json.RawMessage(`{"chat_id":"123456789","text":"hi"}`),
+	}, tgDef)
+	if err != nil || decTGStr.Outcome != toolbroker.PreGateDeny {
+		t.Fatalf("telegram string numeric chat_id = (%+v, %v), want deny", decTGStr, err)
+	}
+	decTGNum, err := preGate.EvaluatePreGate(ctx, &toolbroker.ToolRequest{
+		ToolName:  "telegram_send",
+		Arguments: json.RawMessage(`{"chat_id":123456789,"text":"hi"}`),
+	}, tgDef)
+	if err != nil || decTGNum.Outcome != toolbroker.PreGateDeny {
+		t.Fatalf("telegram JSON numeric chat_id = (%+v, %v), want deny", decTGNum, err)
+	}
+	decTGGroupNum, err := preGate.EvaluatePreGate(ctx, &toolbroker.ToolRequest{
+		ToolName:  "telegram_send",
+		Arguments: json.RawMessage(`{"chat_id":-1001234567890,"text":"hi"}`),
+	}, tgDef)
+	if err != nil || decTGGroupNum.Outcome != toolbroker.PreGateRequireOwner {
+		t.Fatalf("telegram numeric negative group chat_id = (%+v, %v), want require_owner", decTGGroupNum, err)
+	}
+	decTGGroupPref, err := preGate.EvaluatePreGate(ctx, &toolbroker.ToolRequest{
+		ToolName:  "telegram_send",
+		Arguments: json.RawMessage(`{"to":"telegram:group:999888","text":"hi"}`),
+	}, tgDef)
+	if err != nil || decTGGroupPref.Outcome != toolbroker.PreGateRequireOwner {
+		t.Fatalf("telegram:group:* = (%+v, %v), want require_owner", decTGGroupPref, err)
+	}
+
+	dcDef := &tools.Definition{Name: "discord_send", Channel: "discord", ActionCategory: tools.ActionCategoryMessage, Effectful: true}
+	decDC, err := preGate.EvaluatePreGate(ctx, &toolbroker.ToolRequest{
+		ToolName:  "discord_send",
+		Arguments: json.RawMessage(`{"user_id":"123456789012345678","text":"hi"}`),
+	}, dcDef)
+	if err != nil || decDC.Outcome != toolbroker.PreGateDeny {
+		t.Fatalf("discord numeric user_id = (%+v, %v), want deny", decDC, err)
+	}
+	decDCChan, err := preGate.EvaluatePreGate(ctx, &toolbroker.ToolRequest{
+		ToolName:  "discord_send",
+		Arguments: json.RawMessage(`{"target":"discord:channel:777888999","text":"hi"}`),
+	}, dcDef)
+	if err != nil || decDCChan.Outcome != toolbroker.PreGateRequireOwner {
+		t.Fatalf("discord:channel:* = (%+v, %v), want require_owner", decDCChan, err)
+	}
+
+	slDef := &tools.Definition{Name: "slack_send", Channel: "slack", ActionCategory: tools.ActionCategoryMessage, Effectful: true}
+	decSlackPref, err := preGate.EvaluatePreGate(ctx, &toolbroker.ToolRequest{
+		ToolName:  "slack_send",
+		Arguments: json.RawMessage(`{"to":"slack:C01234567","text":"hi"}`),
+	}, slDef)
+	if err != nil || decSlackPref.Outcome != toolbroker.PreGateRequireOwner {
+		t.Fatalf("slack:C* = (%+v, %v), want require_owner", decSlackPref, err)
+	}
+	decSlackRaw, err := preGate.EvaluatePreGate(ctx, &toolbroker.ToolRequest{
+		ToolName:  "slack_send",
+		Arguments: json.RawMessage(`{"to":"C09876543","text":"hi"}`),
+	}, slDef)
+	if err != nil || decSlackRaw.Outcome != toolbroker.PreGateRequireOwner {
+		t.Fatalf("slack C* channel = (%+v, %v), want require_owner", decSlackRaw, err)
+	}
+
+	mxDef := &tools.Definition{Name: "matrix_send", Channel: "matrix", ActionCategory: tools.ActionCategoryMessage, Effectful: true}
+	decMX1, err := preGate.EvaluatePreGate(ctx, &toolbroker.ToolRequest{
+		ToolName:  "matrix_send",
+		Arguments: json.RawMessage(`{"to":"@alice:matrix.org","text":"hi"}`),
+	}, mxDef)
+	if err != nil || decMX1.Outcome != toolbroker.PreGateDeny {
+		t.Fatalf("matrix:@alice:matrix.org forbidden = (%+v, %v), want deny", decMX1, err)
+	}
+	decMX2, err := preGate.EvaluatePreGate(ctx, &toolbroker.ToolRequest{
+		ToolName:  "matrix_send",
+		Arguments: json.RawMessage(`{"to":"matrix:@bob:chat.example.org","text":"hi"}`),
+	}, mxDef)
+	if err != nil || decMX2.Outcome != toolbroker.PreGateDeny {
+		t.Fatalf("@bob:chat.example.org forbidden = (%+v, %v), want deny", decMX2, err)
+	}
+}
+
+func TestPendingLooseningSupersededByInterimTighteningAndTimezoneAndActivateRetry(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Date(2026, 8, 1, 9, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	clockNow := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		now = now.Add(d)
+		mu.Unlock()
+	}
+
+	db := sqlitetest.OpenMigrated(t, constitution.Schema())
+	notifier := &stubLimitsNotifier{}
+	var activateCalls atomic.Int32
+	mod, err := constitution.New(&constitution.ModuleDeps{
+		Config:         constitution.Config{Enabled: false},
+		DataRoot:       t.TempDir(),
+		DB:             db,
+		LimitsNotifier: notifier,
+		OnActivate: func(context.Context) error {
+			if activateCalls.Add(1) == 1 {
+				return fault.New(constitution.ErrorCodeUnavailable, "transient config failure")
+			}
+			return nil
+		},
+		TimelockDelay: 24 * time.Hour,
+		Now:           clockNow,
+	})
+	if err != nil {
+		t.Fatalf("constitution.New: %v", err)
+	}
+
+	if _, err := mod.Service().SetConstitution(ctx, "owner", &constitution.SetRequest{
+		Document: constitution.OwnerConstitution{
+			QuietWindows: []constitution.QuietWindow{{StartHHMM: "22:00", EndHHMM: "07:00", Timezone: "Not/A_Zone"}},
+		},
+	}); !fault.HasCode(err, constitution.ErrorCodeInvalidArgument) {
+		t.Fatalf("SetConstitution invalid timezone = %v, want %s", err, constitution.ErrorCodeInvalidArgument)
+	}
+	badTZRes, err := mod.Service().UnderstandLimit(ctx, "owner", &constitution.UnderstandLimitRequest{
+		Text:     "Quiet hours from 22:00 to 07:00",
+		Timezone: "Not/A_Zone",
+	})
+	if err != nil || badTZRes.Checkable {
+		t.Fatalf("UnderstandLimit invalid timezone = (%+v, %v), want checkable=false", badTZRes, err)
+	}
+
+	v1, err := mod.Service().ApplyLimits(ctx, "owner", &constitution.ApplyLimitsRequest{
+		Document: constitution.OwnerConstitution{
+			SpendLimits: constitution.SpendLimits{Currency: "USD", MaxTxMinor: 5000},
+		},
+	})
+	if err != nil || v1.Version != 1 {
+		t.Fatalf("v1 ApplyLimits = (%+v, %v), want v1", v1, err)
+	}
+	if activateCalls.Load() != 1 {
+		t.Fatalf("activateCalls after v1 = %d, want 1", activateCalls.Load())
+	}
+
+	loose, err := mod.Service().ApplyLimits(ctx, "owner", &constitution.ApplyLimitsRequest{
+		Document: constitution.OwnerConstitution{
+			SpendLimits: constitution.SpendLimits{Currency: "USD", MaxTxMinor: 20000},
+		},
+	})
+	if err != nil || loose.Status != "pending" || loose.Pending == nil {
+		t.Fatalf("loosening = (%+v, %v), want pending", loose, err)
+	}
+
+	v2, err := mod.Service().ApplyLimits(ctx, "owner", &constitution.ApplyLimitsRequest{
+		Document: constitution.OwnerConstitution{
+			SpendLimits: constitution.SpendLimits{Currency: "USD", MaxTxMinor: 3000},
+		},
+	})
+	if err != nil || v2.Version != 2 {
+		t.Fatalf("interim tightening v2 = (%+v, %v), want v2", v2, err)
+	}
+	if activateCalls.Load() != 2 {
+		t.Fatalf("activateCalls after v2 retry = %d, want 2", activateCalls.Load())
+	}
+
+	advance(25 * time.Hour)
+	promoted, err := mod.Service().PromoteDuePendingChanges(ctx, "owner")
+	if err != nil {
+		t.Fatalf("PromoteDuePendingChanges after interim tightening: %v", err)
+	}
+	if len(promoted) != 0 {
+		t.Fatalf("promoted = %+v, want 0 (must be superseded)", promoted)
+	}
+	show, err := mod.Service().Show(ctx, "owner")
+	if err != nil || show.Version != 2 || show.Document.SpendLimits.MaxTxMinor != 3000 {
+		t.Fatalf("Show after superseding = (%+v, %v), want v2 max_tx_minor=3000", show, err)
+	}
+	rec, found, err := mod.Store().GetPendingChange(ctx, loose.Pending.ID)
+	if err != nil || !found || rec.Status != constitution.PendingStatusSuperseded || rec.SupersededReason != "superseded_by_newer_version" {
+		t.Fatalf("pending record = (%+v, %v, %v), want superseded/superseded_by_newer_version", rec, found, err)
+	}
+	if len(notifier.superseded) != 1 || notifier.superseded[0] != loose.Pending.ID {
+		t.Fatalf("superseded notifications = %v, want [%s]", notifier.superseded, loose.Pending.ID)
 	}
 }

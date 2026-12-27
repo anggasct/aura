@@ -80,7 +80,7 @@ func TestAppAPIReviewerUndoAndPause(t *testing.T) {
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 
-	devID, cred, priv := rig.pairDevice(t, []string{appdevice.CapabilityApprovals})
+	devID, cred, priv := rig.pairDevice(t, []string{appdevice.CapabilityApprovals, appdevice.CapabilityConfigAdmin})
 
 	undoReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/app/reviewer/rules/rvr_1/undo", bytes.NewReader([]byte(`{"reason":"too broad"}`)))
 	undoReq.Header.Set("Authorization", "Bearer "+cred)

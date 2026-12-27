@@ -115,7 +115,7 @@ func (h *Handler) routePurchases(w http.ResponseWriter, r *http.Request, dev *ap
 		}
 		h.handlePurchasesAnomalyAck(w, r, dev, orderID)
 	case strings.HasSuffix(tail, "/reconcile") && r.Method == http.MethodPost:
-		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
+		if !requireOwnerDevice(w, dev) || !requireAnyCap(w, dev, appdevice.CapabilityApprovals, appdevice.CapabilityConfigAdmin) {
 			return
 		}
 		orderID := strings.TrimSuffix(tail, "/reconcile")
@@ -130,7 +130,7 @@ func (h *Handler) routePurchases(w http.ResponseWriter, r *http.Request, dev *ap
 		}
 		writeRawJSON(w, http.StatusOK, raw)
 	case !strings.Contains(tail, "/") && tail != "" && r.Method == http.MethodGet:
-		if !requireCap(w, dev, appdevice.CapabilityApprovals) {
+		if !requireOwnerDevice(w, dev) || !requireAnyCap(w, dev, appdevice.CapabilityApprovals, appdevice.CapabilityConfigAdmin) {
 			return
 		}
 		raw, err := h.purchases.GetOrderDetail(r.Context(), dev.OwnerID, tail)

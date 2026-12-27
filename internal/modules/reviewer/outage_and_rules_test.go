@@ -309,6 +309,87 @@ func TestReviewerIsRuleLoosening(t *testing.T) {
 		t.Fatal("removing argument constraint must be loosening")
 	}
 
+	withKW := *base
+	withKW.Scope.DomainKeywords = []string{"calendar", "meeting"}
+	if reviewer.IsRuleLoosening(base, &withKW) {
+		t.Fatal("adding domain keywords to unrestricted allow rule should be tightening")
+	}
+	clearedKW := withKW
+	clearedKW.Scope.DomainKeywords = nil
+	if !reviewer.IsRuleLoosening(&withKW, &clearedKW) {
+		t.Fatal("clearing domain keywords on allow rule must be loosening")
+	}
+	removedOneKW := withKW
+	removedOneKW.Scope.DomainKeywords = []string{"calendar"}
+	if !reviewer.IsRuleLoosening(&withKW, &removedOneKW) {
+		t.Fatal("removing a domain keyword on allow rule must be loosening")
+	}
+	widenedKW := withKW
+	widenedKW.Scope.DomainKeywords = []string{"calendar", "meeting", "billing"}
+	if !reviewer.IsRuleLoosening(&withKW, &widenedKW) {
+		t.Fatal("widening domain keywords on allow rule must be loosening")
+	}
+
+	denyBase := &reviewer.Rule{
+		ID:      "rvr_deny",
+		Name:    "Block Finance",
+		Effect:  reviewer.RuleEffectDeny,
+		Enabled: true,
+		Scope: reviewer.RuleScope{
+			Targets:           []string{"calendar.create"},
+			DomainKeywords:    []string{"wire"},
+			SemanticCondition: "any wire transfer",
+			ArgumentConstraints: []reviewer.ArgumentConstraint{
+				{Field: "calendar", Op: "equals", Value: "finance"},
+			},
+		},
+	}
+	denyAddExp := *denyBase
+	denyAddExp.ExpiresAt = "2027-01-01T00:00:00Z"
+	if !reviewer.IsRuleLoosening(denyBase, &denyAddExp) {
+		t.Fatal("adding expiry to permanent deny rule must be loosening")
+	}
+	denyShortExp := denyAddExp
+	denyShortExp.ExpiresAt = "2026-09-01T00:00:00Z"
+	if !reviewer.IsRuleLoosening(&denyAddExp, &denyShortExp) {
+		t.Fatal("shortening expiry on deny rule must be loosening")
+	}
+	denyLongExp := denyAddExp
+	denyLongExp.ExpiresAt = "2028-01-01T00:00:00Z"
+	if reviewer.IsRuleLoosening(&denyAddExp, &denyLongExp) {
+		t.Fatal("extending expiry on deny rule should be tightening")
+	}
+	denyModKW := *denyBase
+	denyModKW.Scope.DomainKeywords = []string{"wire", "urgent"}
+	if !reviewer.IsRuleLoosening(denyBase, &denyModKW) {
+		t.Fatal("modifying domain keywords on deny rule must be loosening")
+	}
+	denyModSem := *denyBase
+	denyModSem.Scope.SemanticCondition = "only international wires"
+	if !reviewer.IsRuleLoosening(denyBase, &denyModSem) {
+		t.Fatal("modifying semantic condition on deny rule must be loosening")
+	}
+	denyModConstraint := *denyBase
+	denyModConstraint.Scope.ArgumentConstraints = []reviewer.ArgumentConstraint{
+		{Field: "calendar", Op: "equals", Value: "other"},
+	}
+	if !reviewer.IsRuleLoosening(denyBase, &denyModConstraint) {
+		t.Fatal("replacing argument constraint value on deny rule must be loosening")
+	}
+	denyAddConstraint := *denyBase
+	denyAddConstraint.Scope.ArgumentConstraints = []reviewer.ArgumentConstraint{
+		{Field: "calendar", Op: "equals", Value: "finance"},
+		{Field: "title", Op: "contains", Value: "secret"},
+	}
+	if !reviewer.IsRuleLoosening(denyBase, &denyAddConstraint) {
+		t.Fatal("adding argument constraint to deny rule must be loosening")
+	}
+	denyRemoveConstraint := *denyBase
+	denyRemoveConstraint.Scope.ArgumentConstraints = nil
+	if reviewer.IsRuleLoosening(denyBase, &denyRemoveConstraint) {
+		t.Fatal("removing argument constraint from deny rule should be tightening")
+	}
+
 	modelErr := errors.New("upstream 503")
 	if modelErr == nil {
 		t.Fatal("unexpected nil")

@@ -1916,6 +1916,9 @@ func (s *ControlService) PersistConstitutionEnabled(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if eff != nil && eff.Config != nil && eff.Config.Constitution.Enabled {
+		return nil
+	}
 	patch := map[string]any{"constitution": map[string]any{"enabled": true}}
 	plan, err := ValidateAndClassifyPatch(eff, patch, nil)
 	if err != nil {

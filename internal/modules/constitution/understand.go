@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -391,6 +392,13 @@ func buildUnderstandResult(currentDoc *OwnerConstitution, rawText, defaultCurren
 		if tz == "" {
 			tz = "UTC"
 		}
+		if !isValidIANATimezone(tz) {
+			return UnderstandLimitResult{
+				Checkable:            false,
+				Reason:               "Specify a valid IANA timezone such as UTC or America/New_York.",
+				SuggestedInstruction: rawText,
+			}, nil
+		}
 		win := QuietWindow{StartHHMM: start, EndHHMM: end, Timezone: tz}
 		winKey := quietWindowKey(win)
 		if clause.Remove {
@@ -459,6 +467,14 @@ var (
 
 func isValidHHMM(v string) bool {
 	_, err := parseHHMM(v)
+	return err == nil
+}
+
+func isValidIANATimezone(tz string) bool {
+	if strings.TrimSpace(tz) == "" {
+		return false
+	}
+	_, err := time.LoadLocation(strings.TrimSpace(tz))
 	return err == nil
 }
 
