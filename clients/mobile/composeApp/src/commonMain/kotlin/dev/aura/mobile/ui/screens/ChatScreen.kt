@@ -130,6 +130,9 @@ import dev.aura.mobile.ui.components.AuraTextField
 import dev.aura.mobile.ui.components.AuraTopBar
 import dev.aura.mobile.ui.components.CanvasStatusDot
 import dev.aura.mobile.ui.components.CommandTimelineCard
+import dev.aura.mobile.ui.components.InboxItemCard
+import dev.aura.mobile.ui.components.InboxItemCardCallbacks
+import dev.aura.mobile.ui.components.InboxItemCardState
 import dev.aura.mobile.ui.components.IndeterminateProgressBar
 import dev.aura.mobile.ui.components.MarkdownContent
 import dev.aura.mobile.ui.components.PlatformImagePreview
@@ -149,6 +152,9 @@ import dev.aura.mobile.ui.state.AuraUiState
 import dev.aura.mobile.ui.state.ChatTimelineItem
 import dev.aura.mobile.ui.state.CommandTimelineEntry
 import dev.aura.mobile.ui.state.DeliveryModeOptions
+import dev.aura.mobile.ui.state.InboxAskAboutDraft
+import dev.aura.mobile.ui.state.InboxCardFeedbackState
+import dev.aura.mobile.ui.state.InboxCopy
 import dev.aura.mobile.ui.state.InlineFailureGroup
 import dev.aura.mobile.ui.state.LiveActivityBannerState
 import dev.aura.mobile.ui.state.LiveBannerPriority
@@ -156,6 +162,8 @@ import dev.aura.mobile.ui.state.RunDetailTab
 import dev.aura.mobile.ui.state.SlashCommandEngine
 import dev.aura.mobile.ui.state.buildChatTimeline
 import dev.aura.mobile.ui.state.computeElapsedSeconds
+import dev.aura.mobile.ui.state.extractDesktopApprovalPreviewArtifactId
+import dev.aura.mobile.ui.state.filterDeduplicatedSessionClarifications
 import dev.aura.mobile.ui.state.formatApprovalBadgeText
 import dev.aura.mobile.ui.state.formatElapsedCompact
 import dev.aura.mobile.ui.state.formatFailureDiagnosticsBundle
@@ -231,6 +239,8 @@ data class ChatScreenCallbacks(
     val onRaiseBudgetLimit: (String, BudgetLimitFailure, String?) -> Unit = { _, _, _ -> },
     val onDismissBudgetLimitCard: (String) -> Unit = {},
     val onOpenBudgetSettings: () -> Unit = {},
+    val onDismissAskAbout: () -> Unit = {},
+    val inboxCardCallbacks: InboxItemCardCallbacks = InboxItemCardCallbacks(),
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -280,11 +290,12 @@ fun ChatScreen(
             runs = state.activity.runs,
         )
     }
-    val sessionClarifications = remember(state.clarifications, state.activeSessionId) {
-        state.clarifications.filter {
-            it.sessionId == state.activeSessionId &&
-                (it.state == "opening" || it.state == "pending")
-        }
+    val sessionClarifications = remember(state.clarifications, state.activeSessionId, state.activeSessionInboxItems) {
+        filterDeduplicatedSessionClarifications(
+            clarifications = state.clarifications,
+            activeSessionId = state.activeSessionId,
+            sessionInboxItems = state.activeSessionInboxItems,
+        )
     }
     val activeCanvasPanels = remember(state.canvasPanels, state.activeSessionId) {
         panelsForSession(state.canvasPanels, state.activeSessionId)
@@ -709,7 +720,8 @@ private fun ChatScreenTopBar(
                 contentDescription = "Inbox",
                 tint = c.ink2,
                 iconSize = 20.dp,
-                badgeCount = state.inboxBadgeCount,
+                badgeCount = state.inboxNeedsBadgeCount,
+                showDot = state.inboxNeedsBadgeCount == 0 && state.inboxHasUnseenUpdates,
                 onClick = callbacks.onOpenInbox,
             )
         },
@@ -1177,37 +1189,18 @@ private fun ChatComposerDock(
             )
         }
 
-        AnimatedVisibility(
-            visible = sessionApprovals.isNotEmpty(),
-            enter = fadeIn(tween(150)) + expandVertically(tween(180)),
-            exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
-        ) {
-            val primaryCard = sessionApprovals.firstOrNull()
-            if (primaryCard != null) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    InlineApprovalBlock(
-                        card = primaryCard,
-                        busy = state.approvalBusy,
-                        onApprove = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            callbacks.onApproveInline(primaryCard)
-                        },
-                        onReject = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            callbacks.onRejectInline(primaryCard)
-                        },
-                        onClick = { callbacks.onInspectApproval(primaryCard.tokenId) },
-                    )
-                    if (sessionApprovals.size > 1) {
-                        Text(
-                            text = "+${sessionApprovals.size - 1} more approval waiting in this chat",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = c.ink3,
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                        )
-                    }
-                }
-            }
+        ChatSessionInboxRequestsBlock(
+            state = state,
+            sessionApprovals = sessionApprovals,
+            callbacks = callbacks,
+        )
+
+        val askAboutDraft = state.activeAskAboutDraft
+        if (askAboutDraft != null) {
+            ChatAskAboutQuotationBar(
+                draft = askAboutDraft,
+                onDismiss = callbacks.onDismissAskAbout,
+            )
         }
 
         ActiveTurnOverridesStrip(
@@ -3744,5 +3737,153 @@ private fun LoadEarlierMessagesBanner(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ChatSessionInboxRequestsBlock(
+    state: AuraUiState,
+    sessionApprovals: List<ApprovalCardView>,
+    callbacks: ChatScreenCallbacks,
+) {
+    val c = LocalAuraColors.current
+    val haptics = LocalHapticFeedback.current
+    val sessionInboxItems = state.activeSessionInboxItems
+    val showSharedCard = sessionInboxItems.isNotEmpty()
+    val visible = showSharedCard || sessionApprovals.isNotEmpty()
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+        exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
+    ) {
+        if (showSharedCard) {
+            val primaryItem = sessionInboxItems.first()
+            val tokenId = primaryItem.tokenId.ifBlank { primaryItem.id }
+            val previewArtId = remember(tokenId, state.approvals) {
+                state.approvals
+                    .firstOrNull { it.tokenId == tokenId }
+                    ?.let { extractDesktopApprovalPreviewArtifactId(it) }
+                    .orEmpty()
+            }
+            LaunchedEffect(previewArtId) {
+                if (previewArtId.isNotBlank() && state.attachmentPreviews[previewArtId] == null) {
+                    callbacks.onLoadAttachmentPreview(previewArtId)
+                }
+            }
+            val previewBytes = previewArtId.takeIf { it.isNotBlank() }?.let { state.attachmentPreviews[it] }
+            val nowMs = remember(state.inbox.lastSyncedAtMs, sessionInboxItems.size) { currentEpochMillis() }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                InboxItemCard(
+                    cardState = InboxItemCardState(
+                        item = primaryItem,
+                        nowEpochMs = nowMs,
+                        disconnected = state.connectionState == RealtimeConnectionState.DISCONNECTED,
+                        settled = false,
+                        canDecide = state.hasApprovalsCapability && !state.inbox.noApprovalsPermission,
+                        feedback = state.inbox.cardFeedback[primaryItem.stableKey] ?: InboxCardFeedbackState(),
+                        fullArgumentsText = state.inbox.fullArgumentsByTokenId[tokenId] ?: primaryItem.fullArguments,
+                        fullArgumentsLoading = tokenId in state.inbox.fullArgumentsLoadingTokenIds,
+                        fullArgumentsViewed = tokenId in state.inbox.fullArgumentsViewedTokenIds,
+                        fullArgumentsError = state.inbox.fullArgumentsErrorByTokenId[tokenId],
+                        previewImageBytes = previewBytes,
+                    ),
+                    callbacks = callbacks.inboxCardCallbacks,
+                )
+                if (sessionInboxItems.size > 1) {
+                    Text(
+                        text = "+${sessionInboxItems.size - 1} more waiting in this chat",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.ink3,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+            }
+        } else {
+            val primaryCard = sessionApprovals.firstOrNull()
+            if (primaryCard != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    InlineApprovalBlock(
+                        card = primaryCard,
+                        busy = state.approvalBusy,
+                        onApprove = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            callbacks.onApproveInline(primaryCard)
+                        },
+                        onReject = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            callbacks.onRejectInline(primaryCard)
+                        },
+                        onClick = { callbacks.onInspectApproval(primaryCard.tokenId) },
+                    )
+                    if (sessionApprovals.size > 1) {
+                        Text(
+                            text = "+${sessionApprovals.size - 1} more waiting in this chat",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.ink3,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatAskAboutQuotationBar(
+    draft: InboxAskAboutDraft,
+    onDismiss: () -> Unit,
+) {
+    val c = LocalAuraColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(c.surface)
+            .border(
+                width = 1.dp,
+                color = if (draft.outside) c.warn.copy(alpha = 0.5f) else c.hairlineStrong,
+                shape = RoundedCornerShape(14.dp),
+            )
+            .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = draft.title,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = c.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (draft.preview.isNotBlank() && draft.preview != draft.title) {
+                Text(
+                    text = draft.preview,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.ink2,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (draft.outside) {
+                Text(
+                    text = InboxCopy.OUTSIDE_TEXT_WARNING,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.warn,
+                )
+            }
+        }
+        AuraIconAction(
+            icon = AuraIcons.Close,
+            contentDescription = "Remove attached update",
+            tint = c.ink3,
+            iconSize = 15.dp,
+            onClick = onDismiss,
+        )
     }
 }

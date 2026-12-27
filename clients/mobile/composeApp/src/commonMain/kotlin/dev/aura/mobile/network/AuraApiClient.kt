@@ -10,9 +10,17 @@ import dev.aura.mobile.protocol.AnswerClarificationResponse
 import dev.aura.mobile.protocol.ApiErrorEnvelope
 import dev.aura.mobile.protocol.AppApiException
 import dev.aura.mobile.protocol.ApprovalCardView
+import dev.aura.mobile.protocol.ApprovalChallengeRequest
 import dev.aura.mobile.protocol.ApprovalChallengeResponse
 import dev.aura.mobile.protocol.AttachmentUploadResponse
 import dev.aura.mobile.protocol.AuraWireJson
+import dev.aura.mobile.protocol.InboxEffectChallengeRequest
+import dev.aura.mobile.protocol.InboxEffectChallengeResponse
+import dev.aura.mobile.protocol.InboxEffectMarkRequest
+import dev.aura.mobile.protocol.InboxEffectMarkResponse
+import dev.aura.mobile.protocol.InboxItemResponse
+import dev.aura.mobile.protocol.InboxListResponse
+import dev.aura.mobile.protocol.InboxSeenRequest
 import dev.aura.mobile.protocol.CancelTurnResponse
 import dev.aura.mobile.protocol.CanvasActionRequest
 import dev.aura.mobile.protocol.CanvasActionResponse
@@ -718,10 +726,13 @@ class AuraApiClient(
                     message = stale.error.message.ifBlank { "The preview changed; please review it again." },
                 )
             }
+            val envelope = runCatching {
+                AuraWireJson.decodeFromString(ApiErrorEnvelope.serializer(), raw)
+            }.getOrNull()
             throw AppApiException(
                 statusCode = 409,
-                errorCode = stale?.error?.code ?: "conflict",
-                message = stale?.error?.message ?: raw.ifBlank { "HTTP 409" },
+                errorCode = envelope?.error?.code ?: stale?.error?.code ?: "conflict",
+                message = envelope?.error?.message ?: stale?.error?.message ?: raw.ifBlank { "HTTP 409" },
             )
         }
         if (!response.status.isSuccess()) {
@@ -1071,10 +1082,114 @@ class AuraApiClient(
         baseUrl: String,
         credential: String,
         tokenId: String,
+        action: String? = null,
     ): ApprovalChallengeResponse {
         val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/approvals/$tokenId/challenge"
         val response = httpClient.post(url) {
             header(HttpHeaders.Authorization, "Bearer $credential")
+            val cleanAction = action?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanAction != null) {
+                contentType(ContentType.Application.Json)
+                setBody(
+                    AuraWireJson.encodeToString(
+                        ApprovalChallengeRequest.serializer(),
+                        ApprovalChallengeRequest(action = cleanAction),
+                    ),
+                )
+            }
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun getInbox(
+        baseUrl: String,
+        credential: String,
+        view: String = "needs",
+        sessionId: String? = null,
+        cursor: String? = null,
+        limit: Int = 50,
+    ): InboxListResponse {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/inbox"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            if (view.isNotBlank() && view != "needs") {
+                parameter("view", view)
+            }
+            if (!sessionId.isNullOrBlank()) {
+                parameter("session_id", sessionId)
+            }
+            if (!cursor.isNullOrBlank()) {
+                parameter("cursor", cursor)
+            }
+            parameter("limit", limit.coerceIn(1, 50))
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun getInboxItem(
+        baseUrl: String,
+        credential: String,
+        kind: String,
+        id: String,
+    ): InboxItemResponse {
+        val encodedKind = kind.trim().encodeURLPathPart()
+        val encodedId = id.trim().encodeURLPathPart()
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/inbox/$encodedKind/$encodedId"
+        val response = httpClient.get(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun markInboxSeen(
+        baseUrl: String,
+        credential: String,
+        request: InboxSeenRequest,
+    ) {
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/inbox/seen"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(InboxSeenRequest.serializer(), request))
+        }
+        if (!response.status.isSuccess()) {
+            throwParsedError(response)
+        }
+    }
+
+    suspend fun challengeInboxEffect(
+        baseUrl: String,
+        credential: String,
+        id: String,
+        outcome: String,
+    ): InboxEffectChallengeResponse {
+        val encodedId = id.trim().encodeURLPathPart()
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/inbox/effects/$encodedId/challenge"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(
+                AuraWireJson.encodeToString(
+                    InboxEffectChallengeRequest.serializer(),
+                    InboxEffectChallengeRequest(outcome = outcome),
+                ),
+            )
+        }
+        return decodeOrThrow(response)
+    }
+
+    suspend fun markInboxEffect(
+        baseUrl: String,
+        credential: String,
+        id: String,
+        request: InboxEffectMarkRequest,
+    ): InboxEffectMarkResponse {
+        val encodedId = id.trim().encodeURLPathPart()
+        val url = "${CanonicalBaseUrl.normalize(baseUrl)}/v1/app/inbox/effects/$encodedId/mark"
+        val response = httpClient.post(url) {
+            header(HttpHeaders.Authorization, "Bearer $credential")
+            contentType(ContentType.Application.Json)
+            setBody(AuraWireJson.encodeToString(InboxEffectMarkRequest.serializer(), request))
         }
         return decodeOrThrow(response)
     }

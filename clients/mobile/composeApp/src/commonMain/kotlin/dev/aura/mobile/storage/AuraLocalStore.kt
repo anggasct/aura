@@ -4,10 +4,12 @@ import dev.aura.mobile.protocol.ActivityRunsResponse
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.ClarificationView
 import dev.aura.mobile.protocol.CommandCatalogSnapshot
+import dev.aura.mobile.protocol.InboxCachedSnapshot
 import dev.aura.mobile.protocol.ListProjectsResponse
 import dev.aura.mobile.protocol.NodeEventFrame
 import dev.aura.mobile.protocol.NodeGeofence
 import dev.aura.mobile.protocol.NodeNotificationFilter
+import dev.aura.mobile.protocol.SendMessageAboutPayload
 import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.protocol.TurnEvent
 import kotlinx.serialization.Serializable
@@ -30,6 +32,7 @@ data class OutboxMessage(
     val effortHint: String? = null,
     val skill: String? = null,
     val projectId: String? = null,
+    val about: SendMessageAboutPayload? = null,
     val state: OutboxState = OutboxState.QUEUED,
     val attempts: Int = 0,
     val createdAtMs: Long,
@@ -135,6 +138,9 @@ interface AuraLocalStore {
 
     suspend fun saveProjectsSnapshot(snapshot: ListProjectsResponse, updatedAtMs: Long = 0L) = Unit
     suspend fun loadProjectsSnapshot(): ListProjectsResponse? = null
+
+    suspend fun saveInboxSnapshot(view: String, snapshot: InboxCachedSnapshot) = Unit
+    suspend fun loadInboxSnapshot(view: String): InboxCachedSnapshot? = null
 
     suspend fun upsertMeshKeyEpoch(record: MeshKeyEpochRecord) = Unit
     suspend fun getMeshKeyEpoch(epoch: Long): MeshKeyEpochRecord? = null

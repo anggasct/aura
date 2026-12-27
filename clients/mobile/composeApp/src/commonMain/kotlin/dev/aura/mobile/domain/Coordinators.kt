@@ -11,6 +11,9 @@ import dev.aura.mobile.network.ClientRuntimeInfo
 import dev.aura.mobile.protocol.AppApiException
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.ClientUpgradeRequiredException
+import dev.aura.mobile.protocol.InboxEffectMarkRequest
+import dev.aura.mobile.protocol.InboxEffectMarkResponse
+import dev.aura.mobile.protocol.InboxItem
 import dev.aura.mobile.protocol.NodeResumeRequest
 import dev.aura.mobile.protocol.NodeResumeResponse
 import dev.aura.mobile.protocol.OperationChallengeRequest
@@ -19,6 +22,7 @@ import dev.aura.mobile.protocol.OperationPreviewRequest
 import dev.aura.mobile.protocol.PairRedeemRequest
 import dev.aura.mobile.protocol.ResolveApprovalRequest
 import dev.aura.mobile.protocol.ResolveApprovalResponse
+import dev.aura.mobile.protocol.SendMessageAboutPayload
 import dev.aura.mobile.protocol.SendMessageOutcome
 import dev.aura.mobile.protocol.SendMessageRequest
 import dev.aura.mobile.protocol.UnlockProof
@@ -401,6 +405,7 @@ class OutboxCoordinator(
         effortHint: String? = null,
         skill: String? = null,
         projectId: String? = null,
+        about: SendMessageAboutPayload? = null,
     ): OutboxMessage {
         val key = "msg_${HexCodec.encodeLower(PlatformCrypto.randomBytes(16))}"
         val message = OutboxMessage(
@@ -412,6 +417,7 @@ class OutboxCoordinator(
             effortHint = effortHint,
             skill = skill,
             projectId = projectId?.trim()?.takeIf { it.isNotEmpty() },
+            about = about,
             state = OutboxState.QUEUED,
             attempts = 0,
             createdAtMs = nowMs(),
@@ -441,6 +447,7 @@ class OutboxCoordinator(
                         effortHint = item.effortHint,
                         skill = item.skill,
                         projectId = item.projectId?.takeIf { it.isNotBlank() },
+                        about = item.about,
                     ),
                     idempotencyKey = item.idempotencyKey,
                 )
@@ -505,7 +512,7 @@ class ApprovalCoordinator(
         return detail
     }
 
-    suspend fun reject(card: ApprovalCardView): ResolveApprovalResponse {
+    suspend fun reject(card: ApprovalCardView, note: String? = null): ResolveApprovalResponse {
         val paired = requireNotNull(credentialStore.load()) { "device not paired" }
         val response = api.resolveApproval(
             baseUrl = paired.baseUrl,
@@ -516,6 +523,7 @@ class ApprovalCoordinator(
                 argumentsDigest = card.argumentsDigest,
                 previewDigest = card.previewDigest.ifBlank { null },
                 unlockProof = null,
+                note = note?.trim()?.takeIf { it.isNotEmpty() },
             ),
         )
         localStore.upsertApproval(card.copy(state = "resolved", decision = response.decision))
@@ -531,7 +539,7 @@ class ApprovalCoordinator(
         }
         val paired = requireNotNull(credentialStore.load()) { "device not paired" }
         val unlockProof = if (card.unlockRequired) {
-            val challenge = api.createApprovalChallenge(paired.baseUrl, paired.credential, card.tokenId)
+            val challenge = api.createApprovalChallenge(paired.baseUrl, paired.credential, card.tokenId, action = action)
             val canonicalBytes = AuraCrypto.buildApprovalUnlockMessage(
                 tokenId = challenge.tokenId,
                 deviceId = challenge.deviceId,
@@ -542,8 +550,8 @@ class ApprovalCoordinator(
             )
             val sig = hardwareKeyStore.signApprovalUnlock(
                 canonicalMessage = canonicalBytes,
-                promptTitle = "Approve ${card.toolName.ifBlank { "Operation" }}",
-                promptSubtitle = "Verify hardware unlock proof (${card.riskClass})",
+                promptTitle = card.ask?.title?.takeIf { it.isNotBlank() } ?: "Allow this action",
+                promptSubtitle = "Confirm to continue",
             )
             UnlockProof(
                 nonce = challenge.nonce,
@@ -567,6 +575,96 @@ class ApprovalCoordinator(
         )
         localStore.upsertApproval(card.copy(state = "resolved", decision = response.decision))
         return response
+    }
+
+    suspend fun resolveInboxApproval(
+        item: InboxItem,
+        action: String,
+        note: String? = null,
+    ): ResolveApprovalResponse {
+        require(action == "approve" || action == "reject" || action == "allow_standing" || action == "allow_scoped") {
+            "unsupported approval action: $action"
+        }
+        val paired = requireNotNull(credentialStore.load()) { "device not paired" }
+        val tokenId = item.tokenId.ifBlank { item.id }
+        val unlockProof = if (
+            item.unlockRequired &&
+            (action == "approve" || action == "allow_standing" || action == "allow_scoped")
+        ) {
+            val challenge = api.createApprovalChallenge(paired.baseUrl, paired.credential, tokenId, action = action)
+            val canonicalBytes = AuraCrypto.buildApprovalUnlockMessage(
+                tokenId = challenge.tokenId,
+                deviceId = challenge.deviceId,
+                argumentsDigest = challenge.argumentsDigest,
+                previewDigest = challenge.previewDigest,
+                nonce = challenge.nonce,
+                action = action,
+            )
+            val sig = hardwareKeyStore.signApprovalUnlock(
+                canonicalMessage = canonicalBytes,
+                promptTitle = item.title.ifBlank { "Allow this action" },
+                promptSubtitle = "Confirm to continue",
+            )
+            UnlockProof(
+                nonce = challenge.nonce,
+                sigFormat = sig.sigFormat,
+                signatureB64 = sig.signatureB64,
+            )
+        } else {
+            null
+        }
+        return api.resolveApproval(
+            baseUrl = paired.baseUrl,
+            credential = paired.credential,
+            tokenId = tokenId,
+            request = ResolveApprovalRequest(
+                action = action,
+                argumentsDigest = item.requestDigest,
+                previewDigest = item.previewDigest.ifBlank { null },
+                unlockProof = unlockProof,
+                note = note?.trim()?.takeIf { it.isNotEmpty() },
+            ),
+        )
+    }
+
+    suspend fun markInboxEffectWithUnlock(
+        item: InboxItem,
+        succeeded: Boolean,
+    ): InboxEffectMarkResponse {
+        val paired = requireNotNull(credentialStore.load()) { "device not paired" }
+        val intentId = item.unsure?.intentId?.ifBlank { null } ?: item.id
+        val outcome = if (succeeded) "succeeded" else "failed"
+        val challenge = api.challengeInboxEffect(paired.baseUrl, paired.credential, intentId, outcome)
+        val opId = challenge.operationId.ifBlank { "inbox.effect.mark" }
+        val deviceId = challenge.deviceId.ifBlank { paired.deviceId }
+        val canonicalBytes = AuraCrypto.buildOperationUnlockMessage(
+            operationId = opId,
+            deviceId = deviceId,
+            requestDigest = challenge.requestDigest,
+            previewDigest = challenge.previewDigest,
+            nonce = challenge.nonce,
+        )
+        val sig = hardwareKeyStore.signApprovalUnlock(
+            canonicalMessage = canonicalBytes,
+            promptTitle = item.title.ifBlank { "Confirm what happened" },
+            promptSubtitle = if (succeeded) "Confirm this was sent" else "Confirm this was not sent",
+        )
+        return api.markInboxEffect(
+            baseUrl = paired.baseUrl,
+            credential = paired.credential,
+            id = intentId,
+            request = InboxEffectMarkRequest(
+                outcome = outcome,
+                succeeded = succeeded,
+                requestDigest = challenge.requestDigest.ifBlank { null },
+                previewDigest = challenge.previewDigest.ifBlank { null },
+                unlockProof = UnlockProof(
+                    nonce = challenge.nonce,
+                    sigFormat = sig.sigFormat,
+                    signatureB64 = sig.signatureB64,
+                ),
+            ),
+        )
     }
 
     suspend fun resumeNodeWithBiometric(

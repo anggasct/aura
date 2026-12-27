@@ -4,6 +4,14 @@ import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.AuraWireJson
 import dev.aura.mobile.protocol.GovernanceParsers
 import dev.aura.mobile.protocol.IdentityProof
+import dev.aura.mobile.protocol.InboxChangedPayload
+import dev.aura.mobile.protocol.InboxEffectChallengeRequest
+import dev.aura.mobile.protocol.InboxEffectChallengeResponse
+import dev.aura.mobile.protocol.InboxEffectMarkRequest
+import dev.aura.mobile.protocol.InboxEffectMarkResponse
+import dev.aura.mobile.protocol.InboxItemResponse
+import dev.aura.mobile.protocol.InboxListResponse
+import dev.aura.mobile.protocol.InboxSeenRequest
 import dev.aura.mobile.protocol.IssuePairCodeResponse
 import dev.aura.mobile.protocol.OperationDataParser
 import dev.aura.mobile.protocol.PairRedeemRequest
@@ -16,6 +24,9 @@ import dev.aura.mobile.protocol.PushRegistrationRequest
 import dev.aura.mobile.protocol.PushRegistrationResponse
 import dev.aura.mobile.protocol.PushTestResponse
 import dev.aura.mobile.protocol.RelayStatusResponse
+import dev.aura.mobile.protocol.SendMessageAboutPayload
+import dev.aura.mobile.protocol.SendMessageRequest
+import dev.aura.mobile.protocol.SessionSummary
 import dev.aura.mobile.protocol.UnlockProof
 import dev.aura.mobile.protocol.WebQrLoginApproveRequest
 import dev.aura.mobile.protocol.WebQrLoginInspectResponse
@@ -767,5 +778,208 @@ class CrossSurfaceContractGateTest {
         assertEquals("on", parsedDevices[0].push?.state)
         assertEquals("gateway", parsedDevices[0].push?.provider)
         assertEquals("arrived", parsedDevices[0].push?.checkResult)
+    }
+
+    @Test
+    fun inboxContractsMatchGoldenManifestAndDecodeRealServerFixtures() {
+        val repoRoot = locateRepoRoot()
+        val manifest = loadManifest(repoRoot)
+
+        assertTrue("rewind_conflict" in manifest.errorCodes)
+        assertTrue("preview_stale" in manifest.errorCodes)
+        assertTrue("capability_denied" in manifest.errorCodes)
+
+        val rawRoot = Json.parseToJsonElement(File(repoRoot, "testdata/golden/app-contracts.json").readText()).jsonObject
+        val endpoints = (rawRoot["rest_endpoints"] as JsonArray).map { it.jsonObject }
+        fun endpointObj(method: String, path: String): JsonObject =
+            endpoints.firstOrNull {
+                it["method"]?.jsonPrimitive?.content == method && it["path"]?.jsonPrimitive?.content == path
+            } ?: error("Missing endpoint $method $path in app-contracts.json")
+
+        val listEp = endpointObj("GET", "/v1/app/inbox")
+        val listRespFields = (listEp["response_fields"] as JsonArray).map { it.jsonPrimitive.content }.toSet()
+        assertTrue(setOf("view", "needs", "updates_unseen", "items", "next_cursor", "unavailable", "done_summary").all { it in listRespFields })
+
+        val getEp = endpointObj("GET", "/v1/app/inbox/:kind/:id")
+        val getRespFields = (getEp["response_fields"] as JsonArray).map { it.jsonPrimitive.content }.toSet()
+        assertEquals(setOf("item", "settled"), getRespFields)
+
+        val seenEp = endpointObj("POST", "/v1/app/inbox/seen")
+        val seenReqFields = (seenEp["request_fields"] as JsonArray).map { it.jsonPrimitive.content }.toSet()
+        assertEquals(setOf("ids", "all_before"), seenReqFields)
+
+        val effectChalEp = endpointObj("POST", "/v1/app/inbox/effects/:id/challenge")
+        val effectChalRespFields = (effectChalEp["response_fields"] as JsonArray).map { it.jsonPrimitive.content }.toSet()
+        assertTrue(setOf("nonce", "operation_id", "device_id", "request_digest", "preview_digest", "expires_at").all { it in effectChalRespFields })
+
+        val effectMarkEp = endpointObj("POST", "/v1/app/inbox/effects/:id/mark")
+        val effectMarkReqFields = (effectMarkEp["request_fields"] as JsonArray).map { it.jsonPrimitive.content }.toSet()
+        assertTrue(setOf("outcome", "succeeded", "request_digest", "preview_digest", "unlock_proof").all { it in effectMarkReqFields })
+        val effectMarkRespFields = (effectMarkEp["response_fields"] as JsonArray).map { it.jsonPrimitive.content }.toSet()
+        assertEquals(setOf("resolved", "intent_id", "state", "succeeded", "reason"), effectMarkRespFields)
+
+        val msgEp = endpointObj("POST", "/v1/app/sessions/:session_id/messages")
+        val msgReqFields = (msgEp["request_fields"] as JsonArray).map { it.jsonPrimitive.content }.toSet()
+        assertTrue("about" in msgReqFields)
+
+        val wsObj = rawRoot["ws_frames"]?.jsonObject ?: error("ws_frames missing")
+        val serverTypes = (wsObj["server_types"] as JsonArray).map { it.jsonPrimitive.content }.toSet()
+        assertTrue("inbox.changed" in serverTypes)
+
+        val needsJson = """
+            {
+              "view": "needs",
+              "needs": 3,
+              "updates_unseen": 2,
+              "next_cursor": "eyJ2IjoxfQ",
+              "unavailable": ["handoff"],
+              "items": [
+                {
+                  "id": "tok_perm_1",
+                  "kind": "permission",
+                  "group": "waits",
+                  "status": "open",
+                  "title": "Run a command on home-server?",
+                  "subtitle": "From Move nightly backups",
+                  "summary": "systemctl --user restart backup.timer",
+                  "why": "This starts using the new disk tonight.",
+                  "preview_lines": ["and 2 more settings"],
+                  "outside_content": false,
+                  "full_view_required": true,
+                  "unlock_required": true,
+                  "can_allow_standing": true,
+                  "rule_label": "Always allow this exact command",
+                  "standing_rule_kind": "exec_allow_rule",
+                  "session_id": "main/app/sess1",
+                  "session_title": "Move nightly backups",
+                  "created_at": "2026-12-26T09:14:00Z",
+                  "token_id": "tok_perm_1",
+                  "request_digest": "${"a".repeat(64)}",
+                  "preview_digest": "${"b".repeat(64)}",
+                  "reviewer": {"signal": "caution", "summary": "restarts a system timer", "matched_rule_ids": ["r_exec_1"], "flagged": true},
+                  "technical": {"token_id": "tok_perm_1", "tool_name": "shell_exec", "digest": "${"a".repeat(64)}", "session_id": "main/app/sess1"}
+                },
+                {
+                  "id": "eff_1",
+                  "kind": "unsure",
+                  "group": "decide",
+                  "status": "open",
+                  "title": "Could not tell if sending an email finished",
+                  "summary": "Aura lost touch before confirming whether it went through.",
+                  "session_id": "main/app/sess1",
+                  "created_at": "2026-12-26T09:00:00Z",
+                  "unsure": {"intent_id": "eff_1", "tool_name": "email.send", "target": "sending an email", "state": "unknown", "stuck_since": "2026-12-26T09:02:00Z"},
+                  "technical": {"effect_id": "eff_1", "tool_name": "email.send"}
+                },
+                {
+                  "id": "tok_legacy_fallback",
+                  "kind": "permission",
+                  "group": "waits",
+                  "status": "open",
+                  "title": "Allow running commands?",
+                  "summary": "ls -la",
+                  "created_at": "2026-12-20T09:00:00Z",
+                  "token_id": "tok_legacy_fallback"
+                }
+              ]
+            }
+        """.trimIndent()
+        val decodedNeeds = AuraWireJson.decodeFromString(InboxListResponse.serializer(), needsJson)
+        assertEquals("needs", decodedNeeds.view)
+        assertEquals(3, decodedNeeds.needs)
+        assertEquals(2, decodedNeeds.updatesUnseen)
+        assertEquals("eyJ2IjoxfQ", decodedNeeds.nextCursor)
+        assertEquals(listOf("handoff"), decodedNeeds.unavailable)
+        assertEquals(3, decodedNeeds.items.size)
+        assertTrue(decodedNeeds.items[0].fullViewRequired)
+        assertEquals("exec_allow_rule", decodedNeeds.items[0].standingRuleKind)
+        assertEquals("eff_1", decodedNeeds.items[1].unsure?.intentId)
+        assertEquals("Allow running commands?", decodedNeeds.items[2].title)
+
+        val doneJson = """
+            {
+              "view": "done",
+              "needs": 0,
+              "updates_unseen": 0,
+              "items": [
+                {
+                  "id": "tok_done_1",
+                  "kind": "permission",
+                  "group": "waits",
+                  "status": "approved",
+                  "title": "Change weekend-plan.md?",
+                  "session_id": "main/app/sess1",
+                  "created_at": "2026-12-26T09:10:00Z",
+                  "decided_at": "2026-12-26T09:14:00Z",
+                  "decided_by_device": "Pixel 9",
+                  "rewind": {"session_id": "main/app/sess1", "turn_id": "turn_1", "checkpoint_id": "cp_1", "event_sequence": 12, "workspace_root": "/home/owner/notes", "created_at": "2026-12-26T09:10:00Z"}
+                }
+              ],
+              "done_summary": {
+                "standing_rules": [
+                  {"id": "rule_1", "kind": "exec_allow_rule", "rule": "restic snapshots", "label": "restic snapshots on home-server", "created_at": "2026-12-18T10:00:00Z", "revocable": true, "pattern": "restic snapshots"}
+                ],
+                "reviewer_decisions_30d": 12
+              }
+            }
+        """.trimIndent()
+        val decodedDone = AuraWireJson.decodeFromString(InboxListResponse.serializer(), doneJson)
+        assertEquals("cp_1", decodedDone.items.first().rewind?.checkpointId)
+        assertEquals(12, decodedDone.doneSummary?.reviewerDecisions30d)
+        assertEquals(1, decodedDone.doneSummary?.standingRules?.size)
+
+        val singleJson = """{"item":{"id":"tok_perm_1","kind":"permission","group":"waits","status":"approved","title":"Run a command?","created_at":"2026-12-26T09:00:00Z"},"settled":true}"""
+        val decodedSingle = AuraWireJson.decodeFromString(InboxItemResponse.serializer(), singleJson)
+        assertTrue(decodedSingle.settled)
+        assertEquals("tok_perm_1", decodedSingle.item?.id)
+
+        val decodedChanged = AuraWireJson.decodeFromString(InboxChangedPayload.serializer(), """{"needs":4,"updates_unseen":1}""")
+        assertEquals(4, decodedChanged.needs)
+        assertEquals(1, decodedChanged.updatesUnseen)
+
+        val decodedSession = AuraWireJson.decodeFromString(
+            SessionSummary.serializer(),
+            """{"id":"main/app/s1","title":"Email","team":{"working":1,"needs_you":2},"needs_you":2}""",
+        )
+        assertEquals(2, decodedSession.needsYou)
+        assertEquals(1, decodedSession.team?.working)
+
+        val encodedSeen = AuraWireJson.encodeToString(InboxSeenRequest.serializer(), InboxSeenRequest(ids = listOf("upd_1")))
+        assertTrue(encodedSeen.contains("\"ids\":[\"upd_1\"]"))
+
+        val encodedAbout = AuraWireJson.encodeToString(
+            SendMessageRequest.serializer(),
+            SendMessageRequest(text = "What changed?", about = SendMessageAboutPayload(inboxUpdate = "upd_1")),
+        )
+        assertTrue(encodedAbout.contains("\"inbox_update\":\"upd_1\""))
+
+        val encodedEffectChal = AuraWireJson.encodeToString(
+            InboxEffectChallengeRequest.serializer(),
+            InboxEffectChallengeRequest(outcome = "failed"),
+        )
+        assertTrue(encodedEffectChal.contains("\"outcome\":\"failed\""))
+        val decodedEffectChal = AuraWireJson.decodeFromString(
+            InboxEffectChallengeResponse.serializer(),
+            """{"nonce":"0123456789abcdef0123456789abcdef","operation_id":"inbox.effect.mark","device_id":"dev1","request_digest":"${"a".repeat(64)}","preview_digest":"${"b".repeat(64)}","expires_at":"2026-12-26T10:00:00Z"}""",
+        )
+        assertEquals("inbox.effect.mark", decodedEffectChal.operationId)
+
+        val encodedEffectMark = AuraWireJson.encodeToString(
+            InboxEffectMarkRequest.serializer(),
+            InboxEffectMarkRequest(
+                outcome = "failed",
+                succeeded = false,
+                requestDigest = "a".repeat(64),
+                previewDigest = "b".repeat(64),
+                unlockProof = UnlockProof(nonce = "n", sigFormat = "asn1_der", signatureB64 = "c2ln=="),
+            ),
+        )
+        assertTrue(encodedEffectMark.contains("\"unlock_proof\""))
+        val decodedEffectMark = AuraWireJson.decodeFromString(
+            InboxEffectMarkResponse.serializer(),
+            """{"resolved":true,"intent_id":"eff_1","state":"failed","succeeded":false,"reason":"owner checked"}""",
+        )
+        assertTrue(decodedEffectMark.resolved)
+        assertEquals("owner checked", decodedEffectMark.reason)
     }
 }
