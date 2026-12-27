@@ -3123,7 +3123,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		},
 		Changes:        &appAutomationsChangeNotifier{appServerRef: &s.appServerRef},
 		Timezone:       &liveOwnerTimezone{liveCfg: b.liveCfg, cfg: cfg},
-		Draft:          &modelDraftCompleter{models: b.models, liveCfg: b.liveCfg, cfg: cfg},
+		Draft:          &modelDraftCompleter{models: b.budgetedModels(), liveCfg: b.liveCfg, cfg: cfg},
 		Vault:          b.sharedSecretVault(),
 		SecretSource:   b.liveStrictSecretSource(),
 		Privacy:        s.appNotifier,

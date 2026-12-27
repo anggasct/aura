@@ -38811,7 +38811,7 @@ func (r *broadcastAliasResolver) OwnerChannelAlias(channel string) string {
 }
 
 type modelDraftCompleter struct {
-	models  *model.Registry
+	models  *model.BudgetedSource
 	liveCfg *atomic.Pointer[appconfig.Config]
 	cfg     *appconfig.Config
 }
@@ -38829,9 +38829,11 @@ func (c *modelDraftCompleter) CompleteDraft(ctx context.Context, systemPrompt, u
 	var llmModel aurallm.LLM
 	if curCfg != nil {
 		if _, target, ok := model.ResolveDefaultTarget(curCfg.Models, curCfg.ModelRoutes); ok && strings.TrimSpace(target) != "" {
-			if m, err := c.models.LLM(ctx, target); err == nil && m != nil {
-				llmModel = m
+			m, err := c.models.LLM(ctx, target)
+			if err != nil {
+				return "", err
 			}
+			llmModel = m
 		}
 	}
 	if llmModel == nil {

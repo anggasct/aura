@@ -732,26 +732,6 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 	if err != nil {
 		return nil, err
 	}
-	operations, err := schedule.NewOperations(&schedule.OperationDeps{
-		Config:       cfg.Scheduler,
-		Store:        jobs,
-		Service:      service,
-		Starter:      a.runtime,
-		Timezone:     schedule.TimezoneFunc(func() string { return ownerTZ }),
-		Vault:        appconfig.BuildSecretVault(cfg),
-		SecretSource: &strictSecretSource{cfg: cfg},
-		Privacy:      &ownerNotifier{cfg: cfg, db: a.db, sessions: turnstore.NewSessionService(a.db)},
-		WorkflowChecker: func(ctx context.Context, id string) error {
-			return checkScheduledWorkflow(ctx, cfg, a.db, id)
-		},
-		WebTools:   webToolsOfPersona(func() (*auraagent.Registry, error) { return buildAgentRegistry(cfg) }),
-		Owner:      &cfg.Broadcast,
-		TriggerPin: &skillsScriptSource{engine: a.skillsEngine, cfg: cfg, db: a.db, logger: a.logger},
-		RunOutputs: &cronRunOutputReader{broadcasts: broadcastStoreForSchedule, sessions: turnstore.NewSessionService(a.db)},
-	})
-	if err != nil {
-		return nil, err
-	}
 	knowledgeOperations := knowledge.UnavailableOperations()
 	if a.knowledge != nil {
 		knowledgeOperations, err = knowledge.NewOperations(&knowledge.OperationDeps{Service: a.knowledge, Logger: a.logger})
@@ -799,6 +779,27 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		PrincipalClass: string(principal.ClassOwner),
 		BudgetPool:     usage.PoolChat,
 	}, a.logger)
+	operations, err := schedule.NewOperations(&schedule.OperationDeps{
+		Config:       cfg.Scheduler,
+		Store:        jobs,
+		Service:      service,
+		Starter:      a.runtime,
+		Timezone:     schedule.TimezoneFunc(func() string { return ownerTZ }),
+		Draft:        &modelDraftCompleter{models: cliBudgeted, cfg: cfg},
+		Vault:        appconfig.BuildSecretVault(cfg),
+		SecretSource: &strictSecretSource{cfg: cfg},
+		Privacy:      &ownerNotifier{cfg: cfg, db: a.db, sessions: turnstore.NewSessionService(a.db)},
+		WorkflowChecker: func(ctx context.Context, id string) error {
+			return checkScheduledWorkflow(ctx, cfg, a.db, id)
+		},
+		WebTools:   webToolsOfPersona(func() (*auraagent.Registry, error) { return buildAgentRegistry(cfg) }),
+		Owner:      &cfg.Broadcast,
+		TriggerPin: &skillsScriptSource{engine: a.skillsEngine, cfg: cfg, db: a.db, logger: a.logger},
+		RunOutputs: &cronRunOutputReader{broadcasts: broadcastStoreForSchedule, sessions: turnstore.NewSessionService(a.db)},
+	})
+	if err != nil {
+		return nil, err
+	}
 	memoryOperations := memory.UnavailableOperations()
 	if a.memory != nil {
 		consModels := cliBudgeted
