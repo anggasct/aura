@@ -175,9 +175,10 @@ func TestRelayBinaryPairingInteropHarness(t *testing.T) {
 	approvalStore := durablesqlite.NewApprovalCardStore(db)
 	var handlerRef *appchannel.Handler
 	store := appdevice.NewStore(&appdevice.StoreOptions{
-		DB:            db,
-		Identity:      identity,
-		ApprovalCards: approvalStore,
+		DB:                 db,
+		Identity:           identity,
+		ApprovalCards:      approvalStore,
+		CountOwnerPasskeys: func(context.Context) (int, error) { return 1, nil },
 		OnDeviceRevoked: func(deviceID string) {
 			if handlerRef != nil {
 				handlerRef.CloseDeviceConnections(deviceID)
