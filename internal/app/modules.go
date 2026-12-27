@@ -39985,6 +39985,8 @@ func (s *appAutomationsService) AnswerReminder(ctx context.Context, _, id string
 		MaxSnoozes:   schedule.MaxReminderSnoozes,
 		CanSnooze:    snoozeCount < schedule.MaxReminderSnoozes,
 	}, nil
+}
+
 type lateBotVersionResolver struct {
 	svc atomic.Pointer[bots.VersionService]
 }

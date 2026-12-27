@@ -436,7 +436,7 @@ func TestBotDocumentVersionIsolationAndImmediateRemovalWithReadCacheAndRollback(
 			ToolVersion:     tools.Version,
 			Arguments:       json.RawMessage(fmt.Sprintf(`{"query":%q}`, query)),
 			Trust:           approval.TrustDerivedUntrusted,
-			Deadline:        now.Add(time.Minute),
+			Deadline:        time.Now().Add(time.Minute),
 			IdempotencyKey:  reqID,
 			EventSequence:   1,
 			EventInvocation: "inv-" + reqID,
