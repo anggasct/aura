@@ -88,6 +88,7 @@ func requestWithEveryFieldSet() *turn.TurnRequest {
 			AllowReadOnlyExec:         true,
 			ParkedWaitUntil:           time.Date(2031, time.March, 4, 6, 0, 0, 0, time.UTC),
 			MaxParkedRunsPerOwner:     10,
+			ResultTools:               []string{"aura_views_commit_refresh"},
 		},
 		JobTaint:             "a schedule created in a conversation with untrusted content",
 		JobID:                "job-7",

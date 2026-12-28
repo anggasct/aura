@@ -30,7 +30,6 @@ type stubViewSchedulePort struct {
 	mu             sync.Mutex
 	schedules      map[string]*canvas.ViewScheduleInfo
 	subdailyCount  int
-	failedCost     int64
 	pausedViews    []string
 	deletedViews   []string
 	intervalByWhen func(json.RawMessage) (time.Duration, error)

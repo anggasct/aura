@@ -1252,7 +1252,8 @@ func (s *Service) CommitRefresh(ctx context.Context, in *CommitRefreshInput) (Co
 	identical, diffSummary := DiffStructuralSkeleton(currentVer.StructuralSkeletonJSON, newSkeleton)
 	now := s.now().UTC()
 	// A change the owner asked for may reshape the view, unless outside content is in play.
-	if !identical && !(changing && !in.Tainted && !rec.Tainted) {
+	ownerReshapes := changing && !in.Tainted && !rec.Tainted
+	if !identical && !ownerReshapes {
 		prop := &ViewPendingProposal{
 			Blueprint:   canonicalBP,
 			Skeleton:    newSkeleton,

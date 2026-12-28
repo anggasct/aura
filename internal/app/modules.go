@@ -43539,15 +43539,13 @@ type appViewToolUseReader struct {
 	broker   *toolbroker.Broker
 }
 
-const maxViewToolUseEvents = 5000
-
 func (r *appViewToolUseReader) ReadOnlyToolsUsed(ctx context.Context, sessionID string) ([]string, error) {
 	if r == nil || r.sessions == nil || r.broker == nil {
-		return nil, nil
+		return nil, fault.New(canvas.ErrorCodeUnavailable, "chat history is unavailable")
 	}
 	var used []string
 	var after uint64
-	for seen := 0; seen < maxViewToolUseEvents; {
+	for {
 		events, err := r.sessions.ListEvents(ctx, sessionID, after, 500)
 		if err != nil {
 			return nil, err
@@ -43586,7 +43584,6 @@ func (r *appViewToolUseReader) ReadOnlyToolsUsed(ctx context.Context, sessionID 
 				}
 			}
 		}
-		seen += len(events)
 	}
 	return used, nil
 }

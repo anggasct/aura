@@ -458,17 +458,6 @@ func renderChartPNG(img *image.RGBA, face font.Face, rect image.Rectangle, chart
 		return
 	}
 	pts := series[0].Points
-	maxVal := 0.0
-	for _, s := range series {
-		for _, pt := range s.Points {
-			if math.Abs(pt.Value) > maxVal {
-				maxVal = math.Abs(pt.Value)
-			}
-		}
-	}
-	if maxVal == 0 {
-		maxVal = 1
-	}
 	w := rect.Dx()
 	h := rect.Dy()
 	switch chartType {

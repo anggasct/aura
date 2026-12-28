@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -56,8 +57,7 @@ func (s *viewRenewalStub) serve(w http.ResponseWriter, r *http.Request) {
 	for _, message := range req.Messages {
 		if message["role"] == "tool" {
 			answered = true
-			content, _ := json.Marshal(message["content"])
-			s.results = append(s.results, string(content))
+			s.results = append(s.results, fmt.Sprint(message["content"]))
 		}
 	}
 	viewID, total := s.viewID, s.total
@@ -68,11 +68,8 @@ func (s *viewRenewalStub) serve(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	if !answered && slices.Contains(names, viewCommitTool) {
-		args, _ := json.Marshal(map[string]any{
-			"view_id":   viewID,
-			"blueprint": json.RawMessage(`{"schema_version":"a2ui.v1","root":{"type":"text","id":"total","text":"` + total + `"}}`),
-		})
-		writeSSEToolCall(w, "call_commit", viewCommitTool, string(args))
+		args := fmt.Sprintf(`{"view_id":%q,"blueprint":{"schema_version":"a2ui.v1","root":{"type":"text","id":"total","text":%q}}}`, viewID, total)
+		writeSSEToolCall(w, "call_commit", viewCommitTool, args)
 		return
 	}
 	writeSSETextReply(w, "Done.")
@@ -184,5 +181,42 @@ func TestSavedViewRenewalCommitsThroughTheRealServer(t *testing.T) {
 		stub.mu.Lock()
 		defer stub.mu.Unlock()
 		t.Fatalf("after change: version=%d blueprint=%s tool results=%v", detail.View.CurrentVersion, detail.Blueprint, stub.results)
+	}
+
+	// A view made from outside text renews after the owner confirmed it, although nobody can be asked.
+	outside, err := views.KeepView(ctx, &canvas.KeepSavedViewInput{
+		OwnerID:     principal.OwnerID,
+		Title:       "Prices",
+		Blueprint:   json.RawMessage(`{"schema_version":"a2ui.v1","root":{"type":"text","id":"total","text":"1"}}`),
+		Tainted:     true,
+		TaintSource: "web page",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := views.ConfirmView(ctx, principal.OwnerID, outside.View.ID); err != nil {
+		t.Fatal(err)
+	}
+	stub.mu.Lock()
+	stub.viewID, stub.total = outside.View.ID, "2"
+	stub.mu.Unlock()
+	if _, err := views.TriggerManualRenewal(ctx, principal.OwnerID, outside.View.ID); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		detail, err = views.GetView(ctx, principal.OwnerID, outside.View.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if detail.View.State != canvas.SavedViewStateUpdating || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if detail.View.CurrentVersion != 2 {
+		stub.mu.Lock()
+		defer stub.mu.Unlock()
+		t.Fatalf("tainted view after renewal: state=%q version=%d error=%q tool results=%v",
+			detail.View.State, detail.View.CurrentVersion, detail.View.LastErrorCode, stub.results)
 	}
 }

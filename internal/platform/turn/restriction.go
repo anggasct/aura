@@ -36,6 +36,7 @@ func WithToolRestriction(ctx context.Context, r *ToolRestriction) context.Contex
 		AllowReadOnlyExec:         r.AllowReadOnlyExec,
 		ParkedWaitUntil:           r.ParkedWaitUntil,
 		MaxParkedRunsPerOwner:     r.MaxParkedRunsPerOwner,
+		ResultTools:               slices.Clone(r.ResultTools),
 	}
 	return context.WithValue(ctx, toolRestrictionContextKey{}, copied)
 }
@@ -62,6 +63,7 @@ func ToolRestrictionFrom(ctx context.Context) *ToolRestriction {
 		AllowReadOnlyExec:         r.AllowReadOnlyExec,
 		ParkedWaitUntil:           r.ParkedWaitUntil,
 		MaxParkedRunsPerOwner:     r.MaxParkedRunsPerOwner,
+		ResultTools:               slices.Clone(r.ResultTools),
 	}
 }
 

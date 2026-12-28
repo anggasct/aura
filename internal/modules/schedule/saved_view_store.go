@@ -153,15 +153,32 @@ func (s *SQLiteStore) ConfirmSavedViewJob(ctx context.Context, savedViewID strin
 	if s == nil || s.db == nil {
 		return fault.New(ErrorCodeInvalidArgument, "schedule store must not be nil")
 	}
-	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
-		UPDATE scheduled_job
-		SET state = ?, tainted = 0, taint_source = NULL, version = version + 1, updated_at = ?
-		WHERE saved_view_id = ? AND state = ?`,
-		JobActive, sqlite.FormatTime(now.UTC()), strings.TrimSpace(savedViewID), JobNeedsCheck,
-	); err != nil {
-		return fault.Wrap(ErrorCodeUnavailable, "confirm saved view schedule", sqlite.Classify(err))
-	}
-	return nil
+	return sqlite.RunInImmediateTx(ctx, s.db, func(txCtx context.Context) error {
+		job, found, err := s.JobBySavedViewID(txCtx, savedViewID)
+		if err != nil || !found || job.State != JobNeedsCheck {
+			return err
+		}
+		// A schedule that would break the sub-daily limit comes back switched off.
+		state := JobActive
+		if IsSubdailyJob(&job) {
+			count, cErr := s.CountActiveSubdailySavedViewJobs(txCtx, savedViewID)
+			if cErr != nil {
+				return cErr
+			}
+			if count >= MaxSubdailySavedViewJobs {
+				state = JobPaused
+			}
+		}
+		if _, err := sqlite.Conn(txCtx, s.db).ExecContext(txCtx, `
+			UPDATE scheduled_job
+			SET state = ?, tainted = 0, taint_source = NULL, version = version + 1, updated_at = ?
+			WHERE id = ? AND state = ?`,
+			state, sqlite.FormatTime(now.UTC()), job.ID, JobNeedsCheck,
+		); err != nil {
+			return fault.Wrap(ErrorCodeUnavailable, "confirm saved view schedule", sqlite.Classify(err))
+		}
+		return nil
+	})
 }
 
 type savedViewRenewalOutcome struct {

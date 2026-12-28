@@ -193,6 +193,13 @@ func changeNeedsCard(request *ToolRequest, definition *tools.Definition) bool {
 	return definition.Risk == tools.RiskChange && !definition.OwnerNotice && (!request.ContentTaintTracked || request.Tainted)
 }
 
+// reportsOwnRun tells whether the restriction of this run names the tool as the way it reports.
+func reportsOwnRun(ctx context.Context, request *ToolRequest, definition *tools.Definition) bool {
+	restriction := turn.ToolRestrictionFrom(ctx)
+	return restriction != nil && !definition.Privileged() && definition.Risk == tools.RiskChange &&
+		slices.Contains(restriction.ResultTools, request.ToolName)
+}
+
 func unattendedRequest(request *ToolRequest, definition *tools.Definition) bool {
 	return request == nil || definition == nil || request.Unattended || request.Origin.Unattended()
 }

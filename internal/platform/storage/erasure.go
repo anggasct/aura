@@ -104,7 +104,7 @@ func removeThumbnail(artifactRoot, digest string) error {
 		return nil
 	}
 	if _, err := hex.DecodeString(digest); err != nil {
-		return nil
+		return Errorf(ErrorCodeInvalidArgument, "blob digest must be valid hex")
 	}
 	absPath, err := resolveRootedPath(artifactRoot, ThumbnailRelPath(digest))
 	if err != nil {
