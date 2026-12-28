@@ -188,7 +188,7 @@ func injectPNGC2PAChunk(t *testing.T, basePNG []byte) []byte {
 		t.Fatalf("missing IEND in png")
 	}
 	insertAt := iendIdx - 4
-	payload := []byte("jumbc2pa-manifest-data")
+	payload := []byte("jumbc2pa-manifest-data c2pa.trainedAlgorithmicMedia")
 	var chunk bytes.Buffer
 	_ = binary.Write(&chunk, binary.BigEndian, uint32(len(payload)))
 	chunk.WriteString("caBX")

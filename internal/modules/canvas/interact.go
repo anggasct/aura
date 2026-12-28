@@ -182,7 +182,7 @@ func (s *Service) PresentA2UITx(ctx context.Context, in *PresentA2UIInput) (Pane
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
-	return s.store.UpsertWithConfig(ctx, &panel, s.cfg)
+	return s.store.UpsertWithConfig(ctx, &panel, &s.cfg)
 }
 
 func (s *Service) PresentA2UI(ctx context.Context, in *PresentA2UIInput) (Panel, error) {
@@ -263,7 +263,7 @@ func (s *Service) PresentMCPAppTx(ctx context.Context, in *PresentMCPAppInput) (
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
-	return s.store.UpsertWithConfig(ctx, &panel, s.cfg)
+	return s.store.UpsertWithConfig(ctx, &panel, &s.cfg)
 }
 
 func (s *Service) PresentMCPApp(ctx context.Context, in *PresentMCPAppInput) (Panel, error) {
@@ -493,6 +493,9 @@ func (s *Service) InteractTx(ctx context.Context, ownerID, panelID string, req *
 		}
 		if len(panel.MCPApp.AllowedActions) > 0 && !slices.Contains(panel.MCPApp.AllowedActions, actionID) {
 			return InteractResult{}, false, errorf(ErrorCodeForbidden, "action %q is not declared in mcp app allowed_actions", actionID)
+		}
+		if !s.mcpLimiter.Allow(trimmedOwner+"\x00"+panel.ID, s.now().UTC()) {
+			return InteractResult{}, false, errorf(ErrorCodeMCPBridgeRateLimited, "mcp app bridge rate limit exceeded")
 		}
 		tainted = true
 		taintSource = turn.TaintSourceMCPApp

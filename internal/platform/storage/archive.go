@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -196,24 +197,39 @@ func (s *ArtifactArchiveStore) DeleteOwnerArtifact(ctx context.Context, ownerID,
 		return false, nil, errNilArgument("artifact archive store")
 	}
 	conn := sqlite.Conn(ctx, s.db)
+	gallery := hasTable(ctx, conn, "generated_image")
 	var digest string
-	err = conn.QueryRowContext(ctx, `
+	query := `
 		SELECT ar.blob_digest
 		FROM artifact_ref ar
 		INNER JOIN session s ON s.id = ar.session_id
-		WHERE ar.id = ? AND s.owner_id = ?
-	`, artifactID, ownerID).Scan(&digest)
+		WHERE ar.id = ? AND s.owner_id = ?`
+	args := []any{artifactID, ownerID}
+	if gallery {
+		query += `
+		UNION
+		SELECT ar.blob_digest
+		FROM artifact_ref ar
+		INNER JOIN generated_image g ON g.artifact_id = ar.id OR g.retired_artifact_id = ar.id
+		WHERE ar.id = ? AND g.owner_id = ?`
+		args = append(args, artifactID, ownerID)
+	}
+	err = conn.QueryRowContext(ctx, query, args...).Scan(&digest)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil, nil
 	}
 	if err != nil {
 		return false, nil, sqlite.Classify(err)
 	}
-	res, err := conn.ExecContext(ctx, `
-		DELETE FROM artifact_ref
-		WHERE id = ?
-		  AND session_id IN (SELECT id FROM session WHERE owner_id = ?)
-	`, artifactID, ownerID)
+	if gallery {
+		if _, err := conn.ExecContext(ctx,
+			`DELETE FROM generated_image WHERE owner_id = ? AND (artifact_id = ? OR retired_artifact_id = ?)`,
+			ownerID, artifactID, artifactID,
+		); err != nil {
+			return false, nil, sqlite.Classify(err)
+		}
+	}
+	res, err := conn.ExecContext(ctx, `DELETE FROM artifact_ref WHERE id = ?`, artifactID)
 	if err != nil {
 		return false, nil, sqlite.Classify(err)
 	}
@@ -221,7 +237,11 @@ func (s *ArtifactArchiveStore) DeleteOwnerArtifact(ctx context.Context, ownerID,
 	if err != nil {
 		return false, nil, sqlite.Classify(err)
 	}
-	unlinked, err = s.pruneUnreferencedBlobs(ctx, []string{digest})
+	orphaned, err := s.dropOrphanedPictureSources(ctx)
+	if err != nil {
+		return n > 0, nil, err
+	}
+	unlinked, err = s.pruneUnreferencedBlobs(ctx, append(orphaned, digest))
 	if err != nil {
 		return n > 0, nil, err
 	}
@@ -254,6 +274,14 @@ func (s *ArtifactArchiveStore) DeleteSessionArtifacts(ctx context.Context, owner
 	if err := rows.Err(); err != nil {
 		return nil, sqlite.Classify(err)
 	}
+	if hasTable(ctx, conn, "generated_image") {
+		if _, err := conn.ExecContext(ctx,
+			`DELETE FROM generated_image WHERE session_id = ? AND session_id IN (SELECT id FROM session WHERE owner_id = ?)`,
+			sessionID, ownerID,
+		); err != nil {
+			return nil, sqlite.Classify(err)
+		}
+	}
 	if len(digests) == 0 {
 		return nil, nil
 	}
@@ -264,7 +292,53 @@ func (s *ArtifactArchiveStore) DeleteSessionArtifacts(ctx context.Context, owner
 	`, sessionID, ownerID); err != nil {
 		return nil, sqlite.Classify(err)
 	}
-	return s.pruneUnreferencedBlobs(ctx, digests)
+	orphaned, err := s.dropOrphanedPictureSources(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.pruneUnreferencedBlobs(ctx, append(digests, orphaned...))
+}
+
+// dropOrphanedPictureSources removes the files of already deleted pictures that were kept only
+// because another picture was made from them, once no such picture is left.
+func (s *ArtifactArchiveStore) dropOrphanedPictureSources(ctx context.Context) ([]string, error) {
+	conn := sqlite.Conn(ctx, s.db)
+	if !hasTable(ctx, conn, "generated_image") {
+		return nil, nil
+	}
+	const orphaned = `session_id IS NULL AND id IN (
+		SELECT gone.retired_artifact_id FROM generated_image gone
+		WHERE gone.deleted_at <> '' AND gone.retired_artifact_id <> ''
+		  AND NOT EXISTS (
+			SELECT 1 FROM generated_image live
+			WHERE live.deleted_at = ''
+			  AND (live.artifact_id = gone.retired_artifact_id
+				OR live.parent_artifact_id = gone.retired_artifact_id
+				OR live.mask_artifact_id = gone.retired_artifact_id
+				OR EXISTS (SELECT 1 FROM json_each(live.reference_artifact_ids_json) WHERE value = gone.retired_artifact_id))))`
+	rows, err := conn.QueryContext(ctx, `SELECT blob_digest FROM artifact_ref WHERE `+orphaned)
+	if err != nil {
+		return nil, sqlite.Classify(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var digests []string
+	for rows.Next() {
+		var digest string
+		if err := rows.Scan(&digest); err != nil {
+			return nil, sqlite.Classify(err)
+		}
+		digests = append(digests, digest)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(err)
+	}
+	if len(digests) == 0 {
+		return nil, nil
+	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM artifact_ref WHERE `+orphaned); err != nil {
+		return nil, sqlite.Classify(err)
+	}
+	return digests, nil
 }
 
 func (s *ArtifactArchiveStore) pruneUnreferencedBlobs(ctx context.Context, digests []string) ([]string, error) {
@@ -315,5 +389,8 @@ func (s *ArtifactArchiveStore) UnlinkBlobs(relPaths []string) {
 	defer func() { _ = root.Close() }()
 	for _, relPath := range relPaths {
 		_ = root.Remove(filepath.FromSlash(relPath))
+		if digest := path.Base(relPath); len(digest) == 64 {
+			_ = root.Remove(filepath.FromSlash(ThumbnailRelPath(digest)))
+		}
 	}
 }

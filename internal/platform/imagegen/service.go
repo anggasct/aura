@@ -13,24 +13,45 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/storage"
 	"github.com/anggasct/aura/internal/platform/usage"
 	"github.com/anggasct/aura/internal/platform/vision"
+	"golang.org/x/sync/singleflight"
 )
 
-const maxReferenceImages = 4
+const (
+	maxReferenceImages      = 4
+	defaultEstimateSecGen   = 12
+	defaultEstimateSecEdit  = 15
+	defaultEstimateSecLocal = 25
+)
 
 type Broadcaster interface {
 	PublishGeneratedImage(ctx context.Context, rec *ProvenanceRecord)
 }
 
+type ProgressBroadcaster interface {
+	PublishImageProgress(ctx context.Context, ev *ProgressEvent)
+}
+
 type SessionOwnershipChecker interface {
 	SessionOwner(ctx context.Context, sessionID string) (string, error)
+}
+
+type SessionProjectResolver interface {
+	SessionProjectID(ctx context.Context, sessionID string) (string, error)
+}
+
+type activeImageJob struct {
+	ownerID string
+	cancel  context.CancelFunc
 }
 
 type ServiceDeps struct {
@@ -43,9 +64,12 @@ type ServiceDeps struct {
 	Signer      ProvenanceSigner
 	Sessions    SessionOwnershipChecker
 	Broadcaster Broadcaster
+	StorageRoot string
 	Now         func() time.Time
 	Logger      *slog.Logger
 }
+
+const maxConcurrentThumbnails = 2
 
 type DefaultService struct {
 	cfg         Config
@@ -57,6 +81,11 @@ type DefaultService struct {
 	signer      ProvenanceSigner
 	sessions    SessionOwnershipChecker
 	broadcaster Broadcaster
+	storageRoot string
+	thumbSlots  chan struct{}
+	thumbGroup  singleflight.Group
+	jobsMu      sync.Mutex
+	activeJobs  map[string]activeImageJob
 	now         func() time.Time
 	logger      *slog.Logger
 }
@@ -90,6 +119,12 @@ func NewService(deps *ServiceDeps) (*DefaultService, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
+	storageRoot := strings.TrimSpace(deps.StorageRoot)
+	if storageRoot == "" {
+		if rp, ok := deps.Artifacts.(storage.ArtifactRootProvider); ok {
+			storageRoot = strings.TrimSpace(rp.RootDir())
+		}
+	}
 	return &DefaultService{
 		cfg:         deps.Config,
 		router:      deps.Router,
@@ -100,9 +135,162 @@ func NewService(deps *ServiceDeps) (*DefaultService, error) {
 		signer:      deps.Signer,
 		sessions:    deps.Sessions,
 		broadcaster: deps.Broadcaster,
+		storageRoot: storageRoot,
+		thumbSlots:  make(chan struct{}, maxConcurrentThumbnails),
+		activeJobs:  make(map[string]activeImageJob),
 		now:         nowFn,
 		logger:      logger,
 	}, nil
+}
+
+func (s *DefaultService) registerJob(jobID, ownerID string, cancel context.CancelFunc) {
+	if jobID == "" || cancel == nil {
+		return
+	}
+	s.jobsMu.Lock()
+	s.activeJobs[jobID] = activeImageJob{ownerID: ownerID, cancel: cancel}
+	s.jobsMu.Unlock()
+}
+
+func (s *DefaultService) unregisterJob(jobID string) {
+	if jobID == "" {
+		return
+	}
+	s.jobsMu.Lock()
+	delete(s.activeJobs, jobID)
+	s.jobsMu.Unlock()
+}
+
+func (s *DefaultService) CancelJob(ctx context.Context, ownerID, jobID string) (bool, error) {
+	if s == nil {
+		return false, errNilArgument("service")
+	}
+	if err := checkOwnerCaller(ownerID, string(principal.ClassOwner)); err != nil {
+		return false, err
+	}
+	trimmedJob := strings.TrimSpace(jobID)
+	if trimmedJob == "" {
+		return false, errorf(ErrorCodeInvalidArgument, "job_id is required")
+	}
+	s.jobsMu.Lock()
+	job, ok := s.activeJobs[trimmedJob]
+	if ok && job.ownerID != strings.TrimSpace(ownerID) {
+		s.jobsMu.Unlock()
+		return false, errorf(ErrorCodePermissionDenied, "job belongs to another owner")
+	}
+	if ok {
+		delete(s.activeJobs, trimmedJob)
+	}
+	s.jobsMu.Unlock()
+	if !ok {
+		return false, errorf(ErrorCodeNotFound, "image generation job not found")
+	}
+	job.cancel()
+	s.publishProgress(ctx, &ProgressEvent{
+		JobID:   trimmedJob,
+		OwnerID: strings.TrimSpace(ownerID),
+		Status:  "cancelled",
+	})
+	return true, nil
+}
+
+func (s *DefaultService) publishProgress(ctx context.Context, ev *ProgressEvent) {
+	if s == nil || s.broadcaster == nil || ev == nil {
+		return
+	}
+	if pb, ok := s.broadcaster.(ProgressBroadcaster); ok {
+		pb.PublishImageProgress(ctx, ev)
+	}
+}
+
+func (s *DefaultService) Estimate(ctx context.Context, req *EstimateRequest) (EstimateResult, error) {
+	if s == nil {
+		return EstimateResult{}, errNilArgument("service")
+	}
+	if req == nil {
+		return EstimateResult{}, errNilArgument("estimate request")
+	}
+	if err := checkOwnerCaller(req.OwnerID, string(principal.ClassOwner)); err != nil {
+		return EstimateResult{}, err
+	}
+	op := req.Operation
+	if op == "" {
+		op = OpGenerate
+	}
+	if op != OpGenerate && op != OpEdit {
+		return EstimateResult{}, errorf(ErrorCodeInvalidArgument, "operation must be generate or edit")
+	}
+	count := req.Count
+	if count == 0 {
+		count = max(1, s.cfg.DefaultCount)
+	}
+	if count < 1 || count > s.cfg.MaxImagesPerRequest {
+		return EstimateResult{}, errorf(ErrorCodeBudgetExceeded, "requested image count %d exceeds limit %d", count, s.cfg.MaxImagesPerRequest)
+	}
+	size := cmp.Or(strings.TrimSpace(req.Size), s.cfg.DefaultSize, DefaultSize)
+	if !sizePattern.MatchString(size) {
+		return EstimateResult{}, errorf(ErrorCodeInvalidArgument, "invalid image size format")
+	}
+	quality := req.Quality
+	if quality == "" {
+		quality = cmp.Or(s.cfg.DefaultQuality, DefaultQuality)
+	}
+	if !quality.Valid() {
+		return EstimateResult{}, errorf(ErrorCodeInvalidArgument, "invalid image quality")
+	}
+
+	var monthlyRemaining int64
+	if pst, err := s.ledger.PoolStatus(ctx, usage.PoolImageGen); err == nil && pst != nil && pst.MonthlyCapMicros > 0 {
+		rem := pst.MonthlyCapMicros - pst.MonthSettledMicros - pst.MonthReservedMicros
+		if rem > 0 {
+			monthlyRemaining = rem
+		}
+	}
+
+	if s.router == nil {
+		return EstimateResult{
+			MonthlyRemainingMicros: monthlyRemaining,
+			Available:              false,
+		}, nil
+	}
+	cands := s.router.AvailableCandidates(op, req.Route, false)
+	if len(cands) == 0 {
+		return EstimateResult{
+			MonthlyRemainingMicros: monthlyRemaining,
+			Available:              false,
+		}, nil
+	}
+	cand := cands[0]
+	estCost := s.ledger.EstimateImageCostMicros(cand.DefinitionID, string(quality), size, count)
+	estSeconds := defaultEstimateSecGen
+	if op == OpEdit {
+		estSeconds = defaultEstimateSecEdit
+	}
+	if cand.Protocol == ProtocolComfyUI || cand.EgressZone == "local" {
+		estSeconds = defaultEstimateSecLocal
+	}
+	estSeconds *= count
+	return EstimateResult{
+		EstimatedCostMicros:    estCost,
+		EstimatedSeconds:       estSeconds,
+		MonthlyRemainingMicros: monthlyRemaining,
+		Available:              true,
+	}, nil
+}
+
+func (s *DefaultService) resolveProjectID(ctx context.Context, explicitProjectID, sessionID string) string {
+	if pid := strings.TrimSpace(explicitProjectID); pid != "" {
+		return pid
+	}
+	if strings.TrimSpace(sessionID) == "" || s.sessions == nil {
+		return ""
+	}
+	if pr, ok := s.sessions.(SessionProjectResolver); ok {
+		if pid, err := pr.SessionProjectID(ctx, sessionID); err == nil {
+			return strings.TrimSpace(pid)
+		}
+	}
+	return ""
 }
 
 func (s *DefaultService) Generate(ctx context.Context, req *GenerateRequest) ([]GeneratedResult, error) {
@@ -116,11 +304,11 @@ func (s *DefaultService) Generate(ctx context.Context, req *GenerateRequest) ([]
 	if err := checkOwnerCaller(req.OwnerID, req.PrincipalClass); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(req.SessionID) == "" {
-		return nil, errorf(ErrorCodeInvalidArgument, "session_id is required")
-	}
-	if err := s.verifySessionOwnership(ctx, req.SessionID, req.OwnerID); err != nil {
-		return nil, err
+	sessionID := strings.TrimSpace(req.SessionID)
+	if sessionID != "" {
+		if err := s.verifySessionOwnership(ctx, sessionID, req.OwnerID); err != nil {
+			return nil, err
+		}
 	}
 	if err := CheckPromptPolicy(req.Prompt); err != nil {
 		return nil, err
@@ -160,32 +348,67 @@ func (s *DefaultService) Generate(ctx context.Context, req *GenerateRequest) ([]
 	cand := cands[0]
 
 	invocationID := cmp.Or(strings.TrimSpace(req.InvocationID), newRandomID("imggen-"))
-	res, err := s.reserveBudget(ctx, invocationID, cands, req.AgentID, req.OwnerID, req.PrincipalClass, req.SessionID, count, string(quality), size)
+	jobID := cmp.Or(strings.TrimSpace(req.JobID), invocationID)
+	res, err := s.reserveBudget(ctx, invocationID, cands, req.AgentID, req.OwnerID, req.PrincipalClass, sessionID, count, string(quality), size)
 	if err != nil {
 		return nil, err
 	}
 
 	reqCopy := *req
+	reqCopy.SessionID = sessionID
 	reqCopy.Count = count
 	reqCopy.Size = size
 	reqCopy.Quality = quality
 
+	estCost := s.ledger.EstimateImageCostMicros(cand.DefinitionID, string(quality), size, count)
+	estSec := defaultEstimateSecGen * count
+	if cand.Protocol == ProtocolComfyUI || cand.EgressZone == "local" {
+		estSec = defaultEstimateSecLocal * count
+	}
+	s.publishProgress(ctx, &ProgressEvent{
+		JobID:               jobID,
+		OwnerID:             req.OwnerID,
+		SessionID:           sessionID,
+		Status:              "running",
+		EstimatedSeconds:    estSec,
+		EstimatedCostMicros: estCost,
+	})
+
 	dispatchCtx, cancel := s.withRequestTimeout(ctx)
-	defer cancel()
+	s.registerJob(jobID, req.OwnerID, cancel)
+	defer func() {
+		s.unregisterJob(jobID)
+		cancel()
+	}()
 
 	usedCand, providerResp, err := s.router.Dispatch(dispatchCtx, OpGenerate, req.Route, localOnly, func(callCtx context.Context, c Candidate) (*ProviderResponse, error) {
 		return c.Adapter.Generate(callCtx, &reqCopy, refBytes)
 	})
 	if err != nil {
 		_ = s.ledger.Release(context.WithoutCancel(ctx), res.ID)
+		status := "failed"
+		if errors.Is(err, context.Canceled) || fault.HasCode(err, ErrorCodeTurnCancelled) {
+			status = "cancelled"
+		}
+		s.publishProgress(context.WithoutCancel(ctx), &ProgressEvent{
+			JobID:               jobID,
+			OwnerID:             req.OwnerID,
+			SessionID:           sessionID,
+			Status:              status,
+			EstimatedSeconds:    estSec,
+			EstimatedCostMicros: estCost,
+			ErrorCode:           errorCodeString(err),
+		})
 		s.logOutcome(ctx, OpGenerate, cand.DefinitionID, string(cand.Protocol), errorCodeString(err), 0, size, string(quality), time.Since(started), 0)
 		return nil, err
 	}
 
+	projectID := s.resolveProjectID(ctx, req.ProjectID, sessionID)
 	results, err := s.validateAndPersist(ctx, &persistInput{
 		operation:            OpGenerate,
 		ownerID:              req.OwnerID,
-		sessionID:            req.SessionID,
+		sessionID:            sessionID,
+		projectID:            projectID,
 		turnID:               req.TurnID,
 		prompt:               req.Prompt,
 		negativePrompt:       req.NegativePrompt,
@@ -203,13 +426,33 @@ func (s *DefaultService) Generate(ctx context.Context, req *GenerateRequest) ([]
 	})
 	if err != nil {
 		_ = s.ledger.Release(context.WithoutCancel(ctx), res.ID)
+		s.publishProgress(context.WithoutCancel(ctx), &ProgressEvent{
+			JobID:               jobID,
+			OwnerID:             req.OwnerID,
+			SessionID:           sessionID,
+			Status:              "failed",
+			EstimatedSeconds:    estSec,
+			EstimatedCostMicros: estCost,
+			ErrorCode:           errorCodeString(err),
+		})
 		s.logOutcome(ctx, OpGenerate, usedCand.DefinitionID, string(usedCand.Protocol), errorCodeString(err), 0, size, string(quality), time.Since(started), 0)
 		return nil, err
 	}
 	var totalCost int64
+	var firstImageID string
 	if len(results) > 0 {
 		totalCost = results[0].Record.CostMicros * int64(len(results))
+		firstImageID = results[0].Record.ID
 	}
+	s.publishProgress(ctx, &ProgressEvent{
+		JobID:               jobID,
+		OwnerID:             req.OwnerID,
+		SessionID:           sessionID,
+		Status:              "completed",
+		EstimatedSeconds:    estSec,
+		EstimatedCostMicros: totalCost,
+		ImageID:             firstImageID,
+	})
 	s.logOutcome(ctx, OpGenerate, usedCand.DefinitionID, string(usedCand.Protocol), "ok", len(results), size, string(quality), time.Since(started), totalCost)
 	return results, nil
 }
@@ -225,11 +468,11 @@ func (s *DefaultService) Edit(ctx context.Context, req *EditRequest) ([]Generate
 	if err := checkOwnerCaller(req.OwnerID, req.PrincipalClass); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(req.SessionID) == "" {
-		return nil, errorf(ErrorCodeInvalidArgument, "session_id is required")
-	}
-	if err := s.verifySessionOwnership(ctx, req.SessionID, req.OwnerID); err != nil {
-		return nil, err
+	sessionID := strings.TrimSpace(req.SessionID)
+	if sessionID != "" {
+		if err := s.verifySessionOwnership(ctx, sessionID, req.OwnerID); err != nil {
+			return nil, err
+		}
 	}
 	if strings.TrimSpace(req.SourceImage.ArtifactID) == "" {
 		return nil, errorf(ErrorCodeInvalidArgument, "source_artifact_id is required")
@@ -285,32 +528,67 @@ func (s *DefaultService) Edit(ctx context.Context, req *EditRequest) ([]Generate
 	cand := cands[0]
 
 	invocationID := cmp.Or(strings.TrimSpace(req.InvocationID), newRandomID("imgedit-"))
-	res, err := s.reserveBudget(ctx, invocationID, cands, req.AgentID, req.OwnerID, req.PrincipalClass, req.SessionID, count, string(quality), size)
+	jobID := cmp.Or(strings.TrimSpace(req.JobID), invocationID)
+	res, err := s.reserveBudget(ctx, invocationID, cands, req.AgentID, req.OwnerID, req.PrincipalClass, sessionID, count, string(quality), size)
 	if err != nil {
 		return nil, err
 	}
 
 	reqCopy := *req
+	reqCopy.SessionID = sessionID
 	reqCopy.Count = count
 	reqCopy.Size = size
 	reqCopy.Quality = quality
 
+	estCost := s.ledger.EstimateImageCostMicros(cand.DefinitionID, string(quality), size, count)
+	estSec := defaultEstimateSecEdit * count
+	if cand.Protocol == ProtocolComfyUI || cand.EgressZone == "local" {
+		estSec = defaultEstimateSecLocal * count
+	}
+	s.publishProgress(ctx, &ProgressEvent{
+		JobID:               jobID,
+		OwnerID:             req.OwnerID,
+		SessionID:           sessionID,
+		Status:              "running",
+		EstimatedSeconds:    estSec,
+		EstimatedCostMicros: estCost,
+	})
+
 	dispatchCtx, cancel := s.withRequestTimeout(ctx)
-	defer cancel()
+	s.registerJob(jobID, req.OwnerID, cancel)
+	defer func() {
+		s.unregisterJob(jobID)
+		cancel()
+	}()
 
 	usedCand, providerResp, err := s.router.Dispatch(dispatchCtx, OpEdit, req.Route, localOnly, func(callCtx context.Context, c Candidate) (*ProviderResponse, error) {
 		return c.Adapter.Edit(callCtx, &reqCopy, srcBytes, maskBytes, refBytes)
 	})
 	if err != nil {
 		_ = s.ledger.Release(context.WithoutCancel(ctx), res.ID)
+		status := "failed"
+		if errors.Is(err, context.Canceled) || fault.HasCode(err, ErrorCodeTurnCancelled) {
+			status = "cancelled"
+		}
+		s.publishProgress(context.WithoutCancel(ctx), &ProgressEvent{
+			JobID:               jobID,
+			OwnerID:             req.OwnerID,
+			SessionID:           sessionID,
+			Status:              status,
+			EstimatedSeconds:    estSec,
+			EstimatedCostMicros: estCost,
+			ErrorCode:           errorCodeString(err),
+		})
 		s.logOutcome(ctx, OpEdit, cand.DefinitionID, string(cand.Protocol), errorCodeString(err), 0, size, string(quality), time.Since(started), 0)
 		return nil, err
 	}
 
+	projectID := s.resolveProjectID(ctx, req.ProjectID, sessionID)
 	results, err := s.validateAndPersist(ctx, &persistInput{
 		operation:            OpEdit,
 		ownerID:              req.OwnerID,
-		sessionID:            req.SessionID,
+		sessionID:            sessionID,
+		projectID:            projectID,
 		turnID:               req.TurnID,
 		prompt:               req.Prompt,
 		negativePrompt:       req.NegativePrompt,
@@ -328,19 +606,43 @@ func (s *DefaultService) Edit(ctx context.Context, req *EditRequest) ([]Generate
 	})
 	if err != nil {
 		_ = s.ledger.Release(context.WithoutCancel(ctx), res.ID)
+		s.publishProgress(context.WithoutCancel(ctx), &ProgressEvent{
+			JobID:               jobID,
+			OwnerID:             req.OwnerID,
+			SessionID:           sessionID,
+			Status:              "failed",
+			EstimatedSeconds:    estSec,
+			EstimatedCostMicros: estCost,
+			ErrorCode:           errorCodeString(err),
+		})
 		s.logOutcome(ctx, OpEdit, usedCand.DefinitionID, string(usedCand.Protocol), errorCodeString(err), 0, size, string(quality), time.Since(started), 0)
 		return nil, err
 	}
 	var totalCost int64
+	var firstImageID string
 	if len(results) > 0 {
 		totalCost = results[0].Record.CostMicros * int64(len(results))
+		firstImageID = results[0].Record.ID
 	}
+	s.publishProgress(ctx, &ProgressEvent{
+		JobID:               jobID,
+		OwnerID:             req.OwnerID,
+		SessionID:           sessionID,
+		Status:              "completed",
+		EstimatedSeconds:    estSec,
+		EstimatedCostMicros: totalCost,
+		ImageID:             firstImageID,
+	})
 	s.logOutcome(ctx, OpEdit, usedCand.DefinitionID, string(usedCand.Protocol), "ok", len(results), size, string(quality), time.Since(started), totalCost)
 	return results, nil
 }
 
 func (s *DefaultService) Get(ctx context.Context, ownerID, imageID string) (*ProvenanceRecord, error) {
 	return s.store.Get(ctx, ownerID, imageID)
+}
+
+func (s *DefaultService) GetByArtifactID(ctx context.Context, ownerID, artifactID string) (*ProvenanceRecord, error) {
+	return s.store.GetByArtifactID(ctx, ownerID, artifactID)
 }
 
 func (s *DefaultService) GetDetail(ctx context.Context, ownerID, imageID string) (*ImageDetail, error) {
@@ -359,6 +661,8 @@ func (s *DefaultService) GetDetail(ctx context.Context, ownerID, imageID string)
 	verified := VerifyProvenance(s.signer.PublicKey(), rec)
 	return &ImageDetail{
 		Record:            *rec,
+		ProjectID:         rec.ProjectID,
+		ThumbnailURL:      "/v1/app/images/" + rec.ID + "/thumbnail",
 		Ancestors:         ancestors,
 		Children:          children,
 		SignatureVerified: verified,
@@ -366,19 +670,154 @@ func (s *DefaultService) GetDetail(ctx context.Context, ownerID, imageID string)
 	}, nil
 }
 
-func (s *DefaultService) List(ctx context.Context, filter ListFilter) ([]ProvenanceRecord, string, error) {
+func (s *DefaultService) List(ctx context.Context, filter *ListFilter) (records []ProvenanceRecord, nextCursor string, err error) {
+	if filter == nil {
+		return s.store.List(ctx, &ListFilter{})
+	}
 	return s.store.List(ctx, filter)
 }
 
-func (s *DefaultService) Delete(ctx context.Context, ownerID, imageID string) error {
-	rec, err := s.store.SoftDelete(ctx, ownerID, imageID, s.now().UTC())
+func (s *DefaultService) OpenFile(ctx context.Context, ownerID, imageID string) ([]byte, *ProvenanceRecord, error) {
+	rec, err := s.store.Get(ctx, ownerID, imageID)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	if err := s.artifacts.Unlink(ctx, rec.ArtifactID); err != nil {
-		return wrapError(ErrorCodeArtifactUnavailable, "failed to unlink image artifact", err)
+	if strings.TrimSpace(rec.ArtifactID) == "" {
+		return nil, nil, errorf(ErrorCodeArtifactUnavailable, "generated image artifact is unavailable")
 	}
-	return nil
+	reader, _, err := s.artifacts.Open(ctx, rec.ArtifactID)
+	if err != nil {
+		return nil, nil, wrapError(ErrorCodeArtifactUnavailable, "generated image artifact is unavailable", err)
+	}
+	defer func() { _ = reader.Close() }()
+	maxBytes := s.cfg.MaxOutputBytes
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxOutputBytes
+	}
+	raw, err := io.ReadAll(io.LimitReader(reader, maxBytes+1))
+	if err != nil {
+		return nil, nil, wrapError(ErrorCodeArtifactUnavailable, "failed to read generated image artifact", err)
+	}
+	if len(raw) == 0 || int64(len(raw)) > maxBytes {
+		return nil, nil, errorf(ErrorCodeArtifactUnavailable, "generated image artifact size is invalid")
+	}
+	return raw, rec, nil
+}
+
+func (s *DefaultService) GetThumbnail(ctx context.Context, ownerID, imageID string) (thumbData []byte, thumbETag string, retErr error) {
+	rec, err := s.store.Get(ctx, ownerID, imageID)
+	if err != nil {
+		return nil, "", err
+	}
+	if strings.TrimSpace(rec.ArtifactID) == "" {
+		return nil, "", errorf(ErrorCodeArtifactUnavailable, "generated image artifact is unavailable")
+	}
+	etag := `"` + rec.OutputSHA256 + `-384"`
+	if s.storageRoot != "" {
+		if data, found, rErr := ReadThumbnail(s.storageRoot, rec.OutputSHA256); rErr == nil && found && len(data) > 0 {
+			return data, etag, nil
+		}
+	}
+	val, sfErr, _ := s.thumbGroup.Do(rec.OutputSHA256, func() (any, error) {
+		if s.storageRoot != "" {
+			if data, found, rErr := ReadThumbnail(s.storageRoot, rec.OutputSHA256); rErr == nil && found && len(data) > 0 {
+				return data, nil
+			}
+		}
+		raw, _, oErr := s.OpenFile(ctx, ownerID, rec.ID)
+		if oErr != nil {
+			return nil, oErr
+		}
+		s.thumbSlots <- struct{}{}
+		defer func() { <-s.thumbSlots }()
+		thumb, renderErr := RenderThumbnailJPEG(raw)
+		if renderErr != nil {
+			return nil, renderErr
+		}
+		if s.storageRoot != "" {
+			if wErr := WriteThumbnailAtomic(s.storageRoot, rec.OutputSHA256, thumb); wErr != nil {
+				s.logger.WarnContext(ctx, "failed to persist lazy thumbnail", "component", "imagegen", "error", wErr)
+			}
+		}
+		return thumb, nil
+	})
+	if sfErr != nil {
+		return nil, "", sfErr
+	}
+	thumbBytes, _ := val.([]byte)
+	return thumbBytes, etag, nil
+}
+
+func (s *DefaultService) Delete(ctx context.Context, ownerID, imageID string) error {
+	_, err := s.DeleteImage(ctx, ownerID, imageID)
+	return err
+}
+
+func (s *DefaultService) DeleteImage(ctx context.Context, ownerID, imageID string) (DeleteResult, error) {
+	if s == nil || s.store == nil {
+		return DeleteResult{}, errNilArgument("service")
+	}
+	var result DeleteResult
+	txErr := sqlite.RunInTx(ctx, s.store.DB(), func(txCtx context.Context) error {
+		rec, err := s.store.SoftDelete(txCtx, ownerID, imageID, s.now().UTC())
+		if err != nil {
+			return err
+		}
+		result = DeleteResult{ID: rec.ID}
+		own := strings.TrimSpace(rec.ArtifactID)
+		purged, err := s.purgeImageArtifact(txCtx, own)
+		if err != nil {
+			return err
+		}
+		result.BlobPurged = purged
+		for _, ancestor := range append([]string{rec.ParentArtifactID, rec.MaskArtifactID}, rec.ReferenceArtifactIDs...) {
+			ancestor = strings.TrimSpace(ancestor)
+			if ancestor == "" || ancestor == own {
+				continue
+			}
+			retired, err := s.store.IsRetiredImageArtifact(txCtx, ancestor)
+			if err != nil {
+				return err
+			}
+			if !retired {
+				continue
+			}
+			if _, err := s.purgeImageArtifact(txCtx, ancestor); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if txErr != nil {
+		return DeleteResult{}, txErr
+	}
+	return result, nil
+}
+
+func (s *DefaultService) purgeImageArtifact(ctx context.Context, artifactID string) (bool, error) {
+	if artifactID == "" {
+		return false, nil
+	}
+	referenced, err := s.store.IsArtifactReferencedByLiveImage(ctx, artifactID)
+	if err != nil || referenced {
+		return false, err
+	}
+	purger, ok := s.artifacts.(storage.ArtifactPurger)
+	if !ok {
+		if err := s.artifacts.Unlink(ctx, artifactID); err != nil {
+			return false, wrapError(ErrorCodeArtifactUnavailable, "failed to unlink image artifact", err)
+		}
+		return false, nil
+	}
+	digest, purged, err := purger.PurgeUnreferencedArtifact(ctx, artifactID)
+	if err != nil {
+		return false, wrapError(ErrorCodeArtifactUnavailable, "failed to purge image artifact", err)
+	}
+	if purged && digest != "" && s.storageRoot != "" {
+		root := s.storageRoot
+		sqlite.AfterCommit(ctx, s.store.DB(), func() { _ = DeleteThumbnail(root, digest) })
+	}
+	return purged, nil
 }
 
 func (s *DefaultService) verifySessionOwnership(ctx context.Context, sessionID, ownerID string) error {
@@ -476,9 +915,15 @@ func (s *DefaultService) loadVerifiedArtifact(ctx context.Context, ownerID strin
 		return nil, wrapError(ErrorCodeArtifactUnavailable, "source image artifact is unavailable", err)
 	}
 	defer func() { _ = reader.Close() }()
-	if s.sessions != nil && meta.SessionID != "" {
-		sessOwner, err := s.sessions.SessionOwner(ctx, meta.SessionID)
-		if err != nil || sessOwner != ownerID {
+	if meta.SessionID != "" {
+		if s.sessions != nil {
+			sessOwner, err := s.sessions.SessionOwner(ctx, meta.SessionID)
+			if err != nil || sessOwner != ownerID {
+				return nil, errorf(ErrorCodeArtifactUnavailable, "source image artifact is unavailable")
+			}
+		}
+	} else {
+		if _, gErr := s.store.GetByArtifactID(ctx, ownerID, artID); gErr != nil {
 			return nil, errorf(ErrorCodeArtifactUnavailable, "source image artifact is unavailable")
 		}
 	}
@@ -507,6 +952,7 @@ type persistInput struct {
 	operation            OperationKind
 	ownerID              string
 	sessionID            string
+	projectID            string
 	turnID               string
 	prompt               string
 	negativePrompt       string
@@ -535,6 +981,7 @@ func (s *DefaultService) validateAndPersist(ctx context.Context, in *persistInpu
 
 	type preparedImage struct {
 		bytes      []byte
+		thumbBytes []byte
 		mime       string
 		width      int
 		height     int
@@ -555,14 +1002,28 @@ func (s *DefaultService) validateAndPersist(ctx context.Context, in *persistInpu
 			return nil, errorf(ErrorCodeOutputInvalid, "provider image exceeds configured output bounds")
 		}
 		hasC2PA := DetectC2PA(rawImg.Data)
-		finalBytes := validated.NormalizedBytes
-		c2paStatus := C2PAStatusAuraSignedOnly
-		if hasC2PA && s.cfg.PreserveC2PA {
+		hasAIAssertion := HasAITrainedMediaAssertion(rawImg.Data)
+		var finalBytes []byte
+		var c2paStatus string
+		if hasC2PA && s.cfg.PreserveC2PA && hasAIAssertion {
 			finalBytes = rawImg.Data
 			c2paStatus = C2PAStatusProviderPresent
+		} else {
+			baseBytes := validated.NormalizedBytes
+			if len(baseBytes) == 0 {
+				baseBytes = rawImg.Data
+			}
+			embedded, xmpErr := EmbedIPTCXMP(baseBytes, validated.MIME)
+			if xmpErr != nil {
+				return nil, xmpErr
+			}
+			finalBytes = embedded
+			c2paStatus = C2PAStatusAuraSignedOnly
 		}
+		thumbBytes, _ := RenderThumbnailJPEG(finalBytes)
 		prepared = append(prepared, preparedImage{
 			bytes:      finalBytes,
+			thumbBytes: thumbBytes,
 			mime:       validated.MIME,
 			width:      validated.Width,
 			height:     validated.Height,
@@ -651,11 +1112,18 @@ func (s *DefaultService) validateAndPersist(ctx context.Context, in *persistInpu
 		}
 		createdArtifacts = append(createdArtifacts, ref.ID)
 
+		if s.storageRoot != "" && len(img.thumbBytes) > 0 {
+			if tErr := WriteThumbnailAtomic(s.storageRoot, outSHA, img.thumbBytes); tErr != nil {
+				s.logger.WarnContext(ctx, "failed to write image thumbnail", "component", "imagegen", "error", tErr)
+			}
+		}
+
 		rec := ProvenanceRecord{
 			ID:                   imageID,
 			ArtifactID:           ref.ID,
 			OwnerID:              in.ownerID,
 			SessionID:            in.sessionID,
+			ProjectID:            in.projectID,
 			TurnID:               in.turnID,
 			Operation:            in.operation,
 			Provider:             cmp.Or(in.providerResp.Provider, string(in.candidate.Protocol)),
@@ -782,7 +1250,7 @@ func imagePartFromRecord(rec *ProvenanceRecord) vision.ImagePart {
 		Provenance: vision.Provenance{
 			Source:     "imagegen:" + rec.Provider,
 			ExternalID: rec.ID,
-			SessionID:  rec.SessionID,
+			SessionID:  cmp.Or(rec.SessionID, "gallery"),
 			TurnID:     turnID,
 			IngestedAt: rec.CreatedAt.UTC().Format(time.RFC3339Nano),
 		},
@@ -802,22 +1270,20 @@ func extensionForMIME(mime string) string {
 }
 
 func newRandomID(prefix string) string {
-	var raw [16]byte
-	_, _ = rand.Read(raw[:])
-	return prefix + hex.EncodeToString(raw[:])
+	var buf [12]byte
+	_, _ = rand.Read(buf[:])
+	return prefix + hex.EncodeToString(buf[:])
 }
 
 func errorCodeString(err error) string {
+	if err == nil {
+		return "ok"
+	}
 	if code, ok := fault.CodeOf[ErrorCode](err); ok {
 		return string(code)
 	}
-	var httpErr *providerHTTPError
-	if errors.As(err, &httpErr) {
-		return string(httpErr.Code)
+	if code, ok := fault.CodeOf[model.ErrorCode](err); ok {
+		return string(code)
 	}
 	return "error"
-}
-
-func CheckEgressZoneLocal(egressZone string) bool {
-	return strings.EqualFold(strings.TrimSpace(egressZone), model.EgressZoneLocal)
 }

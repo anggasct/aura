@@ -140,6 +140,29 @@ type planInput struct {
 }
 
 func (x *Executor) planOperations(ctx context.Context, in *planInput) *operationPlan {
+	plan := x.planSurface(ctx, in)
+	x.offerResultTools(plan, in.extra.restriction)
+	return plan
+}
+
+func (x *Executor) offerResultTools(plan *operationPlan, restriction *turn.ToolRestriction) {
+	binding := x.binding()
+	if plan == nil || binding == nil || restriction == nil {
+		return
+	}
+	for _, name := range restriction.ResultTools {
+		tool, ok := binding.tools[name]
+		if !ok || slices.ContainsFunc(plan.core, func(t Tool) bool { return t.Name() == name }) {
+			continue
+		}
+		plan.core = append(plan.core, tool)
+		if plan.coreNames != nil {
+			plan.coreNames[name] = true
+		}
+	}
+}
+
+func (x *Executor) planSurface(ctx context.Context, in *planInput) *operationPlan {
 	definition, req, extra := in.definition, in.req, in.extra
 	authorized := x.toolsFor(definition, req.PrincipalClass, req.Origin, extra)
 	cfg := x.effectiveDeferredDiscovery()

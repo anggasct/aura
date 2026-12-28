@@ -50,9 +50,11 @@ type ImageInput struct {
 
 type GenerateRequest struct {
 	InvocationID    string
+	JobID           string
 	OwnerID         string
 	PrincipalClass  string
 	SessionID       string
+	ProjectID       string
 	TurnID          string
 	AgentID         string
 	Route           string
@@ -72,9 +74,11 @@ type GenerateRequest struct {
 
 type EditRequest struct {
 	InvocationID    string
+	JobID           string
 	OwnerID         string
 	PrincipalClass  string
 	SessionID       string
+	ProjectID       string
 	TurnID          string
 	AgentID         string
 	Route           string
@@ -122,6 +126,7 @@ type ProvenanceRecord struct {
 	ArtifactID           string          `json:"artifact_id"`
 	OwnerID              string          `json:"owner_id"`
 	SessionID            string          `json:"session_id"`
+	ProjectID            string          `json:"project_id,omitempty"`
 	TurnID               string          `json:"turn_id,omitempty"`
 	Operation            OperationKind   `json:"operation"`
 	Provider             string          `json:"provider"`
@@ -153,13 +158,49 @@ type GeneratedResult struct {
 type ListFilter struct {
 	OwnerID          string
 	SessionID        string
+	ProjectID        string
+	Query            string
 	ParentArtifactID string
 	Cursor           string
 	Limit            int
 }
 
+type EstimateRequest struct {
+	OwnerID   string
+	Operation OperationKind
+	Size      string
+	Quality   Quality
+	Count     int
+	Route     string
+}
+
+type EstimateResult struct {
+	EstimatedCostMicros    int64 `json:"estimated_cost_micros"`
+	EstimatedSeconds       int   `json:"estimated_seconds"`
+	MonthlyRemainingMicros int64 `json:"monthly_remaining_micros"`
+	Available              bool  `json:"available"`
+}
+
+type DeleteResult struct {
+	ID         string `json:"id"`
+	BlobPurged bool   `json:"blob_purged"`
+}
+
+type ProgressEvent struct {
+	JobID               string `json:"job_id"`
+	OwnerID             string `json:"-"`
+	SessionID           string `json:"session_id"`
+	Status              string `json:"status"`
+	EstimatedSeconds    int    `json:"estimated_seconds"`
+	EstimatedCostMicros int64  `json:"estimated_cost_micros"`
+	ImageID             string `json:"image_id,omitempty"`
+	ErrorCode           string `json:"error_code,omitempty"`
+}
+
 type ImageDetail struct {
 	Record            ProvenanceRecord   `json:"record"`
+	ProjectID         string             `json:"project_id,omitempty"`
+	ThumbnailURL      string             `json:"thumbnail_url,omitempty"`
 	Ancestors         []ProvenanceRecord `json:"ancestors"`
 	Children          []ProvenanceRecord `json:"children"`
 	SignatureVerified bool               `json:"signature_verified"`
@@ -170,7 +211,13 @@ type Service interface {
 	Generate(ctx context.Context, req *GenerateRequest) ([]GeneratedResult, error)
 	Edit(ctx context.Context, req *EditRequest) ([]GeneratedResult, error)
 	Get(ctx context.Context, ownerID, imageID string) (*ProvenanceRecord, error)
+	GetByArtifactID(ctx context.Context, ownerID, artifactID string) (*ProvenanceRecord, error)
 	GetDetail(ctx context.Context, ownerID, imageID string) (*ImageDetail, error)
-	List(ctx context.Context, filter ListFilter) ([]ProvenanceRecord, string, error)
+	List(ctx context.Context, filter *ListFilter) ([]ProvenanceRecord, string, error)
+	Estimate(ctx context.Context, req *EstimateRequest) (EstimateResult, error)
+	GetThumbnail(ctx context.Context, ownerID, imageID string) (data []byte, etag string, err error)
+	OpenFile(ctx context.Context, ownerID, imageID string) (data []byte, rec *ProvenanceRecord, err error)
+	CancelJob(ctx context.Context, ownerID, jobID string) (bool, error)
 	Delete(ctx context.Context, ownerID, imageID string) error
+	DeleteImage(ctx context.Context, ownerID, imageID string) (DeleteResult, error)
 }

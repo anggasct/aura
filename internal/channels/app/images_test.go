@@ -202,6 +202,9 @@ func TestAppImagesEndpointsOwnerIsolationAndHubBroadcast(t *testing.T) {
 			if frame.Stream == turn.HubStreamSystem {
 				continue
 			}
+			if frame.Stream == turn.HubStreamChat && frame.Type == "image.progress" {
+				continue
+			}
 			if frame.Stream != turn.HubStreamChat || frame.Type != "image.generated" {
 				t.Fatalf("unexpected hub frame: stream=%q type=%q", frame.Stream, frame.Type)
 			}

@@ -59,6 +59,14 @@ type ArtifactStore interface {
 	Unlink(ctx context.Context, refID string) error
 }
 
+type ArtifactPurger interface {
+	PurgeUnreferencedArtifact(ctx context.Context, refID string) (blobDigest string, purged bool, err error)
+}
+
+type ArtifactRootProvider interface {
+	RootDir() string
+}
+
 type sqliteArtifactStore struct {
 	db         *sql.DB
 	root       string
@@ -67,6 +75,13 @@ type sqliteArtifactStore struct {
 
 func NewArtifactStore(db *sql.DB, root string, quotaBytes int64) ArtifactStore {
 	return &sqliteArtifactStore{db: db, root: root, quotaBytes: quotaBytes}
+}
+
+func (s *sqliteArtifactStore) RootDir() string {
+	if s == nil {
+		return ""
+	}
+	return s.root
 }
 
 func (s *sqliteArtifactStore) Put(ctx context.Context, r io.Reader, meta *ArtifactMetadata) (ArtifactRef, error) {
@@ -177,7 +192,7 @@ func (s *sqliteArtifactStore) Put(ctx context.Context, r io.Reader, meta *Artifa
 			`INSERT INTO artifact_ref (id, blob_digest, session_id, event_id, filename, metadata_json, created_at)
 			 VALUES (?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(id) DO NOTHING`,
-			meta.ID, digest, meta.SessionID, nullableString(meta.EventID), meta.Filename, jsonOrEmptyObject(meta.Metadata), sqlite.FormatTime(createdAt),
+			meta.ID, digest, nullableString(meta.SessionID), nullableString(meta.EventID), meta.Filename, jsonOrEmptyObject(meta.Metadata), sqlite.FormatTime(createdAt),
 		); err != nil {
 			if isConstraintForeignKey(err) {
 				if classified := classifyArtifactFK(ctx, q, digest, meta.SessionID, meta.EventID); classified != nil {
@@ -200,20 +215,23 @@ func (s *sqliteArtifactStore) Put(ctx context.Context, r io.Reader, meta *Artifa
 func (s *sqliteArtifactStore) Open(ctx context.Context, refID string) (io.ReadCloser, ArtifactMetadata, error) {
 	var meta ArtifactMetadata
 	var digest, metadataJSON, mediaType, relPath string
-	var eventID sql.NullString
+	var sessionID, eventID sql.NullString
 
 	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
 		SELECT ar.blob_digest, ar.session_id, ar.event_id, ar.filename, ar.metadata_json, b.media_type, b.relative_path
 		FROM artifact_ref ar
 		JOIN blob b ON b.digest = ar.blob_digest
 		WHERE ar.id = ?`, refID,
-	).Scan(&digest, &meta.SessionID, &eventID, &meta.Filename, &metadataJSON, &mediaType, &relPath)
+	).Scan(&digest, &sessionID, &eventID, &meta.Filename, &metadataJSON, &mediaType, &relPath)
 	if err != nil {
 		return nil, ArtifactMetadata{}, classify(fmt.Errorf("open artifact %s: %w", refID, err))
 	}
 	meta.ID = refID
 	meta.MediaType = mediaType
 	meta.Metadata = json.RawMessage(metadataJSON)
+	if sessionID.Valid {
+		meta.SessionID = sessionID.String
+	}
 	if eventID.Valid {
 		meta.EventID = eventID.String
 	}
@@ -244,7 +262,7 @@ func (s *sqliteArtifactStore) Link(ctx context.Context, link *ArtifactLink) erro
 		`INSERT INTO artifact_ref (id, blob_digest, session_id, event_id, filename, metadata_json, created_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO NOTHING`,
-		link.ID, link.BlobDigest, link.SessionID, nullableString(link.EventID), link.Filename, jsonOrEmptyObject(link.Metadata), sqlite.FormatTime(time.Now()),
+		link.ID, link.BlobDigest, nullableString(link.SessionID), nullableString(link.EventID), link.Filename, jsonOrEmptyObject(link.Metadata), sqlite.FormatTime(time.Now()),
 	)
 	if err != nil {
 		if isConstraintForeignKey(err) {
@@ -266,6 +284,63 @@ func (s *sqliteArtifactStore) Unlink(ctx context.Context, refID string) error {
 		return classify(fmt.Errorf("unlink artifact %s: %w", refID, err))
 	}
 	return nil
+}
+
+func (s *sqliteArtifactStore) PurgeUnreferencedArtifact(ctx context.Context, refID string) (blobDigest string, blobPurged bool, retErr error) {
+	if s == nil || s.db == nil {
+		return "", false, errNilArgument("artifact store")
+	}
+	trimmedID := strings.TrimSpace(refID)
+	if trimmedID == "" {
+		return "", false, nil
+	}
+	var digest string
+	var relPath string
+	var purged bool
+	err := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		q := sqlite.Conn(txCtx, s.db)
+		rowErr := q.QueryRowContext(txCtx, `
+			SELECT ar.blob_digest, b.relative_path
+			FROM artifact_ref ar
+			JOIN blob b ON b.digest = ar.blob_digest
+			WHERE ar.id = ?`, trimmedID,
+		).Scan(&digest, &relPath)
+		if errors.Is(rowErr, sql.ErrNoRows) {
+			return nil
+		}
+		if rowErr != nil {
+			return classify(fmt.Errorf("lookup artifact %s for purge: %w", trimmedID, rowErr))
+		}
+		if _, delRefErr := q.ExecContext(txCtx, `DELETE FROM artifact_ref WHERE id = ?`, trimmedID); delRefErr != nil {
+			return classify(fmt.Errorf("delete artifact ref %s: %w", trimmedID, delRefErr))
+		}
+		res, delBlobErr := q.ExecContext(txCtx, `
+			DELETE FROM blob
+			WHERE digest = ?
+			  AND NOT EXISTS (SELECT 1 FROM artifact_ref r WHERE r.blob_digest = ?)`,
+			digest, digest,
+		)
+		if delBlobErr != nil {
+			return classify(fmt.Errorf("delete unreferenced blob %s: %w", digest, delBlobErr))
+		}
+		affected, affErr := res.RowsAffected()
+		if affErr != nil {
+			return classify(fmt.Errorf("check purged blob %s: %w", digest, affErr))
+		}
+		purged = affected > 0
+		return nil
+	})
+	if err != nil {
+		return "", false, err
+	}
+	if purged && strings.TrimSpace(s.root) != "" && relPath != "" {
+		absPath, pathErr := resolveRootedPath(s.root, relPath)
+		if pathErr != nil {
+			return digest, purged, pathErr
+		}
+		sqlite.AfterCommit(ctx, s.db, func() { _ = os.Remove(absPath) })
+	}
+	return digest, purged, nil
 }
 
 func blobRelativePath(digest string) string {

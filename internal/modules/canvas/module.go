@@ -9,21 +9,29 @@ import (
 )
 
 type ModuleDeps struct {
-	DB          *sql.DB
-	Config      *Config
-	Broadcaster Broadcaster
-	Turns       TurnSubmitter
-	MCPApps     MCPAppProvider
-	Operations  OperationInspector
-	Events      InteractionEventRecorder
-	Now         func() time.Time
-	Logger      *slog.Logger
+	DB             *sql.DB
+	Config         *Config
+	Broadcaster    Broadcaster
+	Turns          TurnSubmitter
+	MCPApps        MCPAppProvider
+	Operations     OperationInspector
+	Events         InteractionEventRecorder
+	Schedules      ViewSchedulePort
+	RenewalExec    ViewRenewalExecutor
+	Notifier       ViewNotifier
+	AppReadOnly    AppReadOnlyChecker
+	MonthlyBudget  OwnerMonthlyBudgetReader
+	SessionCreator ViewSessionCreator
+	ToolUse        ViewToolUseReader
+	Now            func() time.Time
+	Logger         *slog.Logger
 }
 
 type Module struct {
 	store      *SQLiteStore
 	service    *Service
 	operations *Operations
+	viewsOps   *ViewsOperations
 }
 
 var _ operation.Provider = (*Module)(nil)
@@ -37,15 +45,22 @@ func New(deps *ModuleDeps) (*Module, error) {
 		return nil, err
 	}
 	service, err := NewService(&ServiceDeps{
-		Store:       store,
-		Config:      deps.Config,
-		Broadcaster: deps.Broadcaster,
-		Turns:       deps.Turns,
-		MCPApps:     deps.MCPApps,
-		Operations:  deps.Operations,
-		Events:      deps.Events,
-		Now:         deps.Now,
-		Logger:      deps.Logger,
+		Store:          store,
+		Config:         deps.Config,
+		Broadcaster:    deps.Broadcaster,
+		Turns:          deps.Turns,
+		MCPApps:        deps.MCPApps,
+		Operations:     deps.Operations,
+		Events:         deps.Events,
+		Schedules:      deps.Schedules,
+		RenewalExec:    deps.RenewalExec,
+		Notifier:       deps.Notifier,
+		AppReadOnly:    deps.AppReadOnly,
+		MonthlyBudget:  deps.MonthlyBudget,
+		SessionCreator: deps.SessionCreator,
+		ToolUse:        deps.ToolUse,
+		Now:            deps.Now,
+		Logger:         deps.Logger,
 	})
 	if err != nil {
 		return nil, err
@@ -54,10 +69,15 @@ func New(deps *ModuleDeps) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
+	viewsOps, err := NewViewsOperations(service)
+	if err != nil {
+		return nil, err
+	}
 	return &Module{
 		store:      store,
 		service:    service,
 		operations: ops,
+		viewsOps:   viewsOps,
 	}, nil
 }
 
@@ -80,4 +100,18 @@ func (m *Module) Bindings() []operation.Binding {
 		return nil
 	}
 	return m.operations.Bindings()
+}
+
+func (m *Module) ViewsBindings() []operation.Binding {
+	if m == nil || m.viewsOps == nil {
+		return nil
+	}
+	return m.viewsOps.Bindings()
+}
+
+func (m *Module) ViewsOperations() *ViewsOperations {
+	if m == nil {
+		return nil
+	}
+	return m.viewsOps
 }

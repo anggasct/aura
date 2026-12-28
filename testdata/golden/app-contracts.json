@@ -3012,15 +3012,6 @@
           "required": false
         },
         {
-          "name": "scope",
-          "kind": "enum",
-          "required": false,
-          "enum": [
-            "global",
-            "session"
-          ]
-        },
-        {
           "name": "session_id",
           "kind": "string",
           "required": false,
@@ -3110,15 +3101,6 @@
           "required": false
         },
         {
-          "name": "scope",
-          "kind": "enum",
-          "required": false,
-          "enum": [
-            "global",
-            "session"
-          ]
-        },
-        {
           "name": "session_id",
           "kind": "string",
           "required": false,
@@ -3205,15 +3187,6 @@
           "required": true,
           "min_length": 5,
           "max_length": 512
-        },
-        {
-          "name": "scope",
-          "kind": "enum",
-          "required": false,
-          "enum": [
-            "global",
-            "session"
-          ]
         },
         {
           "name": "session_id",
@@ -19486,6 +19459,380 @@
       }
     },
     {
+      "id": "views.commit-refresh",
+      "group": "views",
+      "exposure": "agent",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "agent"
+      ],
+      "params": [
+        {
+          "name": "blueprint",
+          "kind": "json",
+          "required": false
+        },
+        {
+          "name": "summary",
+          "kind": "string",
+          "required": false,
+          "max_length": 240
+        },
+        {
+          "name": "unchanged",
+          "kind": "boolean",
+          "required": false
+        },
+        {
+          "name": "view_id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 128
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "view_id",
+          "committed",
+          "unchanged",
+          "current_version",
+          "has_pending_proposal",
+          "state"
+        ]
+      }
+    },
+    {
+      "id": "views.confirm",
+      "group": "views",
+      "exposure": "owner",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "view_id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 128
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "id",
+          "state",
+          "tainted",
+          "updated_at"
+        ]
+      }
+    },
+    {
+      "id": "views.delete",
+      "group": "views",
+      "exposure": "owner",
+      "risk": "destructive",
+      "preview": true,
+      "confirmation": "preview_until_apply",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "view_id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 128
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "deleted",
+          "id"
+        ]
+      }
+    },
+    {
+      "id": "views.get",
+      "group": "views",
+      "exposure": "agent",
+      "risk": "read",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "agent",
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "view_id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 128
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "id",
+          "title",
+          "state",
+          "current_version",
+          "tainted",
+          "taint_source",
+          "updated_at"
+        ]
+      }
+    },
+    {
+      "id": "views.keep",
+      "group": "views",
+      "exposure": "owner",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "blueprint",
+          "kind": "json",
+          "required": false
+        },
+        {
+          "name": "markdown",
+          "kind": "string",
+          "required": false,
+          "max_length": 65536
+        },
+        {
+          "name": "panel_id",
+          "kind": "string",
+          "required": false,
+          "min_length": 1,
+          "max_length": 64
+        },
+        {
+          "name": "project_id",
+          "kind": "string",
+          "required": false,
+          "max_length": 128
+        },
+        {
+          "name": "session_id",
+          "kind": "string",
+          "required": false,
+          "max_length": 128
+        },
+        {
+          "name": "title",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 120
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "id",
+          "title",
+          "state",
+          "current_version",
+          "tainted",
+          "updated_at"
+        ]
+      }
+    },
+    {
+      "id": "views.list",
+      "group": "views",
+      "exposure": "agent",
+      "risk": "read",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "agent",
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "limit",
+          "kind": "integer",
+          "required": false,
+          "minimum": 1,
+          "maximum": 200
+        },
+        {
+          "name": "project_id",
+          "kind": "string",
+          "required": false,
+          "max_length": 128
+        },
+        {
+          "name": "q",
+          "kind": "string",
+          "required": false,
+          "max_length": 128
+        }
+      ],
+      "output": {
+        "kind": "table",
+        "fields": [
+          "id",
+          "title",
+          "state",
+          "current_version",
+          "updated_at"
+        ]
+      }
+    },
+    {
+      "id": "views.propose-keep",
+      "group": "views",
+      "exposure": "agent",
+      "risk": "read",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "agent"
+      ],
+      "params": [
+        {
+          "name": "panel_id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 64
+        },
+        {
+          "name": "reason",
+          "kind": "string",
+          "required": false,
+          "max_length": 240
+        },
+        {
+          "name": "title",
+          "kind": "string",
+          "required": false,
+          "max_length": 120
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "panel_id",
+          "title",
+          "proposed"
+        ]
+      }
+    },
+    {
+      "id": "views.renew",
+      "group": "views",
+      "exposure": "owner",
+      "risk": "read",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "view_id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 128
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "view_id",
+          "occurrence_id",
+          "state"
+        ]
+      }
+    },
+    {
+      "id": "views.update",
+      "group": "views",
+      "exposure": "owner",
+      "risk": "change",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "chat",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "max_monthly_cost_micros",
+          "kind": "integer",
+          "required": false,
+          "minimum": 1
+        },
+        {
+          "name": "project_id",
+          "kind": "string",
+          "required": false,
+          "max_length": 128
+        },
+        {
+          "name": "title",
+          "kind": "string",
+          "required": false,
+          "min_length": 1,
+          "max_length": 120
+        },
+        {
+          "name": "view_id",
+          "kind": "string",
+          "required": true,
+          "min_length": 1,
+          "max_length": 128
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "id",
+          "title",
+          "project_id",
+          "max_monthly_cost_micros",
+          "state",
+          "updated_at"
+        ]
+      }
+    },
+    {
       "id": "voice.configure",
       "group": "voice",
       "exposure": "agent",
@@ -21912,7 +22259,12 @@
     {
       "method": "DELETE",
       "path": "/v1/app/images/:image_id",
-      "auth": "owner_chat"
+      "auth": "owner_chat",
+      "response_fields": [
+        "blob_purged",
+        "deleted",
+        "id"
+      ]
     },
     {
       "method": "GET",
@@ -21925,9 +22277,39 @@
       "auth": "owner_chat"
     },
     {
+      "method": "GET",
+      "path": "/v1/app/images/:image_id/file",
+      "auth": "owner_chat"
+    },
+    {
       "method": "POST",
       "path": "/v1/app/images/:image_id/regenerate",
       "auth": "owner_chat"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/images/:image_id/thumbnail",
+      "auth": "owner_chat"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/images/estimate",
+      "auth": "owner_chat",
+      "response_fields": [
+        "available",
+        "estimated_cost_micros",
+        "estimated_seconds",
+        "monthly_remaining_micros"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/images/jobs/:job_id/cancel",
+      "auth": "owner_chat",
+      "response_fields": [
+        "cancelled",
+        "job_id"
+      ]
     },
     {
       "method": "GET",
@@ -24059,6 +24441,203 @@
       ]
     },
     {
+      "method": "GET",
+      "path": "/v1/app/views",
+      "auth": "owner_canvas",
+      "response_fields": [
+        "next_cursor",
+        "views"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/views",
+      "auth": "owner_canvas",
+      "request_fields": [
+        "app_ids",
+        "blueprint",
+        "markdown",
+        "message_part_id",
+        "origin_request",
+        "panel_id",
+        "pinned_tools",
+        "project_id",
+        "schedule",
+        "session_id",
+        "source_label",
+        "subtitle",
+        "title",
+        "workspace_paths"
+      ],
+      "response_fields": [
+        "view"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/app/views/:view_id",
+      "auth": "owner_canvas",
+      "response_fields": [
+        "deleted",
+        "id"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/views/:view_id",
+      "auth": "owner_canvas"
+    },
+    {
+      "method": "PATCH",
+      "path": "/v1/app/views/:view_id",
+      "auth": "owner_canvas",
+      "request_fields": [
+        "max_monthly_cost_micros",
+        "project_id",
+        "title"
+      ],
+      "response_fields": [
+        "view"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/views/:view_id/app-consent",
+      "auth": "owner_canvas",
+      "request_fields": [
+        "accepted"
+      ],
+      "response_fields": [
+        "mcp_consented_at"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/views/:view_id/change",
+      "auth": "owner_canvas",
+      "request_fields": [
+        "instruction",
+        "session_id"
+      ],
+      "response_fields": [
+        "session_id",
+        "turn_id"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/views/:view_id/confirm",
+      "auth": "owner_canvas",
+      "response_fields": [
+        "view"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/app/views/:view_id/draft",
+      "auth": "owner_canvas",
+      "request_fields": [
+        "base_version",
+        "form_action_id",
+        "values"
+      ],
+      "response_fields": [
+        "draft"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/views/:view_id/export",
+      "auth": "owner_canvas"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/views/:view_id/proposal/accept",
+      "auth": "owner_canvas",
+      "response_fields": [
+        "view"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/views/:view_id/proposal/reject",
+      "auth": "owner_canvas",
+      "response_fields": [
+        "view"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/views/:view_id/renew",
+      "auth": "owner_canvas",
+      "response_fields": [
+        "occurrence_id",
+        "state",
+        "view_id"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/views/:view_id/renew/stop",
+      "auth": "owner_canvas",
+      "response_fields": [
+        "state",
+        "stopped",
+        "view_id"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/app/views/:view_id/schedule",
+      "auth": "owner_canvas",
+      "request_fields": [
+        "confirm_high_cost",
+        "enabled",
+        "max_monthly_cost_micros",
+        "when"
+      ],
+      "response_fields": [
+        "last_run_cost_micros",
+        "projected_monthly_cost_micros",
+        "schedule"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/views/:view_id/submit",
+      "auth": "owner_canvas",
+      "request_fields": [
+        "action_id",
+        "bridge_nonce",
+        "idempotency_key",
+        "payload",
+        "version"
+      ],
+      "response_fields": [
+        "session_id",
+        "submitted_turn",
+        "taint_source",
+        "tainted",
+        "turn_id"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/app/views/:view_id/versions",
+      "auth": "owner_canvas",
+      "response_fields": [
+        "versions"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/views/:view_id/versions/:version/restore",
+      "auth": "owner_canvas",
+      "response_fields": [
+        "view"
+      ]
+    },
+    {
       "method": "POST",
       "path": "/v1/app/web/auth/login/begin",
       "auth": "public",
@@ -24463,6 +25042,8 @@
       "diagnostics.client_error",
       "error",
       "home.changed",
+      "image.generated",
+      "image.progress",
       "inbox.changed",
       "limits.changed",
       "meeting.budget.warning",
@@ -24493,6 +25074,9 @@
       "system.update.completed",
       "system.update.progress",
       "team.group.updated",
+      "view.draft",
+      "view.keep_proposed",
+      "view.updated",
       "web.browser_login.pending"
     ],
     "client_types": [
@@ -24519,6 +25103,7 @@
   "error_codes": [
     "a2a_peer_not_approved",
     "ai_offline",
+    "app_readonly_unverified",
     "app_unavailable",
     "aura_stopped",
     "automation_needs_check",
@@ -24557,6 +25142,7 @@
     "device_limit",
     "diagnostics_disabled",
     "egress_local_only_no_model",
+    "export_unsupported",
     "field_changed",
     "forbidden",
     "gitops_locked",
@@ -24565,6 +25151,7 @@
     "ha_auth_failed",
     "ha_unreachable",
     "hazard_floor_violation",
+    "high_cost_confirmation_required",
     "insufficient_space",
     "invalid_argument",
     "invalid_cursor",
@@ -24576,6 +25163,7 @@
     "legacy_secret_still_referenced",
     "limit_reached",
     "local_only_embedding_blocked",
+    "mcp_bridge_rate_limited",
     "meeting_approval_required",
     "meeting_bot_rejected",
     "meeting_bot_unsupported",
@@ -24599,6 +25187,7 @@
     "meeting_stt_missing",
     "meeting_unavailable",
     "model_unavailable",
+    "newer_version",
     "not_found",
     "note_revision_conflict",
     "oauth_account_changed",
@@ -24675,6 +25264,7 @@
     "snooze_limit_reached",
     "step_already_acted",
     "storage_error",
+    "subdaily_view_limit_reached",
     "telephony_unconfigured",
     "tier3_bootstrap_only",
     "unauthorized",
@@ -24685,6 +25275,13 @@
     "unlock_proof_required",
     "unlock_proof_stale",
     "unlock_required",
+    "view_invalid_spec",
+    "view_limit_reached",
+    "view_needs_check",
+    "view_not_found",
+    "view_paused_budget",
+    "view_schedule_access_locked",
+    "view_updating",
     "web_session_not_found",
     "webauthn_credential_not_found",
     "webauthn_invalid",

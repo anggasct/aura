@@ -301,8 +301,11 @@ func TestMCPAppBootstrapInjectsBridgeNonceInDocumentHeadAndFragment(t *testing.T
 			if !hasCSPNonce || !hasBridgeMarker {
 				t.Fatalf("first script missing expected csp nonce or bridge marker: %+v", firstScript.Attr)
 			}
-			if tc.expectDoc && (headNode == nil || headNode.FirstChild != firstScript) {
-				t.Fatalf("expected bootstrap script as first child of <head> for full document: %s", desc.HTML)
+			if headNode == nil || headNode.FirstChild == nil || !strings.EqualFold(headNode.FirstChild.Data, "meta") {
+				t.Fatalf("expected CSP <meta> as first child of <head>: %s", desc.HTML)
+			}
+			if headNode.FirstChild.NextSibling != firstScript {
+				t.Fatalf("expected bootstrap script immediately after CSP <meta> in <head>: %s", desc.HTML)
 			}
 		})
 	}

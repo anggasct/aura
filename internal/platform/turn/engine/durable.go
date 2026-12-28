@@ -104,6 +104,7 @@ func cloneToolRestriction(restriction *turn.ToolRestriction) *turn.ToolRestricti
 		AllowReadOnlyExec:         restriction.AllowReadOnlyExec,
 		ParkedWaitUntil:           restriction.ParkedWaitUntil,
 		MaxParkedRunsPerOwner:     restriction.MaxParkedRunsPerOwner,
+		ResultTools:               slices.Clone(restriction.ResultTools),
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/turn"
+	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
 type recordingTurnSubmitter struct {
@@ -61,7 +62,7 @@ func (b *interactBroadcaster) Publish(_ string, frame *turn.HubFrame) turn.HubFr
 func openCanvasInteractService(t *testing.T, turns canvas.TurnSubmitter, ops canvas.OperationInspector, mcpApps canvas.MCPAppProvider, cfg *canvas.Config) (*canvas.Service, *interactBroadcaster) {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "canvas.db")
-	sqlitetest.Seed(t, dbPath, canvas.Schema(), operation.Schema())
+	sqlitetest.Seed(t, dbPath, turnstore.Schema(), canvas.Schema(), operation.Schema())
 	db, err := sqlite.Open(t.Context(), dbPath, sqlite.Options{})
 	if err != nil {
 		t.Fatalf("sqlite.Open: %v", err)

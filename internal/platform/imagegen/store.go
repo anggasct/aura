@@ -20,6 +20,13 @@ const (
 	maxAncestorDepth = 32
 )
 
+const provenanceSelectColumns = `
+	gi.id, gi.artifact_id, gi.owner_id, gi.session_id, gi.project_id, gi.turn_id, gi.operation,
+	gi.provider, gi.protocol, gi.model_definition_id, gi.output_sha256, gi.prompt_sha256, gi.prompt_text,
+	gi.mime, gi.width, gi.height, gi.encoded_bytes, gi.params_json,
+	gi.parent_artifact_id, gi.mask_artifact_id, gi.reference_artifact_ids_json,
+	gi.c2pa_status, gi.provenance_sig_ed25519, gi.cost_micros, gi.reservation_id, gi.created_at`
+
 type SQLiteStore struct {
 	db *sql.DB
 }
@@ -29,6 +36,20 @@ func NewSQLiteStore(db *sql.DB) (*SQLiteStore, error) {
 		return nil, errNilArgument("database")
 	}
 	return &SQLiteStore{db: db}, nil
+}
+
+func (s *SQLiteStore) DB() *sql.DB {
+	if s == nil {
+		return nil
+	}
+	return s.db
+}
+
+func nullableText(v string) any {
+	if strings.TrimSpace(v) == "" {
+		return nil
+	}
+	return v
 }
 
 func (s *SQLiteStore) Create(ctx context.Context, rec *ProvenanceRecord) error {
@@ -52,13 +73,13 @@ func (s *SQLiteStore) Create(ctx context.Context, rec *ProvenanceRecord) error {
 	}
 	_, err = sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		INSERT INTO generated_image (
-			id, artifact_id, owner_id, session_id, turn_id, operation,
+			id, artifact_id, owner_id, session_id, project_id, turn_id, operation,
 			provider, protocol, model_definition_id, output_sha256, prompt_sha256, prompt_text,
 			mime, width, height, encoded_bytes, params_json,
 			parent_artifact_id, mask_artifact_id, reference_artifact_ids_json,
 			c2pa_status, provenance_sig_ed25519, cost_micros, reservation_id, created_at, deleted_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')`,
-		rec.ID, rec.ArtifactID, rec.OwnerID, rec.SessionID, rec.TurnID, string(rec.Operation),
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')`,
+		rec.ID, nullableText(rec.ArtifactID), rec.OwnerID, nullableText(rec.SessionID), strings.TrimSpace(rec.ProjectID), rec.TurnID, string(rec.Operation),
 		rec.Provider, string(rec.Protocol), rec.ModelDefinitionID, rec.OutputSHA256, rec.PromptSHA256, rec.PromptText,
 		rec.MIME, rec.Width, rec.Height, rec.EncodedBytes, string(paramsJSON),
 		rec.ParentArtifactID, rec.MaskArtifactID, string(refsJSON),
@@ -82,14 +103,9 @@ func (s *SQLiteStore) Get(ctx context.Context, ownerID, idOrArtifactID string) (
 		return nil, errorf(ErrorCodeInvalidArgument, "owner_id and image id are required")
 	}
 	row := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
-		SELECT
-			id, artifact_id, owner_id, session_id, turn_id, operation,
-			provider, protocol, model_definition_id, output_sha256, prompt_sha256, prompt_text,
-			mime, width, height, encoded_bytes, params_json,
-			parent_artifact_id, mask_artifact_id, reference_artifact_ids_json,
-			c2pa_status, provenance_sig_ed25519, cost_micros, reservation_id, created_at
-		FROM generated_image
-		WHERE owner_id = ? AND deleted_at = '' AND (id = ? OR artifact_id = ?)
+		SELECT `+provenanceSelectColumns+`
+		FROM generated_image gi
+		WHERE gi.owner_id = ? AND gi.deleted_at = '' AND (gi.id = ? OR gi.artifact_id = ?)
 		LIMIT 1`,
 		ownerID, idOrArtifactID, idOrArtifactID,
 	)
@@ -103,7 +119,49 @@ func (s *SQLiteStore) Get(ctx context.Context, ownerID, idOrArtifactID string) (
 	return &rec, nil
 }
 
-func (s *SQLiteStore) List(ctx context.Context, filter ListFilter) ([]ProvenanceRecord, string, error) {
+func (s *SQLiteStore) GetByArtifactID(ctx context.Context, ownerID, artifactID string) (*ProvenanceRecord, error) {
+	if s == nil {
+		return nil, errNilArgument("store")
+	}
+	if strings.TrimSpace(ownerID) == "" || strings.TrimSpace(artifactID) == "" {
+		return nil, errorf(ErrorCodeInvalidArgument, "owner_id and artifact_id are required")
+	}
+	row := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+		SELECT `+provenanceSelectColumns+`
+		FROM generated_image gi
+		WHERE gi.owner_id = ? AND gi.deleted_at = '' AND gi.artifact_id = ?
+		LIMIT 1`,
+		ownerID, artifactID,
+	)
+	rec, err := scanProvenanceRow(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errorf(ErrorCodeNotFound, "generated image not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+func buildFTSMatchQuery(raw string) string {
+	tokens := strings.Fields(strings.TrimSpace(raw))
+	if len(tokens) == 0 {
+		return ""
+	}
+	quoted := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		cleaned := strings.ReplaceAll(tok, `"`, `""`)
+		if cleaned != "" {
+			quoted = append(quoted, `"`+cleaned+`"*`)
+		}
+	}
+	return strings.Join(quoted, " AND ")
+}
+
+func (s *SQLiteStore) List(ctx context.Context, filter *ListFilter) (records []ProvenanceRecord, cursor string, retErr error) {
+	if filter == nil {
+		filter = &ListFilter{}
+	}
 	if s == nil {
 		return nil, "", errNilArgument("store")
 	}
@@ -119,17 +177,27 @@ func (s *SQLiteStore) List(ctx context.Context, filter ListFilter) ([]Provenance
 	}
 
 	var (
-		where []string
-		args  []any
+		fromClause = "generated_image gi"
+		where      []string
+		args       []any
 	)
-	where = append(where, "owner_id = ?", "deleted_at = ''")
+	if ftsQuery := buildFTSMatchQuery(filter.Query); ftsQuery != "" {
+		fromClause = "generated_image gi JOIN generated_image_fts fts ON fts.rowid = gi.rowid"
+		where = append(where, "generated_image_fts MATCH ?")
+		args = append(args, ftsQuery)
+	}
+	where = append(where, "gi.owner_id = ?", "gi.deleted_at = ''")
 	args = append(args, filter.OwnerID)
 	if sid := strings.TrimSpace(filter.SessionID); sid != "" {
-		where = append(where, "session_id = ?")
+		where = append(where, "gi.session_id = ?")
 		args = append(args, sid)
 	}
+	if pid := strings.TrimSpace(filter.ProjectID); pid != "" {
+		where = append(where, "gi.project_id = ?")
+		args = append(args, pid)
+	}
 	if parent := strings.TrimSpace(filter.ParentArtifactID); parent != "" {
-		where = append(where, "parent_artifact_id = ?")
+		where = append(where, "gi.parent_artifact_id = ?")
 		args = append(args, parent)
 	}
 	if cursor := strings.TrimSpace(filter.Cursor); cursor != "" {
@@ -137,21 +205,16 @@ func (s *SQLiteStore) List(ctx context.Context, filter ListFilter) ([]Provenance
 		if err != nil {
 			return nil, "", errorf(ErrorCodeInvalidArgument, "invalid list cursor")
 		}
-		where = append(where, "(created_at < ? OR (created_at = ? AND id < ?))")
+		where = append(where, "(gi.created_at < ? OR (gi.created_at = ? AND gi.id < ?))")
 		args = append(args, curTime, curTime, curID)
 	}
 	args = append(args, limit+1)
 
 	query := `
-		SELECT
-			id, artifact_id, owner_id, session_id, turn_id, operation,
-			provider, protocol, model_definition_id, output_sha256, prompt_sha256, prompt_text,
-			mime, width, height, encoded_bytes, params_json,
-			parent_artifact_id, mask_artifact_id, reference_artifact_ids_json,
-			c2pa_status, provenance_sig_ed25519, cost_micros, reservation_id, created_at
-		FROM generated_image
+		SELECT ` + provenanceSelectColumns + `
+		FROM ` + fromClause + `
 		WHERE ` + strings.Join(where, " AND ") + `
-		ORDER BY created_at DESC, id DESC
+		ORDER BY gi.created_at DESC, gi.id DESC
 		LIMIT ?`
 
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, query, args...)
@@ -210,16 +273,14 @@ func (s *SQLiteStore) Children(ctx context.Context, ownerID, artifactID string) 
 	if s == nil {
 		return nil, errNilArgument("store")
 	}
+	if strings.TrimSpace(artifactID) == "" {
+		return []ProvenanceRecord{}, nil
+	}
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
-		SELECT
-			id, artifact_id, owner_id, session_id, turn_id, operation,
-			provider, protocol, model_definition_id, output_sha256, prompt_sha256, prompt_text,
-			mime, width, height, encoded_bytes, params_json,
-			parent_artifact_id, mask_artifact_id, reference_artifact_ids_json,
-			c2pa_status, provenance_sig_ed25519, cost_micros, reservation_id, created_at
-		FROM generated_image
-		WHERE owner_id = ? AND deleted_at = '' AND parent_artifact_id = ?
-		ORDER BY created_at DESC, id DESC
+		SELECT `+provenanceSelectColumns+`
+		FROM generated_image gi
+		WHERE gi.owner_id = ? AND gi.deleted_at = '' AND gi.parent_artifact_id = ?
+		ORDER BY gi.created_at DESC, gi.id DESC
 		LIMIT ?`,
 		ownerID, artifactID, maxListLimit,
 	)
@@ -252,7 +313,7 @@ func (s *SQLiteStore) SoftDelete(ctx context.Context, ownerID, idOrArtifactID st
 	}
 	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		UPDATE generated_image
-		SET deleted_at = ?
+		SET deleted_at = ?, retired_artifact_id = COALESCE(artifact_id, ''), artifact_id = NULL, prompt_text = ''
 		WHERE owner_id = ? AND id = ? AND deleted_at = ''`,
 		deletedAt.UTC().Format(time.RFC3339Nano), ownerID, rec.ID,
 	)
@@ -267,6 +328,49 @@ func (s *SQLiteStore) SoftDelete(ctx context.Context, ownerID, idOrArtifactID st
 		return nil, errorf(ErrorCodeNotFound, "generated image not found")
 	}
 	return rec, nil
+}
+
+func (s *SQLiteStore) IsArtifactReferencedByLiveImage(ctx context.Context, artifactID string) (bool, error) {
+	if s == nil {
+		return false, errNilArgument("store")
+	}
+	artID := strings.TrimSpace(artifactID)
+	if artID == "" {
+		return false, nil
+	}
+	var count int
+	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM generated_image
+		WHERE deleted_at = ''
+		  AND (
+			artifact_id = ?
+			OR parent_artifact_id = ?
+			OR mask_artifact_id = ?
+			OR EXISTS (
+				SELECT 1 FROM json_each(reference_artifact_ids_json) WHERE value = ?
+			)
+		  )`,
+		artID, artID, artID, artID,
+	).Scan(&count)
+	if err != nil {
+		return false, fmt.Errorf("imagegen: check artifact references: %w", err)
+	}
+	return count > 0, nil
+}
+
+func (s *SQLiteStore) IsRetiredImageArtifact(ctx context.Context, artifactID string) (bool, error) {
+	if s == nil {
+		return false, errNilArgument("store")
+	}
+	var count int
+	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM generated_image WHERE deleted_at <> '' AND retired_artifact_id = ?`, strings.TrimSpace(artifactID),
+	).Scan(&count)
+	if err != nil {
+		return false, fmt.Errorf("imagegen: check retired artifact: %w", err)
+	}
+	return count > 0, nil
 }
 
 func (s *SQLiteStore) HardDeleteByIDs(ctx context.Context, ids []string) {
@@ -286,6 +390,8 @@ type rowScanner interface {
 func scanProvenanceRow(row rowScanner) (ProvenanceRecord, error) {
 	var (
 		rec        ProvenanceRecord
+		artifactID sql.NullString
+		sessionID  sql.NullString
 		op         string
 		proto      string
 		paramsRaw  string
@@ -293,13 +399,19 @@ func scanProvenanceRow(row rowScanner) (ProvenanceRecord, error) {
 		createdRaw string
 	)
 	if err := row.Scan(
-		&rec.ID, &rec.ArtifactID, &rec.OwnerID, &rec.SessionID, &rec.TurnID, &op,
+		&rec.ID, &artifactID, &rec.OwnerID, &sessionID, &rec.ProjectID, &rec.TurnID, &op,
 		&rec.Provider, &proto, &rec.ModelDefinitionID, &rec.OutputSHA256, &rec.PromptSHA256, &rec.PromptText,
 		&rec.MIME, &rec.Width, &rec.Height, &rec.EncodedBytes, &paramsRaw,
 		&rec.ParentArtifactID, &rec.MaskArtifactID, &refsRaw,
 		&rec.C2PAStatus, &rec.ProvenanceSigEd25519, &rec.CostMicros, &rec.ReservationID, &createdRaw,
 	); err != nil {
 		return ProvenanceRecord{}, err
+	}
+	if artifactID.Valid {
+		rec.ArtifactID = artifactID.String
+	}
+	if sessionID.Valid {
+		rec.SessionID = sessionID.String
 	}
 	rec.Operation = OperationKind(op)
 	rec.Protocol = Protocol(proto)

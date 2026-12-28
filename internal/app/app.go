@@ -275,6 +275,7 @@ type App struct {
 	appServer    *appchannel.Server
 	appDevices   *appdevice.Store
 	desktopSvc   *desktop.Service
+	views        *canvas.Service
 
 	mu    sync.Mutex
 	state appState
@@ -298,11 +299,15 @@ func Build(ctx context.Context, opts *Options) (*App, error) {
 	var appServer *appchannel.Server
 	var appDevices *appdevice.Store
 	var desktopSvc *desktop.Service
+	var views *canvas.Service
 	if b.server != nil {
 		probe = b.server.probe
 		httpChat = b.server.httpChat
 		appServer = b.server.appServer
 		appDevices = b.server.appStore
+		if b.server.canvasMod != nil {
+			views = b.server.canvasMod.Service()
+		}
 		if b.server.desktopMod != nil {
 			desktopSvc = b.server.desktopMod.Service()
 		}
@@ -312,7 +317,7 @@ func Build(ctx context.Context, opts *Options) (*App, error) {
 		logger: b.logger, db: b.db, turns: b.turns, result: b.result,
 		runtime: b.runtime, interpreter: b.interpreter, models: b.models, knowledge: b.knowledge, memory: b.memory, profile: b.profile, profileStore: b.profileStore,
 		plugins: b.plugins, skillsEngine: b.skillsEngine, skillsRoot: b.skillsRoot,
-		probe: probe, httpChat: httpChat, appServer: appServer, appDevices: appDevices, desktopSvc: desktopSvc,
+		probe: probe, httpChat: httpChat, appServer: appServer, appDevices: appDevices, desktopSvc: desktopSvc, views: views,
 	}, nil
 }
 
@@ -1190,6 +1195,7 @@ type serverBuild struct {
 	goalsMod                 *goals.Module
 	goalWorkflows            *lateGoalWorkflowPort
 	scheduleRoutines         *lateScheduleRoutinePort
+	savedViewRenewal         *lateSavedViewRenewal
 	scheduledWorkflows       *scheduleWorkflows
 	erasureRuns              *erasureRuns
 	listeners                *server.Server
@@ -3193,7 +3199,11 @@ func (b *build) buildSchedule(ctx context.Context) error {
 			logger: logger,
 			now:    b.clock.Now,
 		},
-		Changes:        &appAutomationsChangeNotifier{appServerRef: &s.appServerRef},
+		Changes: &appAutomationsChangeNotifier{appServerRef: &s.appServerRef},
+		SavedViewRenewal: func() schedule.SavedViewRenewalRunner {
+			s.savedViewRenewal = &lateSavedViewRenewal{}
+			return s.savedViewRenewal
+		}(),
 		Timezone:       &liveOwnerTimezone{liveCfg: b.liveCfg, cfg: cfg},
 		Draft:          &modelDraftCompleter{models: b.budgetedModels(), liveCfg: b.liveCfg, cfg: cfg},
 		Vault:          b.sharedSecretVault(),
@@ -3659,13 +3669,34 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		ops: func() *operation.Registry {
 			return s.operations
 		},
-		now:    b.clock.Now,
-		logger: logger,
+		schedules: &appViewScheduleAdapter{mod: s.scheduleMod, now: b.clock.Now},
+		renewalExec: &appViewRenewalExecutor{
+			engine:   b.engine,
+			sessions: b.sessions,
+			ledger:   b.ledger,
+			logger:   logger,
+		},
+		notifier: &appViewNotifier{
+			inboxUpdates: s.inboxUpdates,
+			hub:          s.appHub,
+			now:          b.clock.Now,
+		},
+		toolUse:        &appViewToolUseReader{sessions: b.sessions, broker: b.broker},
+		monthlyBudget:  &appOwnerMonthlyBudgetReader{liveCfg: b.liveCfg, cfg: cfg},
+		sessionCreator: &appViewSessionCreator{sessions: b.sessions, now: b.clock.Now},
+		now:            b.clock.Now,
+		logger:         logger,
 	})
 	if err != nil {
 		return err
 	}
 	s.canvasMod = canvasMod
+	if s.savedViewRenewal != nil {
+		s.savedViewRenewal.set(s.canvasMod.Service())
+	}
+	if err := s.canvasMod.Service().ReconcileOnBoot(ctx); err != nil {
+		return err
+	}
 	RegisterCanvasSessionDeleteHook(b.turns, s.canvasMod.Store())
 	if b.modules.memoryMod != nil {
 		RegisterMessageIndexSessionDeleteHook(b.turns, b.modules.memoryMod.MessageIndex())
@@ -3673,6 +3704,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	if err := b.registerModule("canvas", s.canvasMod); err != nil {
 		return err
 	}
+	b.bindings = append(b.bindings, s.canvasMod.ViewsBindings()...)
 	var imgCircuits *model.CircuitManager
 	if b.models != nil {
 		imgCircuits = b.models.Circuits()

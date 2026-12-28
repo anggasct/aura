@@ -1641,19 +1641,10 @@
             "type": "boolean",
             "description": "pin panel to top of canvas"
           },
-          "scope": {
-            "type": "string",
-            "enum": [
-              "session",
-              "global"
-            ],
-            "description": "session or global visibility",
-            "default": "session"
-          },
           "session_id": {
             "type": "string",
             "maxLength": 128,
-            "description": "optional target session id"
+            "description": "target session id"
           }
         },
         "required": [
@@ -1679,7 +1670,6 @@
         "kind",
         "status",
         "pinned",
-        "scope",
         "session_id"
       ],
       "has_validator": false,
@@ -1767,19 +1757,10 @@
             "type": "boolean",
             "description": "pin panel to top of canvas"
           },
-          "scope": {
-            "type": "string",
-            "enum": [
-              "session",
-              "global"
-            ],
-            "description": "session or global visibility",
-            "default": "session"
-          },
           "session_id": {
             "type": "string",
             "maxLength": 128,
-            "description": "optional target session id"
+            "description": "target session id"
           }
         },
         "required": [
@@ -1805,7 +1786,6 @@
         "kind",
         "status",
         "pinned",
-        "scope",
         "session_id"
       ],
       "has_validator": false,
@@ -1860,19 +1840,10 @@
             "type": "boolean",
             "description": "pin panel to top of canvas"
           },
-          "scope": {
-            "type": "string",
-            "enum": [
-              "session",
-              "global"
-            ],
-            "description": "session or global visibility",
-            "default": "session"
-          },
           "session_id": {
             "type": "string",
             "maxLength": 128,
-            "description": "optional target session id"
+            "description": "target session id"
           }
         },
         "required": [
@@ -1898,7 +1869,6 @@
         "panel_id",
         "subtitle",
         "pinned",
-        "scope",
         "session_id"
       ],
       "has_validator": false,
@@ -13007,6 +12977,232 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_views_commit_refresh@v1",
+      "name": "aura_views_commit_refresh",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Commit refreshed data for an updating saved view\n\nValidates a refreshed blueprint during an active view renewal run, committing data-only updates or holding structural changes as a proposal.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/views.commit-refresh/v1",
+        "type": "object",
+        "properties": {
+          "view_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "saved view id"
+          },
+          "blueprint": {
+            "type": "object",
+            "description": "Declarative a2ui.v1 blueprint with root or nodes tree.",
+            "properties": {
+              "schema_version": {
+                "type": "string",
+                "enum": [
+                  "a2ui.v1"
+                ]
+              },
+              "root": {
+                "type": "object"
+              },
+              "nodes": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 240,
+            "description": "short summary of what changed"
+          },
+          "unchanged": {
+            "type": "boolean",
+            "description": "true when underlying data did not change"
+          }
+        },
+        "required": [
+          "view_id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "view_id",
+        "blueprint",
+        "summary",
+        "unchanged"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "views.commit-refresh",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_views_get@v1",
+      "name": "aura_views_get",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Get details of a saved view\n\nLoads a saved view and propagates taint when the view came from untrusted content.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/views.get/v1",
+        "type": "object",
+        "properties": {
+          "view_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "saved view id"
+          }
+        },
+        "required": [
+          "view_id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "view_id"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "views.get",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_views_list@v1",
+      "name": "aura_views_list",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "List owner saved views\n\nReturns summary cards for saved views owned by the owner.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/views.list/v1",
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "optional project filter"
+          },
+          "q": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "optional search query"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "description": "maximum items to return"
+          }
+        },
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "project_id",
+        "q",
+        "limit"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "views.list",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
+      "key": "aura_views_propose_keep@v1",
+      "name": "aura_views_propose_keep",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Offer to keep a panel as a saved view\n\nShows an inline Keep it / Not now offer for a panel without creating a saved view.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/views.propose-keep/v1",
+        "type": "object",
+        "properties": {
+          "panel_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "panel id to offer keeping"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 120,
+            "description": "suggested saved view title"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 240,
+            "description": "short explanation"
+          }
+        },
+        "required": [
+          "panel_id"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": false,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": false,
+      "orchestration": false,
+      "display": [
+        "panel_id",
+        "title",
+        "reason"
+      ],
+      "has_validator": false,
+      "risk": "read",
+      "operation": "views.propose-keep",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_voice_configure@v1",
       "name": "aura_voice_configure",
       "version": "v1",
@@ -20054,6 +20250,70 @@
     },
     {
       "tool_name": "aura_usage_status",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_views_commit_refresh",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_views_get",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_views_list",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_views_propose_keep",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,

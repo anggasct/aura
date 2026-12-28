@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -31,6 +32,10 @@ type PromptTurnRequest struct {
 	InputTainted     bool
 	InputTaintSource turn.TaintSource
 	InputTaintDetail string
+	// ResultTools are offered to the turn so it can report its result.
+	ResultTools []string
+	// TurnID is set by the submitter.
+	TurnID string
 }
 
 type TurnSubmitter interface {
@@ -38,28 +43,53 @@ type TurnSubmitter interface {
 }
 
 type ServiceDeps struct {
-	Store       *SQLiteStore
-	Config      *Config
-	Broadcaster Broadcaster
-	Turns       TurnSubmitter
-	MCPApps     MCPAppProvider
-	Operations  OperationInspector
-	Events      InteractionEventRecorder
-	Now         func() time.Time
-	Logger      *slog.Logger
+	Store          *SQLiteStore
+	Config         *Config
+	Broadcaster    Broadcaster
+	Turns          TurnSubmitter
+	MCPApps        MCPAppProvider
+	Operations     OperationInspector
+	Events         InteractionEventRecorder
+	Schedules      ViewSchedulePort
+	RenewalExec    ViewRenewalExecutor
+	Notifier       ViewNotifier
+	AppReadOnly    AppReadOnlyChecker
+	MonthlyBudget  OwnerMonthlyBudgetReader
+	SessionCreator ViewSessionCreator
+	ToolUse        ViewToolUseReader
+	Now            func() time.Time
+	Logger         *slog.Logger
 }
 
 type Service struct {
-	store       *SQLiteStore
-	cfg         Config
-	broadcaster Broadcaster
-	turns       TurnSubmitter
-	mcpApps     MCPAppProvider
-	ops         OperationInspector
-	events      InteractionEventRecorder
-	idemGate    idempotencyGate
-	now         func() time.Time
-	logger      *slog.Logger
+	store          *SQLiteStore
+	cfg            Config
+	broadcaster    Broadcaster
+	turns          TurnSubmitter
+	mcpApps        MCPAppProvider
+	ops            OperationInspector
+	events         InteractionEventRecorder
+	schedules      ViewSchedulePort
+	renewalExec    ViewRenewalExecutor
+	notifier       ViewNotifier
+	appReadOnly    AppReadOnlyChecker
+	monthlyBudget  OwnerMonthlyBudgetReader
+	sessionCreator ViewSessionCreator
+	toolUse        ViewToolUseReader
+	idemGate       idempotencyGate
+	mcpLimiter     *mcpBridgeRateLimiter
+	renewalMu      sync.Mutex
+	activeRenewals map[string]renewalHandle
+	changeMu       sync.Mutex
+	pendingChanges map[string]viewChange
+	proposalMu     sync.Mutex
+	proposedPanels map[string]time.Time
+	keepIdemMu     sync.Mutex
+	keepIdem       map[string]string
+	submitIdemMu   sync.Mutex
+	submitIdem     map[string]SubmitViewActionResult
+	now            func() time.Time
+	logger         *slog.Logger
 }
 
 func NewService(deps *ServiceDeps) (*Service, error) {
@@ -79,15 +109,27 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	return &Service{
-		store:       deps.Store,
-		cfg:         cfg,
-		broadcaster: deps.Broadcaster,
-		turns:       deps.Turns,
-		mcpApps:     deps.MCPApps,
-		ops:         deps.Operations,
-		events:      deps.Events,
-		now:         nowFn,
-		logger:      logger,
+		store:          deps.Store,
+		cfg:            cfg,
+		broadcaster:    deps.Broadcaster,
+		turns:          deps.Turns,
+		mcpApps:        deps.MCPApps,
+		ops:            deps.Operations,
+		events:         deps.Events,
+		schedules:      deps.Schedules,
+		renewalExec:    deps.RenewalExec,
+		notifier:       deps.Notifier,
+		appReadOnly:    deps.AppReadOnly,
+		monthlyBudget:  deps.MonthlyBudget,
+		sessionCreator: deps.SessionCreator,
+		toolUse:        deps.ToolUse,
+		mcpLimiter:     newMCPBridgeRateLimiter(serverMCPBridgeRateLimitPerMin, serverMCPBridgeRateWindowSeconds*time.Second),
+		activeRenewals: make(map[string]renewalHandle),
+		proposedPanels: make(map[string]time.Time),
+		keepIdem:       make(map[string]string),
+		submitIdem:     make(map[string]SubmitViewActionResult),
+		now:            nowFn,
+		logger:         logger,
 	}, nil
 }
 
@@ -189,7 +231,7 @@ func (s *Service) UpdateTx(ctx context.Context, in *UpdateInput) (Panel, error) 
 		}
 	}
 	existing.UpdatedAt = s.now().UTC()
-	return s.store.UpdateWithConfig(ctx, &existing, existing.Version, s.cfg)
+	return s.store.UpdateWithConfig(ctx, &existing, existing.Version, &s.cfg)
 }
 
 func (s *Service) Update(ctx context.Context, in *UpdateInput) (Panel, error) {

@@ -1299,7 +1299,7 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 				return ToolResult{}, err
 			}
 		} else {
-			if grantOutcome, err := operationRefusalReasonWithReviewer(&canonical, definition, canScheduleReview, parkUnattendedAsk); err != nil {
+			if grantOutcome, err := operationRefusalReasonWithReviewer(&canonical, definition, canScheduleReview || reportsOwnRun(ctx, &canonical, definition), parkUnattendedAsk); err != nil {
 				if grantOutcome != "" {
 					b.recordTaintedTrustGrant(ctx, grantOutcome)
 				}
@@ -1395,6 +1395,14 @@ func (b *Broker) Execute(ctx context.Context, request *ToolRequest) (result Tool
 		if err := operationApproval(&decision, &canonical, definition); err != nil {
 			policyOutcome = PolicyOutcomeDeny
 			return ToolResult{}, err
+		}
+		// A run reports its result through this call, which writes only what the run was started for.
+		// Outside text must not turn it into a question that nobody can answer. Anything the owner,
+		// a hook or the guard asked for still asks.
+		ownerAsks := alwaysAskException || hookApproval || guarded || preGate.Outcome == PreGateRequireOwner
+		if decision.Outcome == approval.OutcomeRequireApproval && !ownerAsks && reportsOwnRun(ctx, &canonical, definition) {
+			decision.Outcome = approval.OutcomeAllow
+			decision.ReasonCode = ""
 		}
 		policyOutcome = decision.Outcome
 	}

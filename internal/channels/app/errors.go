@@ -92,6 +92,19 @@ const (
 	ErrorCodeStepAlreadyActed            ErrorCode = "step_already_acted"
 	ErrorCodeRedoLimit                   ErrorCode = "redo_limit"
 	ErrorCodeGoalQuestionAnswered        ErrorCode = "goal_question_answered"
+	ErrorCodeViewInvalidSpec             ErrorCode = "view_invalid_spec"
+	ErrorCodeViewLimitReached            ErrorCode = "view_limit_reached"
+	ErrorCodeViewNotFound                ErrorCode = "view_not_found"
+	ErrorCodeViewUpdating                ErrorCode = "view_updating"
+	ErrorCodeViewNeedsCheck              ErrorCode = "view_needs_check"
+	ErrorCodeViewPausedBudget            ErrorCode = "view_paused_budget"
+	ErrorCodeNewerVersion                ErrorCode = "newer_version"
+	ErrorCodeSubdailyLimitReached        ErrorCode = "subdaily_view_limit_reached"
+	ErrorCodeHighCostConfirmReq          ErrorCode = "high_cost_confirmation_required"
+	ErrorCodeAppReadOnlyUnverified       ErrorCode = "app_readonly_unverified"
+	ErrorCodeExportUnsupported           ErrorCode = "export_unsupported"
+	ErrorCodeMCPBridgeRateLimited        ErrorCode = "mcp_bridge_rate_limited"
+	ErrorCodeViewScheduleAccessLocked    ErrorCode = "view_schedule_access_locked"
 )
 
 func invalidArg(msg string) error {

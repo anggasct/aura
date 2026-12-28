@@ -87,7 +87,6 @@ func (o *Operations) present(ctx context.Context, call *operation.Call) (operati
 		Kind       PanelKind       `json:"kind"`
 		Status     PanelStatus     `json:"status"`
 		Pinned     bool            `json:"pinned"`
-		Scope      string          `json:"scope"`
 		SessionID  string          `json:"session_id"`
 		Components json.RawMessage `json:"components"`
 	}
@@ -99,15 +98,14 @@ func (o *Operations) present(ctx context.Context, call *operation.Call) (operati
 	if err := json.Unmarshal(in.Components, &components); err != nil {
 		return operation.Result{}, moduleFailure(wrapError(ErrorCodeInvalidSpec, "invalid components payload", err))
 	}
-	sessionID := strings.TrimSpace(in.SessionID)
-	if sessionID == "" && !strings.EqualFold(strings.TrimSpace(in.Scope), "global") {
-		sessionID = strings.TrimSpace(call.Caller.SessionID)
+	sessionID := cmp.Or(strings.TrimSpace(in.SessionID), strings.TrimSpace(call.Caller.SessionID))
+	if sessionID == "" {
+		return operation.Result{}, moduleFailure(errorf(ErrorCodeInvalidSpec, "session_id is required"))
 	}
 	presentInput := &PresentInput{
 		PanelID:    in.PanelID,
 		OwnerID:    ownerID,
 		SessionID:  sessionID,
-		Scope:      in.Scope,
 		AgentID:    cmp.Or(strings.TrimSpace(call.Caller.AgentID), "main"),
 		Kind:       in.Kind,
 		Title:      in.Title,
@@ -140,7 +138,6 @@ func (o *Operations) presentA2UI(ctx context.Context, call *operation.Call) (ope
 		Kind      PanelKind       `json:"kind"`
 		Status    PanelStatus     `json:"status"`
 		Pinned    bool            `json:"pinned"`
-		Scope     string          `json:"scope"`
 		SessionID string          `json:"session_id"`
 		Blueprint json.RawMessage `json:"blueprint"`
 	}
@@ -148,15 +145,14 @@ func (o *Operations) presentA2UI(ctx context.Context, call *operation.Call) (ope
 	if err != nil {
 		return operation.Result{}, err
 	}
-	sessionID := strings.TrimSpace(in.SessionID)
-	if sessionID == "" && !strings.EqualFold(strings.TrimSpace(in.Scope), "global") {
-		sessionID = strings.TrimSpace(call.Caller.SessionID)
+	sessionID := cmp.Or(strings.TrimSpace(in.SessionID), strings.TrimSpace(call.Caller.SessionID))
+	if sessionID == "" {
+		return operation.Result{}, moduleFailure(errorf(ErrorCodeInvalidSpec, "session_id is required"))
 	}
 	presentInput := &PresentA2UIInput{
 		PanelID:   in.PanelID,
 		OwnerID:   ownerID,
 		SessionID: sessionID,
-		Scope:     in.Scope,
 		AgentID:   cmp.Or(strings.TrimSpace(call.Caller.AgentID), "main"),
 		Kind:      in.Kind,
 		Title:     in.Title,
@@ -199,7 +195,6 @@ func (o *Operations) presentMCPApp(ctx context.Context, call *operation.Call) (o
 		Title       string `json:"title"`
 		Subtitle    string `json:"subtitle"`
 		Pinned      bool   `json:"pinned"`
-		Scope       string `json:"scope"`
 		SessionID   string `json:"session_id"`
 		MCPServer   string `json:"mcp_server"`
 		ResourceURI string `json:"resource_uri"`
@@ -208,15 +203,14 @@ func (o *Operations) presentMCPApp(ctx context.Context, call *operation.Call) (o
 	if err != nil {
 		return operation.Result{}, err
 	}
-	sessionID := strings.TrimSpace(in.SessionID)
-	if sessionID == "" && !strings.EqualFold(strings.TrimSpace(in.Scope), "global") {
-		sessionID = strings.TrimSpace(call.Caller.SessionID)
+	sessionID := cmp.Or(strings.TrimSpace(in.SessionID), strings.TrimSpace(call.Caller.SessionID))
+	if sessionID == "" {
+		return operation.Result{}, moduleFailure(errorf(ErrorCodeInvalidSpec, "session_id is required"))
 	}
 	presentInput := &PresentMCPAppInput{
 		PanelID:     in.PanelID,
 		OwnerID:     ownerID,
 		SessionID:   sessionID,
-		Scope:       in.Scope,
 		AgentID:     cmp.Or(strings.TrimSpace(call.Caller.AgentID), "main"),
 		Title:       in.Title,
 		Subtitle:    in.Subtitle,

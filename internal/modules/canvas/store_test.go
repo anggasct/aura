@@ -10,12 +10,13 @@ import (
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/turn"
+	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
 func TestCanvasA2UIMigrationAndConstraints(t *testing.T) {
 	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "canvas_mig.db")
-	sqlitetest.Seed(t, dbPath, canvas.Schema())
+	sqlitetest.Seed(t, dbPath, turnstore.Schema(), canvas.Schema())
 	db, err := sqlite.Open(ctx, dbPath, sqlite.Options{})
 	if err != nil {
 		t.Fatalf("sqlite.Open: %v", err)

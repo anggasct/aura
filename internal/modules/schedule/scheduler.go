@@ -135,6 +135,7 @@ type Job struct {
 	Mode                  string
 	Ring                  bool
 	Private               bool
+	SavedViewID           string
 }
 
 func (j *Job) EffectiveMode() string {
@@ -251,6 +252,7 @@ type JobSpec struct {
 	Mode                  string
 	Ring                  bool
 	Private               bool
+	SavedViewID           string
 }
 
 func (s *JobSpec) hasTrigger() bool {
@@ -276,6 +278,8 @@ type JobEdit struct {
 }
 
 type JobUpdate struct {
+	// FromSavedView marks the one caller that may change a job owned by a saved view.
+	FromSavedView       bool `json:"-"`
 	Name                *string
 	When                *When
 	CronExpression      *string
@@ -630,6 +634,12 @@ func (s *Service) Create(ctx context.Context, spec *JobSpec) (Job, error) {
 		}
 	}
 	access := spec.Access
+	if strings.TrimSpace(spec.SavedViewID) != "" {
+		if access != "" && access != AccessLook {
+			return Job{}, Errorf(ErrorCodeViewScheduleAccessLocked, "saved view schedules are locked to look access")
+		}
+		access = AccessLook
+	}
 	if access == "" {
 		if mode == JobModeRemind || spec.When != nil {
 			access = AccessLook
@@ -666,6 +676,7 @@ func (s *Service) Create(ctx context.Context, spec *JobSpec) (Job, error) {
 		TriggerTimeoutSeconds: spec.TriggerTimeoutSeconds, TriggerAlertOnFailure: spec.alertOnFailure(),
 		WhenJSON: whenJSON, Access: access, Tell: tell, Places: places,
 		MaxCostMicros: spec.MaxCostMicros, Mode: mode, Ring: spec.Ring, Private: spec.Private,
+		SavedViewID: strings.TrimSpace(spec.SavedViewID),
 	}
 	if err := s.jobs.InsertJob(ctx, job); err != nil {
 		return Job{}, err

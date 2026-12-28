@@ -109,8 +109,9 @@ These flags work with any `aura` command:
 | `aura profile` | Inspect (`list [--limit 1..500]`, `show`, `query`, `timeline`, `entities`), confirm, and manage learned owner preferences (including sentence rendering and digest-only forget tombstones) |
 | `aura kb` | Manage personal knowledge base collections (including default `my-documents`), host-only server folders (`kb folder add`), trust vouching (`kb trust`), and rebuilds |
 | `aura attachments` | List, inspect, and share uploaded file attachments |
-| `aura canvas` | Manage interactive Canvas panels |
-| `aura images` | Generate, edit, and inspect generated images |
+| `aura canvas` | Manage ephemeral chat Canvas panels |
+| `aura views` | `keep`, `list`, `get`, `update`, `delete`, `renew`, `confirm` — manage owner-owned saved views |
+| `aura images` | Generate, edit, search, and inspect generated pictures |
 | `aura avatar` | Manage animated persona avatars and likeness consent records |
 | `aura voice` | Check voice settings, transcribe audio, synthesize speech, and manage spoken replies |
 | `aura talk` | Manage live Talk Mode preferences and active voice sessions |

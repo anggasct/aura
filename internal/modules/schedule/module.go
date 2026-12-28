@@ -20,33 +20,34 @@ const DefaultPassInterval = 5 * time.Minute
 const automationTestRetention = 7 * 24 * time.Hour
 
 type ModuleDeps struct {
-	Config          Config
-	DB              *sql.DB
-	Turns           TurnRunner
-	Notify          Notifier
-	Starter         Starter
-	PassInterval    time.Duration
-	Logger          *slog.Logger
-	Observer        Observer
-	Trigger         trigger.Evaluator
-	TriggerPin      TriggerPinResolver
-	HaltGate        HaltGate
-	QuietHours      QuietHoursPolicy
-	Reminders       ReminderDeliverer
-	Changes         AutomationsChangeNotifier
-	Timezone        TimezoneResolver
-	Draft           DraftCompleter
-	Vault           *secret.Vault
-	SecretSource    secret.Source
-	Privacy         PrivacyContextChecker
-	ChannelAliases  ChannelAliasResolver
-	WorkflowChecker WorkflowChecker
-	Routines        RoutinePort
-	WebTools        WebToolsOffered
-	Owner           OwnerDestination
-	LeaderGate      durable.LeaderGate
-	RunOutputs      RunOutputReader
-	Now             func() time.Time
+	Config           Config
+	DB               *sql.DB
+	Turns            TurnRunner
+	Notify           Notifier
+	Starter          Starter
+	PassInterval     time.Duration
+	Logger           *slog.Logger
+	Observer         Observer
+	Trigger          trigger.Evaluator
+	TriggerPin       TriggerPinResolver
+	HaltGate         HaltGate
+	QuietHours       QuietHoursPolicy
+	Reminders        ReminderDeliverer
+	Changes          AutomationsChangeNotifier
+	SavedViewRenewal SavedViewRenewalRunner
+	Timezone         TimezoneResolver
+	Draft            DraftCompleter
+	Vault            *secret.Vault
+	SecretSource     secret.Source
+	Privacy          PrivacyContextChecker
+	ChannelAliases   ChannelAliasResolver
+	WorkflowChecker  WorkflowChecker
+	Routines         RoutinePort
+	WebTools         WebToolsOffered
+	Owner            OwnerDestination
+	LeaderGate       durable.LeaderGate
+	RunOutputs       RunOutputReader
+	Now              func() time.Time
 }
 
 type Module struct {
@@ -108,6 +109,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 		QuietHours:          deps.QuietHours,
 		Reminders:           deps.Reminders,
 		Changes:             deps.Changes,
+		SavedViewRenewal:    deps.SavedViewRenewal,
 		Timezone:            deps.Timezone,
 		DefaultTimezone:     deps.Config.DefaultTimezone,
 		MaxCostPerRunMicros: deps.Config.EffectiveMaxCostPerRunMicros(),

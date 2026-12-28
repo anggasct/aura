@@ -17,6 +17,7 @@ import (
 	dbsqlite "github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
 	"github.com/anggasct/aura/internal/platform/turn"
+	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
 type recordingBroadcaster struct {
@@ -71,7 +72,7 @@ func (s *recordingPromptSubmitter) SubmitPrompt(_ context.Context, req *canvas.P
 func openCanvasDB(t *testing.T) *canvas.SQLiteStore {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "canvas.db")
-	sqlitetest.Seed(t, dbPath, canvas.Schema())
+	sqlitetest.Seed(t, dbPath, turnstore.Schema(), canvas.Schema())
 	db, err := dbsqlite.Open(t.Context(), dbPath, dbsqlite.Options{})
 	if err != nil {
 		t.Fatalf("sqlite.Open: %v", err)

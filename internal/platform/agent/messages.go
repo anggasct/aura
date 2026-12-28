@@ -107,6 +107,7 @@ const (
 	MessageCommandSummaryBrowser       = "command_summary_browser"
 	MessageCommandSummaryDesktop       = "command_summary_desktop"
 	MessageCommandSummaryCanvas        = "command_summary_canvas"
+	MessageCommandSummaryViews         = "command_summary_views"
 	MessageCommandSummaryImages        = "command_summary_images"
 	MessageCommandSummaryCenter        = "command_summary_center"
 	MessageCommandSummaryChildren      = "command_summary_children"
@@ -325,6 +326,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryBrowser:       "Manage pinned headless browser runtime and active session",
 		MessageCommandSummaryDesktop:       "Operate virtual or opt-in desktop GUIs safely",
 		MessageCommandSummaryCanvas:        "Present, update, list, and dismiss native interactive canvas panels",
+		MessageCommandSummaryViews:         "Keep, inspect, renew, and manage saved views",
 		MessageCommandSummaryImages:        "Generate, edit, list, and inspect AI-generated image artifacts",
 		MessageCommandSummaryCenter:        "Inspect, steer, and cancel Command Center runs",
 		MessageCommandSummaryChildren:      "Inspect and manage durable child agent runs",
@@ -486,6 +488,7 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryBrowser:       "Kelola runtime browser headless dan sesi aktif",
 		MessageCommandSummaryDesktop:       "Operasikan GUI desktop virtual atau opt-in secara aman",
 		MessageCommandSummaryCanvas:        "Tampilkan, perbarui, lihat, dan tutup panel kanvas interaktif native",
+		MessageCommandSummaryViews:         "Simpan, periksa, perbarui, dan kelola tampilan tersimpan",
 		MessageCommandSummaryImages:        "Buat, edit, lihat daftar, dan periksa artefak gambar buatan AI",
 		MessageCommandSummaryCenter:        "Periksa, arahkan, dan batalkan run Command Center",
 		MessageCommandSummaryChildren:      "Periksa dan kelola run child agent",
