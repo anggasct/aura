@@ -7854,6 +7854,73 @@
           "x-aura-tier": 1,
           "x-aura-unit": "bytes",
           "x-aura-widget": "number"
+        },
+        "max_views_per_owner": {
+          "type": "integer",
+          "x-aura-biometric": "never",
+          "x-aura-group": "canvas",
+          "x-aura-label": "Max Views Per Owner",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "restart",
+          "x-aura-reload-tier": "restart",
+          "x-aura-tier": 1,
+          "x-aura-widget": "number"
+        },
+        "max_versions_per_view": {
+          "type": "integer",
+          "x-aura-biometric": "never",
+          "x-aura-group": "canvas",
+          "x-aura-label": "Max Versions Per View",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "restart",
+          "x-aura-reload-tier": "restart",
+          "x-aura-tier": 1,
+          "x-aura-widget": "number"
+        },
+        "max_view_bytes": {
+          "type": "integer",
+          "x-aura-biometric": "never",
+          "x-aura-group": "canvas",
+          "x-aura-label": "Max View Bytes",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "restart",
+          "x-aura-reload-tier": "restart",
+          "x-aura-tier": 1,
+          "x-aura-unit": "bytes",
+          "x-aura-widget": "number"
+        },
+        "max_table_rows": {
+          "type": "integer",
+          "x-aura-biometric": "never",
+          "x-aura-group": "canvas",
+          "x-aura-label": "Max Table Rows",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "restart",
+          "x-aura-reload-tier": "restart",
+          "x-aura-tier": 1,
+          "x-aura-widget": "number"
+        },
+        "max_view_tree_depth": {
+          "type": "integer",
+          "x-aura-biometric": "never",
+          "x-aura-group": "canvas",
+          "x-aura-label": "Max View Tree Depth",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "restart",
+          "x-aura-reload-tier": "restart",
+          "x-aura-tier": 1,
+          "x-aura-widget": "number"
+        },
+        "max_view_nodes": {
+          "type": "integer",
+          "x-aura-biometric": "never",
+          "x-aura-group": "canvas",
+          "x-aura-label": "Max View Nodes",
+          "x-aura-mesh-scope": "global",
+          "x-aura-reload": "restart",
+          "x-aura-reload-tier": "restart",
+          "x-aura-tier": 1,
+          "x-aura-widget": "number"
         }
       },
       "description": "Interactive canvas blueprint caps and MCP Apps HTML limits.",
