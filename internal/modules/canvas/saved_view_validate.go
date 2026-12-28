@@ -184,10 +184,11 @@ func ConvertLegacyComponentsToA2UI(components []Component) A2UIBlueprint {
 				if b.ActionType == ButtonActionDismiss {
 					continue
 				}
-				prompt := strings.TrimSpace(b.Prompt)
-				if prompt == "" && b.ActionType == ButtonActionOpenURL {
-					prompt = b.Label
+				if url := strings.TrimSpace(b.URL); url != "" && b.ActionType == ButtonActionOpenURL {
+					children = append(children, A2UINode{Type: A2UINodeText, Text: b.Label + ": " + url})
+					continue
 				}
+				prompt := strings.TrimSpace(b.Prompt)
 				btns = append(btns, A2UINode{
 					Type:           A2UINodeActionButton,
 					ActionID:       b.ID,
@@ -471,7 +472,10 @@ type skeletonNode struct {
 	FormActionID    string          `json:"form_action_id,omitempty"`
 	Inputs          []skeletonInput `json:"inputs,omitempty"`
 	ButtonActionIDs []string        `json:"button_action_ids,omitempty"`
-	Children        []skeletonNode  `json:"children,omitempty"`
+	// Shape is the node with its data blanked, so that anything that changes what the owner can do
+	// (prompts, labels of controls, schemas, options, bounds, checklist items) counts as a change.
+	Shape    json.RawMessage `json:"shape,omitempty"`
+	Children []skeletonNode  `json:"children,omitempty"`
 }
 
 type structuralSkeleton struct {
@@ -498,6 +502,39 @@ func ComputeStructuralSkeleton(bp *A2UIBlueprint) ([]byte, error) {
 	return raw, nil
 }
 
+// nodeShape keeps everything of a node except the data a renewal is allowed to change.
+func nodeShape(node *A2UINode) json.RawMessage {
+	shape := *node
+	shape.Children = nil
+	shape.Text, shape.Markdown, shape.Caption, shape.Detail = "", "", "", ""
+	shape.Rows, shape.TruncatedTotalRows = nil, 0
+	shape.Current, shape.Total, shape.Percent, shape.Indeterminate = nil, nil, nil, false
+	shape.Tone = ""
+	switch node.Type {
+	case A2UINodeForm, A2UINodeInput, A2UINodeActionButton:
+	case A2UINodeContainer, A2UINodeText, A2UINodeBadge, A2UINodeTable, A2UINodeChart, A2UINodeMetricRow, A2UINodeProgress, A2UINodeChecklist, A2UINodeDivider:
+		shape.Title, shape.Label = "", ""
+	}
+	if len(node.Series) > 0 {
+		shape.Series = make([]A2UIChartSeries, len(node.Series))
+		for i := range node.Series {
+			shape.Series[i] = A2UIChartSeries{Name: node.Series[i].Name}
+		}
+	}
+	// Metric values are data; a checklist's item ids are what a tick submits.
+	shape.Items = nil
+	if node.Type == A2UINodeChecklist {
+		for i := range node.Items {
+			shape.Items = append(shape.Items, A2UINodeItem{ID: node.Items[i].ID})
+		}
+	}
+	raw, err := json.Marshal(shape)
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
 func buildSkeletonNode(node *A2UINode) skeletonNode {
 	if node == nil {
 		return skeletonNode{}
@@ -506,6 +543,7 @@ func buildSkeletonNode(node *A2UINode) skeletonNode {
 		Type:      node.Type,
 		ID:        node.ID,
 		Direction: node.Direction,
+		Shape:     nodeShape(node),
 	}
 	switch node.Type {
 	case A2UINodeTable:
@@ -595,6 +633,11 @@ func DiffStructuralSkeleton(oldSkeleton, newSkeleton []byte) (identical bool, su
 		changes = append(changes, fmt.Sprintf("add %d section(s)", len(newFlat)-len(oldFlat)))
 	} else if len(newFlat) < len(oldFlat) {
 		changes = append(changes, fmt.Sprintf("remove %d section(s)", len(oldFlat)-len(newFlat)))
+	}
+	for i := range min(len(oldFlat), len(newFlat)) {
+		if oldFlat[i].Type == newFlat[i].Type && !bytes.Equal(oldFlat[i].Shape, newFlat[i].Shape) && len(changes) == 0 {
+			changes = append(changes, "change what a button or field does")
+		}
 	}
 	if len(changes) == 0 {
 		return false, "Aura would like to change the layout of this view"

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/anggasct/aura/internal/platform/storage"
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 )
@@ -40,6 +41,7 @@ func RenderThumbnailJPEG(raw []byte) ([]byte, error) {
 	}
 	dstW, dstH := fitThumbnailBounds(srcW, srcH, ThumbnailMaxEdge)
 	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	draw.Draw(dst, dst.Bounds(), image.White, image.Point{}, draw.Src)
 	draw.CatmullRom.Scale(dst, dst.Bounds(), src, bounds, draw.Over, nil)
 
 	var out bytes.Buffer
@@ -75,7 +77,7 @@ func normalizeDigestHex(digest string) (string, error) {
 }
 
 func thumbnailRelPath(digestHex string) string {
-	return path.Join("thumbnails", digestHex[:2], digestHex+"_384.jpg")
+	return storage.ThumbnailRelPath(digestHex)
 }
 
 func WriteThumbnailAtomic(storageRoot, digest string, jpegBytes []byte) error {

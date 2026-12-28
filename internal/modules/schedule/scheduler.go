@@ -278,6 +278,8 @@ type JobEdit struct {
 }
 
 type JobUpdate struct {
+	// FromSavedView marks the one caller that may change a job owned by a saved view.
+	FromSavedView       bool `json:"-"`
 	Name                *string
 	When                *When
 	CronExpression      *string

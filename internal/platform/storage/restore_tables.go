@@ -126,6 +126,7 @@ var restoreTableRegistry = []RestoreTableRule{
 	{Table: "saved_view", Owner: "canvas", Group: GroupContent, OrphanPolicy: OrphanNullColumn},
 	{Table: "saved_view_version", Owner: "canvas", Group: GroupContent, OrphanPolicy: OrphanNone},
 	{Table: "saved_view_form_draft", Owner: "canvas", Group: GroupContent, OrphanPolicy: OrphanNone},
+	{Table: "saved_view_run", Owner: "canvas", Group: GroupContent, OrphanPolicy: OrphanNone},
 	{Table: "talk_preference", Owner: "talk", Group: GroupContent, OrphanPolicy: OrphanNone},
 	{Table: "benchmark_fixture", Owner: "benchmark", Group: GroupContent, OrphanPolicy: OrphanNone},
 	{Table: "benchmark_fixture_audit", Owner: "benchmark", Group: GroupContent, OrphanPolicy: OrphanNone},

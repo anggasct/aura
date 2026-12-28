@@ -495,6 +495,7 @@ func (x *Executor) Execute(ctx context.Context, req *turn.TurnRequest) iter.Seq2
 			rc := *req.ToolRestriction
 			rc.Allowed = slices.Clone(req.ToolRestriction.Allowed)
 			rc.AllowedDomains = slices.Clone(req.ToolRestriction.AllowedDomains)
+			rc.ResultTools = slices.Clone(req.ToolRestriction.ResultTools)
 			clonedRestriction = &rc
 		}
 		extra := turnContext{

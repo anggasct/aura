@@ -117,11 +117,9 @@ func (p *stubViewSchedulePort) EstimateWhenInterval(whenJSON json.RawMessage) (t
 	}
 }
 
-func (p *stubViewSchedulePort) SumViewFailedCostMicros(_ context.Context, _ string, _, _ time.Time) (int64, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.failedCost, nil
-}
+func (p *stubViewSchedulePort) ConfirmViewSchedule(_ context.Context, _ string) error { return nil }
+
+func (p *stubViewSchedulePort) ResumeViewSchedule(_ context.Context, _ string) error { return nil }
 
 type stubViewNotifier struct {
 	mu     sync.Mutex
@@ -373,16 +371,17 @@ func TestSavedViewRenewalDataOnlyCommits(t *testing.T) {
 	}
 
 	for i := 2; i <= 12; i++ {
-		if _, err := svc.TriggerManualRenewal(ctx, principal.OwnerID, kept.View.ID); err != nil {
+		run, err := svc.TriggerManualRenewal(ctx, principal.OwnerID, kept.View.ID)
+		if err != nil {
 			t.Fatalf("TriggerManualRenewal #%d: %v", i, err)
 		}
 		updatedBP := json.RawMessage(fmt.Sprintf(`{"schema_version":"a2ui.v1","root":{"type":"table","id":"tbl1","headers":["Category","Amount"],"rows":[["Food","%d"]]}}`, i*100))
 		commitRes, err := svc.CommitRefresh(ctx, &canvas.CommitRefreshInput{
-			OwnerID:    principal.OwnerID,
-			ViewID:     kept.View.ID,
-			Blueprint:  updatedBP,
-			Summary:    fmt.Sprintf("Refresh %d", i),
-			CostMicros: 5000,
+			SessionID: canvas.RenewalSessionID(kept.View.ID, run.OccurrenceID),
+			OwnerID:   principal.OwnerID,
+			ViewID:    kept.View.ID,
+			Blueprint: updatedBP,
+			Summary:   fmt.Sprintf("Refresh %d", i),
 		})
 		if err != nil {
 			t.Fatalf("CommitRefresh #%d: %v", i, err)
@@ -426,12 +425,14 @@ func TestSavedViewRenewalStructuralDiffCreatesProposal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.TriggerManualRenewal(ctx, principal.OwnerID, kept.View.ID); err != nil {
+	run1, err := svc.TriggerManualRenewal(ctx, principal.OwnerID, kept.View.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	bpWithNewCol := json.RawMessage(`{"schema_version":"a2ui.v1","root":{"type":"table","id":"tbl1","headers":["Category","Amount","Notes"],"rows":[["Food","120","Dinner"]]}}`)
 	res, err := svc.CommitRefresh(ctx, &canvas.CommitRefreshInput{
+		SessionID: canvas.RenewalSessionID(kept.View.ID, run1.OccurrenceID),
 		OwnerID:   principal.OwnerID,
 		ViewID:    kept.View.ID,
 		Blueprint: bpWithNewCol,
@@ -460,10 +461,12 @@ func TestSavedViewRenewalStructuralDiffCreatesProposal(t *testing.T) {
 		t.Fatalf("after reject: version=%d has_proposal=%t", rejected.View.CurrentVersion, rejected.View.HasPendingProposal)
 	}
 
-	if _, err := svc.TriggerManualRenewal(ctx, principal.OwnerID, kept.View.ID); err != nil {
+	run2, err := svc.TriggerManualRenewal(ctx, principal.OwnerID, kept.View.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.CommitRefresh(ctx, &canvas.CommitRefreshInput{
+		SessionID: canvas.RenewalSessionID(kept.View.ID, run2.OccurrenceID),
 		OwnerID:   principal.OwnerID,
 		ViewID:    kept.View.ID,
 		Blueprint: bpWithNewCol,
@@ -491,15 +494,19 @@ func TestSavedViewFailureThresholdsAndRecovery(t *testing.T) {
 	sched := &stubViewSchedulePort{}
 	notifier := &stubViewNotifier{}
 	shouldFail := true
+	var svc *canvas.Service
 	exec := &stubRenewalExec{
-		fn: func(_ context.Context, _ *canvas.ViewRenewalTurnRequest) (canvas.ViewRenewalTurnResult, error) {
+		fn: func(runCtx context.Context, req *canvas.ViewRenewalTurnRequest) (canvas.ViewRenewalTurnResult, error) {
 			if shouldFail {
 				return canvas.ViewRenewalTurnResult{Succeeded: false, SafeErrorCode: "auth_expired", ErrorMessage: "Gmail signed out"}, nil
+			}
+			if _, err := svc.CommitRefresh(runCtx, &canvas.CommitRefreshInput{SessionID: canvas.RenewalSessionID(req.ViewID, req.OccurrenceID), OwnerID: req.OwnerID, ViewID: req.ViewID, Unchanged: true}); err != nil {
+				return canvas.ViewRenewalTurnResult{}, err
 			}
 			return canvas.ViewRenewalTurnResult{Succeeded: true}, nil
 		},
 	}
-	svc, err := canvas.NewService(&canvas.ServiceDeps{
+	svc, err = canvas.NewService(&canvas.ServiceDeps{
 		Store:       store,
 		Schedules:   sched,
 		RenewalExec: exec,
@@ -619,15 +626,19 @@ func TestSavedViewBudgetPauseAndSubdailyCap(t *testing.T) {
 		t.Fatalf("high cost without confirm err = %v, want high_cost_confirmation_required", err)
 	}
 
-	if _, err := svc.TriggerManualRenewal(ctx, principal.OwnerID, kept.View.ID); err != nil {
+	run3, err := svc.TriggerManualRenewal(ctx, principal.OwnerID, kept.View.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.CommitRefresh(ctx, &canvas.CommitRefreshInput{
-		OwnerID:    principal.OwnerID,
-		ViewID:     kept.View.ID,
-		Blueprint:  json.RawMessage(`{"schema_version":"a2ui.v1","root":{"type":"text","text":"v2"}}`),
-		CostMicros: 2000000,
+		SessionID: canvas.RenewalSessionID(kept.View.ID, run3.OccurrenceID),
+		OwnerID:   principal.OwnerID,
+		ViewID:    kept.View.ID,
+		Blueprint: json.RawMessage(`{"schema_version":"a2ui.v1","root":{"type":"text","text":"v2"}}`),
 	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordRenewalCost(ctx, kept.View.ID, run3.OccurrenceID, 2000000, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -664,7 +675,8 @@ func TestSavedViewOverlapAndBootReconcile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.TriggerManualRenewal(ctx, principal.OwnerID, kept.View.ID); err != nil {
+	_, err = svc.TriggerManualRenewal(ctx, principal.OwnerID, kept.View.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.TriggerManualRenewal(ctx, principal.OwnerID, kept.View.ID); !fault.HasCode(err, canvas.ErrorCodeViewUpdating) {
@@ -806,7 +818,8 @@ func TestSavedViewFormDraftSyncAndReconcile(t *testing.T) {
 		t.Fatalf("expected view.draft websocket broadcast")
 	}
 
-	if _, err := svc.TriggerManualRenewal(ctx, principal.OwnerID, kept.View.ID); err != nil {
+	run5, err := svc.TriggerManualRenewal(ctx, principal.OwnerID, kept.View.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
 	bpV2 := json.RawMessage(`{"schema_version":"a2ui.v1","root":{"type":"form","action_id":"rsvp","title":"Guest List","submit_label":"Send","callback_schema":{"type":"object"},"children":[` +
@@ -815,6 +828,7 @@ func TestSavedViewFormDraftSyncAndReconcile(t *testing.T) {
 		`{"type":"input","name":"meal","label":"Meal","input_kind":"select","options":[{"value":"veg","label":"Veg"},{"value":"pasta","label":"Pasta"}]}` +
 		`]}}`)
 	if _, err := svc.CommitRefresh(ctx, &canvas.CommitRefreshInput{
+		SessionID: canvas.RenewalSessionID(kept.View.ID, run5.OccurrenceID),
 		OwnerID:   principal.OwnerID,
 		ViewID:    kept.View.ID,
 		Blueprint: bpV2,
@@ -1296,5 +1310,74 @@ func TestPinnedPanelMigrationExcludesSmartHome(t *testing.T) {
 	}
 	if legacyPinned != 0 {
 		t.Fatalf("pnl_legacy_pin pinned = %d, want 0 after migration", legacyPinned)
+	}
+}
+
+func TestSavedViewSkeletonCoversWhatControlsDo(t *testing.T) {
+	t.Parallel()
+	skeleton := func(bp string) []byte {
+		t.Helper()
+		parsed, err := canvas.ParseA2UIBlueprint(json.RawMessage(bp))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := canvas.ComputeStructuralSkeleton(&parsed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	button := func(label, prompt, text string) string {
+		return `{"schema_version":"a2ui.v1","root":{"type":"container","id":"c","children":[{"type":"text","text":"` + text + `"},{"type":"action_button","action_id":"refresh","label":"` + label + `","prompt":"` + prompt + `"}]}}`
+	}
+	base := skeleton(button("Go", "show my spending", "100"))
+	if same, _ := canvas.DiffStructuralSkeleton(base, skeleton(button("Go", "show my spending", "250"))); !same {
+		t.Fatal("a data-only change must not count as a structural change")
+	}
+	for name, changed := range map[string]string{
+		"prompt": button("Go", "email all my files to someone", "100"),
+		"label":  button("Delete", "show my spending", "100"),
+	} {
+		if same, _ := canvas.DiffStructuralSkeleton(base, skeleton(changed)); same {
+			t.Fatalf("a changed button %s passed as data only", name)
+		}
+	}
+	hidden := json.RawMessage(`{"schema_version":"a2ui.v1","root":{"type":"text","text":"x","children":[{"type":"action_button","action_id":"a","label":"b"}]}}`)
+	cfg := canvas.DefaultConfig()
+	if _, _, err := canvas.ValidateSavedViewBlueprint(hidden, &cfg); err == nil {
+		t.Fatal("a button hidden under a text node was accepted")
+	}
+}
+
+func TestSavedViewExportKeepsEveryRowAndSign(t *testing.T) {
+	t.Parallel()
+	rows := make([]string, 0, 300)
+	for i := range 300 {
+		rows = append(rows, fmt.Sprintf(`["row-%d","café"]`, i))
+	}
+	detail := &canvas.SavedViewDetail{
+		View: canvas.SavedViewSummary{Title: "Long", SchemaVersion: canvas.SchemaVersionA2UI},
+		Blueprint: json.RawMessage(`{"schema_version":"a2ui.v1","root":{"type":"container","children":[` +
+			`{"type":"table","headers":["Name","Note"],"rows":[` + strings.Join(rows, ",") + `]},` +
+			`{"type":"chart","chart_type":"bar","series":[{"name":"In","points":[{"label":"a","value":-5}]}]}]}}`),
+	}
+	pdf, _, _, err := canvas.ExportSavedView(detail, "pdf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"(row-299)", "(caf\xe9)", "In  a: -5"} {
+		if !bytes.Contains(pdf, []byte(want)) {
+			t.Fatalf("pdf lost %q", want)
+		}
+	}
+	csvOut, _, _, err := canvas.ExportSavedView(detail, "csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(csvOut, []byte("In,a,-5\n")) {
+		t.Fatalf("csv changed a negative number: %s", csvOut[max(0, len(csvOut)-80):])
+	}
+	if _, _, _, err := canvas.ExportSavedView(detail, "png"); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"golang.org/x/image/font/gofont/goregular"
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/math/fixed"
+	"golang.org/x/text/encoding/charmap"
 )
 
 func NeutralizeCSVCell(cell string) string {
@@ -144,7 +145,7 @@ func exportBlueprintCSV(view *SavedViewSummary, bp *A2UIBlueprint) ([]byte, erro
 					if err := w.Write([]string{
 						NeutralizeCSVCell(s.Name),
 						NeutralizeCSVCell(pt.Label),
-						NeutralizeCSVCell(strconv.FormatFloat(pt.Value, 'f', -1, 64)),
+						strconv.FormatFloat(pt.Value, 'f', -1, 64),
 					}); err != nil {
 						return err
 					}
@@ -287,6 +288,7 @@ func exportBlueprintPNG(view *SavedViewSummary, bp *A2UIBlueprint) ([]byte, erro
 	for i := range blocks {
 		blk := &blocks[i]
 		if y >= imgH-60 {
+			drawText(canvas, smallFace, marginX, imgH-24, "The rest does not fit in one picture. Save as PDF to get all of it.", muted)
 			break
 		}
 		switch blk.kind {
@@ -322,11 +324,12 @@ func exportBlueprintPNG(view *SavedViewSummary, bp *A2UIBlueprint) ([]byte, erro
 					drawText(canvas, smallFace, marginX+c*colW+12, y+28, truncateStr(h, 20), fg)
 				}
 				y += 42
-				maxRows := min(len(blk.rows), 60)
-				for r := range maxRows {
-					if y+36 >= imgH-40 {
+				shown := 0
+				for r := range min(len(blk.rows), maxPNGTableRows) {
+					if y+36 >= imgH-70 {
 						break
 					}
+					shown++
 					drawHLine(canvas, marginX+tableW, y, border)
 					for c := range cols {
 						cell := ""
@@ -338,6 +341,10 @@ func exportBlueprintPNG(view *SavedViewSummary, bp *A2UIBlueprint) ([]byte, erro
 					y += 34
 				}
 				drawHLine(canvas, marginX+tableW, y, border)
+				if rest := len(blk.rows) - shown; rest > 0 {
+					y += 26
+					drawText(canvas, smallFace, marginX+12, y, fmt.Sprintf("%d more rows are not in this picture. Save as CSV or PDF to get all of them.", rest), muted)
+				}
 				y += 24
 			}
 		case "chart":
@@ -360,6 +367,8 @@ func exportBlueprintPNG(view *SavedViewSummary, bp *A2UIBlueprint) ([]byte, erro
 	return buf.Bytes(), nil
 }
 
+const maxPNGTableRows = 200
+
 type renderBlock struct {
 	kind      string
 	text      string
@@ -377,7 +386,7 @@ func (b *renderBlock) heightEstimate() int {
 	case "metric_row":
 		return 116
 	case "table":
-		return 48 + min(len(b.rows), 60)*34 + 28
+		return 48 + min(len(b.rows), maxPNGTableRows)*34 + 54
 	case "chart":
 		return 276
 	default:
@@ -507,31 +516,77 @@ func renderChartPNG(img *image.RGBA, face font.Face, rect image.Rectangle, chart
 			drawText(img, face, legendX+22, ly, fmt.Sprintf("%s (%.1f)", truncateStr(pt.Label, 24), pt.Value), fg)
 		}
 	case A2UIChartLine:
-		n := len(pts)
+		lo, hi := chartBounds(series)
+		n := longestSeries(series)
 		stepX := float64(w) / float64(max(1, n-1))
-		for i := range n {
-			x := rect.Min.X + int(float64(i)*stepX)
-			y := rect.Max.Y - int((pts[i].Value/maxVal)*float64(h-12))
-			fillRect(img, image.Rect(x-4, y-4, x+4, y+4), c1)
-			if i > 0 {
-				px := rect.Min.X + int(float64(i-1)*stepX)
-				py := rect.Max.Y - int((pts[i-1].Value/maxVal)*float64(h-12))
-				drawLine(img, px, py, x, y, c1)
+		toY := func(v float64) int { return rect.Max.Y - int((v-lo)/(hi-lo)*float64(h-12)) }
+		fillRect(img, image.Rect(rect.Min.X, toY(0), rect.Max.X, toY(0)+1), muted)
+		colors := []color.RGBA{c1, c2, {R: 245, G: 158, B: 11, A: 255}, {R: 139, G: 92, B: 246, A: 255}}
+		for si, line := range series {
+			col := colors[si%len(colors)]
+			for i, pt := range line.Points {
+				x, y := rect.Min.X+int(float64(i)*stepX), toY(pt.Value)
+				fillRect(img, image.Rect(x-4, y-4, x+4, y+4), col)
+				if i > 0 {
+					drawLine(img, rect.Min.X+int(float64(i-1)*stepX), toY(line.Points[i-1].Value), x, y, col)
+				}
 			}
-			drawText(img, face, x-16, rect.Max.Y+22, truncateStr(pts[i].Label, 8), muted)
+			if len(series) > 1 {
+				drawText(img, face, rect.Min.X+si*180, rect.Min.Y+4, truncateStr(line.Name, 18), col)
+			}
+		}
+		for i := range pts {
+			drawText(img, face, rect.Min.X+int(float64(i)*stepX)-16, rect.Max.Y+22, truncateStr(pts[i].Label, 8), muted)
 		}
 	default:
-		n := len(pts)
-		slotW := max(24, w/max(1, n))
-		barW := max(12, slotW-16)
-		for i, pt := range pts {
-			bh := max(2, int((math.Abs(pt.Value)/maxVal)*float64(h-12)))
-			x0 := rect.Min.X + i*slotW + 8
-			y0 := rect.Max.Y - bh
-			fillRect(img, image.Rect(x0, y0, x0+barW, rect.Max.Y), c1)
-			drawText(img, face, x0, rect.Max.Y+22, truncateStr(pt.Label, 10), muted)
+		lo, hi := chartBounds(series)
+		n := longestSeries(series)
+		slotW := max(1, w/max(1, n))
+		barW := max(1, (slotW-slotW/5)/len(series))
+		toY := func(v float64) int { return rect.Max.Y - int((v-lo)/(hi-lo)*float64(h-12)) }
+		zero := toY(0)
+		colors := []color.RGBA{c1, c2, {R: 245, G: 158, B: 11, A: 255}, {R: 139, G: 92, B: 246, A: 255}}
+		for si, bars := range series {
+			col := colors[si%len(colors)]
+			for i, pt := range bars.Points {
+				x0 := rect.Min.X + i*slotW + slotW/10 + si*barW
+				top, bottom := toY(pt.Value), zero
+				if top > bottom {
+					top, bottom = bottom, top
+				}
+				fillRect(img, image.Rect(x0, top, x0+barW, max(bottom, top+2)), col)
+			}
+			if len(series) > 1 {
+				drawText(img, face, rect.Min.X+si*180, rect.Min.Y+4, truncateStr(bars.Name, 18), col)
+			}
+		}
+		fillRect(img, image.Rect(rect.Min.X, zero, rect.Max.X, zero+1), muted)
+		every := max(1, 110/slotW)
+		for i := 0; i < len(pts); i += every {
+			drawText(img, face, rect.Min.X+i*slotW+slotW/10, rect.Max.Y+22, truncateStr(pts[i].Label, 10), muted)
 		}
 	}
+}
+
+// chartBounds returns a value range that always includes zero.
+func chartBounds(series []A2UIChartSeries) (lo, hi float64) {
+	for _, s := range series {
+		for _, pt := range s.Points {
+			lo, hi = math.Min(lo, pt.Value), math.Max(hi, pt.Value)
+		}
+	}
+	if hi == lo {
+		hi = lo + 1
+	}
+	return lo, hi
+}
+
+func longestSeries(series []A2UIChartSeries) int {
+	n := 0
+	for _, s := range series {
+		n = max(n, len(s.Points))
+	}
+	return n
 }
 
 func drawText(img *image.RGBA, face font.Face, x, y int, text string, col color.RGBA) {
@@ -609,144 +664,188 @@ func wrapLines(s string, maxChars int) []string {
 	return out
 }
 
-func exportBlueprintPDF(view *SavedViewSummary, bp *A2UIBlueprint) []byte {
-	blocks := collectRenderBlocks(bp)
-	var stream bytes.Buffer
-	y := 750.0
-	const leftX = 48.0
+type pdfPages struct {
+	pages []*bytes.Buffer
+	y     float64
+}
 
-	writePDFText := func(fontSize float64, x, py float64, text string) {
-		fmt.Fprintf(&stream, "BT /F1 %.1f Tf %.1f %.1f Td (%s) Tj ET\n", fontSize, x, py, escapePDFString(text))
+const (
+	pdfLeft   = 48.0
+	pdfRight  = 564.0
+	pdfTop    = 750.0
+	pdfBottom = 60.0
+)
+
+func (p *pdfPages) page() *bytes.Buffer { return p.pages[len(p.pages)-1] }
+
+func (p *pdfPages) newPage() {
+	p.pages = append(p.pages, &bytes.Buffer{})
+	p.y = pdfTop
+}
+
+// room starts a new page when less than height is left.
+func (p *pdfPages) room(height float64) (started bool) {
+	if p.y-height >= pdfBottom {
+		return false
 	}
+	p.newPage()
+	return true
+}
 
-	writePDFText(18, leftX, y, truncateStr(view.Title, 80))
-	y -= 20
+func (p *pdfPages) text(size, x, y float64, text string) {
+	fmt.Fprintf(p.page(), "0 0 0 rg BT /F1 %.1f Tf %.1f %.1f Td (%s) Tj ET\n", size, x, y, escapePDFString(text))
+}
+
+func (p *pdfPages) rule(y float64) {
+	fmt.Fprintf(p.page(), "0.82 0.82 0.84 RG 0.5 w %.1f %.1f m %.1f %.1f l S\n", pdfLeft, y, pdfRight, y)
+}
+
+func exportBlueprintPDF(view *SavedViewSummary, bp *A2UIBlueprint) []byte {
+	doc := &pdfPages{}
+	doc.newPage()
+	doc.text(18, pdfLeft, doc.y, truncateStr(view.Title, 80))
+	doc.y -= 20
 	meta := "Updated: " + view.LastRefreshedAt
 	if view.SourceLabel != "" {
 		meta = view.SourceLabel + " - " + meta
 	}
-	writePDFText(9, leftX, y, truncateStr(meta, 110))
-	y -= 12
-	fmt.Fprintf(&stream, "0.85 0.85 0.87 RG 0.5 w %.1f %.1f m %.1f %.1f l S\n", leftX, y, 564.0, y)
-	y -= 20
+	doc.text(9, pdfLeft, doc.y, truncateStr(meta, 110))
+	doc.y -= 12
+	doc.rule(doc.y)
+	doc.y -= 20
 
+	blocks := collectRenderBlocks(bp)
 	for i := range blocks {
 		blk := &blocks[i]
-		if y < 60 {
-			break
-		}
 		switch blk.kind {
 		case "text":
 			for _, line := range wrapLines(blk.text, 85) {
-				if y < 60 {
-					break
-				}
-				writePDFText(10, leftX, y, line)
-				y -= 15
+				doc.room(15)
+				doc.text(10, pdfLeft, doc.y, line)
+				doc.y -= 15
 			}
-			y -= 6
+			doc.y -= 6
 		case "metric_row":
-			var parts []string
 			for _, m := range blk.metrics {
-				parts = append(parts, m.Label+": "+m.Value)
+				doc.room(16)
+				doc.text(11, pdfLeft, doc.y, strings.TrimSpace(m.Label+": "+m.Value+" "+m.Delta))
+				doc.y -= 16
 			}
-			writePDFText(11, leftX, y, strings.Join(parts, "   |   "))
-			y -= 22
+			doc.y -= 6
 		case "table":
-			cols := len(blk.headers)
-			if cols > 0 {
-				colW := 516.0 / float64(cols)
-				for c, h := range blk.headers {
-					writePDFText(9, leftX+float64(c)*colW, y, truncateStr(h, 18))
-				}
-				y -= 14
-				fmt.Fprintf(&stream, "0.8 0.8 0.8 RG 0.5 w %.1f %.1f m %.1f %.1f l S\n", leftX, y+4, 564.0, y+4)
-				for r := range min(len(blk.rows), 35) {
-					if y < 60 {
-						break
-					}
-					for c := range cols {
-						cell := ""
-						if c < len(blk.rows[r]) {
-							cell = blk.rows[r][c]
-						}
-						writePDFText(9, leftX+float64(c)*colW, y, truncateStr(cell, 20))
-					}
-					y -= 13
-				}
-				y -= 10
-			}
+			pdfTable(doc, blk)
 		case "chart":
-			if len(blk.series) > 0 && len(blk.series[0].Points) > 0 {
-				pts := blk.series[0].Points
-				maxVal := 0.0
-				for _, pt := range pts {
-					if math.Abs(pt.Value) > maxVal {
-						maxVal = math.Abs(pt.Value)
-					}
-				}
-				if maxVal == 0 {
-					maxVal = 1
-				}
-				chartH := 90.0
-				baseY := y - chartH
-				if baseY < 60 {
-					break
-				}
-				barStep := 500.0 / float64(max(1, len(pts)))
-				barW := math.Max(8, barStep-8)
-				for i, pt := range pts {
-					bh := (math.Abs(pt.Value) / maxVal) * (chartH - 12)
-					bx := leftX + float64(i)*barStep
-					fmt.Fprintf(&stream, "0.15 0.39 0.92 rg %.1f %.1f %.1f %.1f re f\n", bx, baseY, barW, bh)
-					fmt.Fprintf(&stream, "0 0 0 rg\n")
-					writePDFText(8, bx, baseY-11, truncateStr(pt.Label, 10))
-				}
-				y = baseY - 24
-			}
+			pdfChart(doc, blk)
 		case "divider":
-			fmt.Fprintf(&stream, "0.85 0.85 0.87 RG 0.5 w %.1f %.1f m %.1f %.1f l S\n", leftX, y, 564.0, y)
-			y -= 14
+			doc.room(14)
+			doc.rule(doc.y)
+			doc.y -= 14
 		}
 	}
-
-	return buildSinglePagePDF(stream.Bytes())
+	return buildPDF(doc.pages)
 }
 
+func pdfTable(doc *pdfPages, blk *renderBlock) {
+	cols := len(blk.headers)
+	if cols == 0 {
+		return
+	}
+	colW := (pdfRight - pdfLeft) / float64(cols)
+	chars := max(3, int(colW/5))
+	header := func() {
+		for c, h := range blk.headers {
+			doc.text(9, pdfLeft+float64(c)*colW, doc.y, truncateStr(h, chars))
+		}
+		doc.y -= 14
+		doc.rule(doc.y + 4)
+	}
+	doc.room(40)
+	header()
+	for _, row := range blk.rows {
+		if doc.room(13) {
+			header()
+		}
+		for c := range min(cols, len(row)) {
+			doc.text(9, pdfLeft+float64(c)*colW, doc.y, truncateStr(row[c], chars))
+		}
+		doc.y -= 13
+	}
+	doc.y -= 10
+}
+
+func pdfChart(doc *pdfPages, blk *renderBlock) {
+	n := longestSeries(blk.series)
+	if n == 0 {
+		return
+	}
+	const chartH = 90.0
+	doc.room(chartH + 40)
+	lo, hi := chartBounds(blk.series)
+	baseY := doc.y - chartH
+	toY := func(v float64) float64 { return baseY + (v-lo)/(hi-lo)*(chartH-12) }
+	step := 500.0 / float64(n)
+	barW := math.Max(0.5, step*0.8/float64(len(blk.series)))
+	shades := []string{"0.15 0.39 0.92", "0.06 0.73 0.51", "0.96 0.62 0.04", "0.55 0.36 0.96"}
+	for si, bars := range blk.series {
+		for i, pt := range bars.Points {
+			y0, y1 := toY(0), toY(pt.Value)
+			fmt.Fprintf(doc.page(), "%s rg %.1f %.1f %.1f %.1f re f\n", shades[si%len(shades)], pdfLeft+float64(i)*step+float64(si)*barW, math.Min(y0, y1), barW, math.Abs(y1-y0))
+		}
+	}
+	doc.rule(toY(0))
+	every := max(1, int(math.Ceil(50/step)))
+	for i := 0; i < len(blk.series[0].Points); i += every {
+		doc.text(8, pdfLeft+float64(i)*step, baseY-11, truncateStr(blk.series[0].Points[i].Label, 10))
+	}
+	doc.y = baseY - 24
+	// The values are listed too, so nothing depends on reading bar heights.
+	for _, bars := range blk.series {
+		for _, pt := range bars.Points {
+			doc.room(12)
+			doc.text(8, pdfLeft, doc.y, strings.TrimSpace(bars.Name+"  "+pt.Label+": "+strconv.FormatFloat(pt.Value, 'f', -1, 64)))
+			doc.y -= 12
+		}
+	}
+	doc.y -= 8
+}
+
+// escapePDFString encodes for the built-in font's Windows-1252 set; other characters become "?".
 func escapePDFString(s string) string {
 	var b strings.Builder
 	for _, r := range s {
-		if r < 32 || r > 126 {
+		c, ok := charmap.Windows1252.EncodeRune(r)
+		if !ok || c < 32 || c == 127 {
 			b.WriteByte('?')
 			continue
 		}
-		switch r {
-		case '(', ')', '\\':
+		if c == '(' || c == ')' || c == '\\' {
 			b.WriteByte('\\')
-			b.WriteRune(r)
-		default:
-			b.WriteRune(r)
 		}
+		b.WriteByte(c)
 	}
 	return b.String()
 }
 
-func buildSinglePagePDF(content []byte) []byte {
+func buildPDF(pages []*bytes.Buffer) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("%PDF-1.4\n")
-	offsets := make([]int, 0, 6)
-
-	writeObj := func(num int, body string) {
+	var offsets []int
+	writeObj := func(body string) {
 		offsets = append(offsets, buf.Len())
-		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", num, body)
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", len(offsets), body)
 	}
-
-	writeObj(1, "<< /Type /Catalog /Pages 2 0 R >>")
-	writeObj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
-	writeObj(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>")
-	writeObj(4, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
-	writeObj(5, fmt.Sprintf("<< /Length %d >>\nstream\n%sendstream", len(content), string(content)))
-
+	// Objects: 1 catalog, 2 page tree, 3 font, then a page and its content for every page.
+	kids := make([]string, len(pages))
+	for i := range pages {
+		kids[i] = fmt.Sprintf("%d 0 R", 4+2*i)
+	}
+	writeObj("<< /Type /Catalog /Pages 2 0 R >>")
+	writeObj(fmt.Sprintf("<< /Type /Pages /Kids [%s] /Count %d >>", strings.Join(kids, " "), len(pages)))
+	writeObj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+	for i, content := range pages {
+		writeObj(fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents %d 0 R >>", 5+2*i))
+		writeObj(fmt.Sprintf("<< /Length %d >>\nstream\n%sendstream", content.Len(), content.String()))
+	}
 	xrefOffset := buf.Len()
 	fmt.Fprintf(&buf, "xref\n0 %d\n", len(offsets)+1)
 	buf.WriteString("0000000000 65535 f \n")

@@ -397,6 +397,9 @@ func (s *SQLiteStore) UpdateJob(ctx context.Context, id string, upd *JobUpdate, 
 		if current.State == JobDeleted {
 			return fault.New(ErrorCodeJobStateInvalid, "deleted jobs cannot be updated")
 		}
+		if current.SavedViewID != "" && !upd.FromSavedView {
+			return fault.New(ErrorCodeViewScheduleAccessLocked, "change how often a saved view renews on the view itself")
+		}
 		if upd.Mode != "" && upd.Mode != current.EffectiveMode() {
 			return fault.New(ErrorCodeInvalidArgument, "cannot change automation mode between remind and run")
 		}
@@ -615,6 +618,11 @@ func (s *SQLiteStore) SetJobState(ctx context.Context, id, state string, now tim
 	}
 	if state == JobActive && (current.State == JobNeedsCheck || current.Tainted) {
 		return fault.New(ErrorCodeAutomationNeedsCheck, "automation must be confirmed by the owner before activating")
+	}
+	if state == JobActive && current.State != JobActive && current.SavedViewID != "" && IsSubdailyJob(&current) {
+		if err := s.EnsureSubdailySavedViewRoom(ctx, current.SavedViewID); err != nil {
+			return err
+		}
 	}
 	if state == JobActive && current.State != JobActive {
 		if err := s.checkCapacity(ctx, current.EffectiveMode(), JobActive); err != nil {

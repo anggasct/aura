@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -90,6 +91,27 @@ func EraseBlob(ctx context.Context, db *sql.DB, artifactRoot, digest string, rea
 	}
 	if err := os.Remove(absPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove erased blob %s: %w", normDigest, err)
+	}
+	return removeThumbnail(artifactRoot, normDigest)
+}
+
+func ThumbnailRelPath(digestHex string) string {
+	return path.Join("thumbnails", digestHex[:2], digestHex+"_384.jpg")
+}
+
+func removeThumbnail(artifactRoot, digest string) error {
+	if len(digest) != 64 {
+		return nil
+	}
+	if _, err := hex.DecodeString(digest); err != nil {
+		return nil
+	}
+	absPath, err := resolveRootedPath(artifactRoot, ThumbnailRelPath(digest))
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(absPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove erased thumbnail %s: %w", digest, err)
 	}
 	return nil
 }

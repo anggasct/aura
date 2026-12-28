@@ -22,6 +22,7 @@ type ModuleDeps struct {
 	AppReadOnly    AppReadOnlyChecker
 	MonthlyBudget  OwnerMonthlyBudgetReader
 	SessionCreator ViewSessionCreator
+	ToolUse        ViewToolUseReader
 	Now            func() time.Time
 	Logger         *slog.Logger
 }
@@ -57,6 +58,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 		AppReadOnly:    deps.AppReadOnly,
 		MonthlyBudget:  deps.MonthlyBudget,
 		SessionCreator: deps.SessionCreator,
+		ToolUse:        deps.ToolUse,
 		Now:            deps.Now,
 		Logger:         deps.Logger,
 	})

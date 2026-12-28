@@ -305,6 +305,7 @@ func (o *ViewsOperations) commitRefresh(ctx context.Context, call *operation.Cal
 	}
 	result, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
 		res, cErr := o.service.CommitRefresh(txCtx, &CommitRefreshInput{
+			SessionID: call.Caller.SessionID,
 			OwnerID:   ownerID,
 			ViewID:    in.ViewID,
 			Blueprint: in.Blueprint,

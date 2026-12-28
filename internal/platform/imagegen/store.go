@@ -313,7 +313,7 @@ func (s *SQLiteStore) SoftDelete(ctx context.Context, ownerID, idOrArtifactID st
 	}
 	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		UPDATE generated_image
-		SET deleted_at = ?, artifact_id = NULL
+		SET deleted_at = ?, retired_artifact_id = COALESCE(artifact_id, ''), artifact_id = NULL, prompt_text = ''
 		WHERE owner_id = ? AND id = ? AND deleted_at = ''`,
 		deletedAt.UTC().Format(time.RFC3339Nano), ownerID, rec.ID,
 	)
@@ -359,53 +359,18 @@ func (s *SQLiteStore) IsArtifactReferencedByLiveImage(ctx context.Context, artif
 	return count > 0, nil
 }
 
-func (s *SQLiteStore) LiveArtifactIDsForSessions(ctx context.Context, ownerID string, sessionIDs []string) ([]string, error) {
+func (s *SQLiteStore) IsRetiredImageArtifact(ctx context.Context, artifactID string) (bool, error) {
 	if s == nil {
-		return nil, errNilArgument("store")
+		return false, errNilArgument("store")
 	}
-	filtered := make([]string, 0, len(sessionIDs))
-	for _, id := range sessionIDs {
-		if trimmed := strings.TrimSpace(id); trimmed != "" {
-			filtered = append(filtered, trimmed)
-		}
-	}
-	if len(filtered) == 0 {
-		return nil, nil
-	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(filtered)), ",")
-	args := make([]any, 0, len(filtered)+1)
-	args = append(args, strings.TrimSpace(ownerID))
-	for _, id := range filtered {
-		args = append(args, id)
-	}
-	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `
-		SELECT artifact_id
-		FROM generated_image
-		WHERE owner_id = ?
-		  AND deleted_at = ''
-		  AND artifact_id IS NOT NULL
-		  AND session_id IN (`+placeholders+`)`,
-		args...,
-	)
+	var count int
+	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM generated_image WHERE deleted_at <> '' AND retired_artifact_id = ?`, strings.TrimSpace(artifactID),
+	).Scan(&count)
 	if err != nil {
-		return nil, fmt.Errorf("imagegen: list live gallery artifact ids: %w", err)
+		return false, fmt.Errorf("imagegen: check retired artifact: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-
-	var ids []string
-	for rows.Next() {
-		var artID string
-		if scanErr := rows.Scan(&artID); scanErr != nil {
-			return nil, fmt.Errorf("imagegen: scan live gallery artifact id: %w", scanErr)
-		}
-		if artID != "" {
-			ids = append(ids, artID)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("imagegen: iterate live gallery artifact ids: %w", err)
-	}
-	return ids, nil
+	return count > 0, nil
 }
 
 func (s *SQLiteStore) HardDeleteByIDs(ctx context.Context, ids []string) {

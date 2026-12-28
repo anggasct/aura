@@ -32,6 +32,10 @@ type PromptTurnRequest struct {
 	InputTainted     bool
 	InputTaintSource turn.TaintSource
 	InputTaintDetail string
+	// ResultTools are offered to the turn so it can report its result.
+	ResultTools []string
+	// TurnID is set by the submitter.
+	TurnID string
 }
 
 type TurnSubmitter interface {
@@ -52,6 +56,7 @@ type ServiceDeps struct {
 	AppReadOnly    AppReadOnlyChecker
 	MonthlyBudget  OwnerMonthlyBudgetReader
 	SessionCreator ViewSessionCreator
+	ToolUse        ViewToolUseReader
 	Now            func() time.Time
 	Logger         *slog.Logger
 }
@@ -70,10 +75,13 @@ type Service struct {
 	appReadOnly    AppReadOnlyChecker
 	monthlyBudget  OwnerMonthlyBudgetReader
 	sessionCreator ViewSessionCreator
+	toolUse        ViewToolUseReader
 	idemGate       idempotencyGate
 	mcpLimiter     *mcpBridgeRateLimiter
 	renewalMu      sync.Mutex
-	activeRenewals map[string]context.CancelFunc
+	activeRenewals map[string]renewalHandle
+	changeMu       sync.Mutex
+	pendingChanges map[string]string
 	proposalMu     sync.Mutex
 	proposedPanels map[string]time.Time
 	keepIdemMu     sync.Mutex
@@ -114,8 +122,9 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		appReadOnly:    deps.AppReadOnly,
 		monthlyBudget:  deps.MonthlyBudget,
 		sessionCreator: deps.SessionCreator,
+		toolUse:        deps.ToolUse,
 		mcpLimiter:     newMCPBridgeRateLimiter(serverMCPBridgeRateLimitPerMin, serverMCPBridgeRateWindowSeconds*time.Second),
-		activeRenewals: make(map[string]context.CancelFunc),
+		activeRenewals: make(map[string]renewalHandle),
 		proposedPanels: make(map[string]time.Time),
 		keepIdem:       make(map[string]string),
 		submitIdem:     make(map[string]SubmitViewActionResult),

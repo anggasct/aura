@@ -390,6 +390,11 @@ func HasValidServerCSP(rawHTML string) bool {
 }
 
 func SanitizeMCPAppHTML(serverName, resourceURI, rawHTML string, allowedActions []string, maxBytes int) (MCPAppDescriptor, error) {
+	return sanitizeMCPApp(serverName, resourceURI, rawHTML, allowedActions, maxBytes, "")
+}
+
+// sanitizeMCPApp reuses bridgeNonce when one is given, so a stored app keeps accepting its own actions.
+func sanitizeMCPApp(serverName, resourceURI, rawHTML string, allowedActions []string, maxBytes int, bridgeNonce string) (MCPAppDescriptor, error) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultMCPAppMaxHTMLBytes
 	}
@@ -407,9 +412,10 @@ func SanitizeMCPAppHTML(serverName, resourceURI, rawHTML string, allowedActions 
 	if err != nil {
 		return MCPAppDescriptor{}, err
 	}
-	bridgeNonce, err := generateEphemeralNonce()
-	if err != nil {
-		return MCPAppDescriptor{}, err
+	if bridgeNonce == "" {
+		if bridgeNonce, err = generateEphemeralNonce(); err != nil {
+			return MCPAppDescriptor{}, err
+		}
 	}
 
 	filteredActions := make([]string, 0, len(allowedActions))

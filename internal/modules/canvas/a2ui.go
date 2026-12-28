@@ -358,6 +358,9 @@ func validateA2UINode(node *A2UINode, depth int, st *a2uiWalkState) error {
 	if st.nodeCount > st.maxNodes {
 		return errorf(ec, "a2ui node count exceeds maximum %d", st.maxNodes)
 	}
+	if len(node.Children) > 0 && node.Type != A2UINodeContainer && node.Type != A2UINodeForm {
+		return errorf(ec, "a2ui %s nodes cannot have children", node.Type)
+	}
 	if st.forbidOperationID && strings.TrimSpace(node.OperationID) != "" {
 		return errorf(ec, "operation_id is forbidden in saved views")
 	}

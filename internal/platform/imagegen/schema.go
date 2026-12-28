@@ -73,7 +73,8 @@ CREATE TABLE generated_image_new (
     cost_micros INTEGER NOT NULL CHECK (cost_micros >= 0),
     reservation_id TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0),
-    deleted_at TEXT NOT NULL DEFAULT ''
+    deleted_at TEXT NOT NULL DEFAULT '',
+    retired_artifact_id TEXT NOT NULL DEFAULT ''
 );
 
 INSERT INTO generated_image_new (
@@ -125,6 +126,24 @@ END;
 
 CREATE TRIGGER generated_image_fts_au_ins AFTER UPDATE OF prompt_text, deleted_at ON generated_image WHEN NEW.deleted_at = '' BEGIN
     INSERT INTO generated_image_fts(rowid, prompt_text) VALUES (NEW.rowid, NEW.prompt_text);
+END;
+
+CREATE TRIGGER session_erase_artifacts BEFORE DELETE ON session BEGIN
+    DELETE FROM artifact_ref
+    WHERE session_id = OLD.id
+      AND id NOT IN (
+          SELECT artifact_id FROM generated_image WHERE deleted_at = '' AND artifact_id IS NOT NULL
+      )
+      AND id NOT IN (
+          SELECT gone.retired_artifact_id
+          FROM generated_image gone
+          JOIN generated_image live
+            ON live.deleted_at = ''
+           AND (live.parent_artifact_id = gone.retired_artifact_id
+                OR live.mask_artifact_id = gone.retired_artifact_id
+                OR EXISTS (SELECT 1 FROM json_each(live.reference_artifact_ids_json) WHERE value = gone.retired_artifact_id))
+          WHERE gone.retired_artifact_id <> ''
+      );
 END;
 `
 

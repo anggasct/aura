@@ -338,49 +338,9 @@ func (s *sqliteArtifactStore) PurgeUnreferencedArtifact(ctx context.Context, ref
 		if pathErr != nil {
 			return digest, purged, pathErr
 		}
-		if rmErr := os.Remove(absPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-			return digest, purged, fmt.Errorf("remove purged blob %s: %w", digest, rmErr)
-		}
+		sqlite.AfterCommit(ctx, s.db, func() { _ = os.Remove(absPath) })
 	}
 	return digest, purged, nil
-}
-
-func DeleteSessionArtifactsExceptTx(ctx context.Context, db *sql.DB, sessionIDs, keepArtifactIDs []string) error {
-	if db == nil {
-		return errNilArgument("database handle")
-	}
-	sessions := make([]string, 0, len(sessionIDs))
-	for _, id := range sessionIDs {
-		if trimmed := strings.TrimSpace(id); trimmed != "" {
-			sessions = append(sessions, trimmed)
-		}
-	}
-	if len(sessions) == 0 {
-		return nil
-	}
-	keep := make([]string, 0, len(keepArtifactIDs))
-	for _, id := range keepArtifactIDs {
-		if trimmed := strings.TrimSpace(id); trimmed != "" {
-			keep = append(keep, trimmed)
-		}
-	}
-	sessPlaceholders := strings.TrimSuffix(strings.Repeat("?,", len(sessions)), ",")
-	args := make([]any, 0, len(sessions)+len(keep))
-	for _, id := range sessions {
-		args = append(args, id)
-	}
-	query := `DELETE FROM artifact_ref WHERE session_id IN (` + sessPlaceholders + `)`
-	if len(keep) > 0 {
-		keepPlaceholders := strings.TrimSuffix(strings.Repeat("?,", len(keep)), ",")
-		query += ` AND id NOT IN (` + keepPlaceholders + `)`
-		for _, id := range keep {
-			args = append(args, id)
-		}
-	}
-	if _, err := sqlite.Conn(ctx, db).ExecContext(ctx, query, args...); err != nil {
-		return classify(fmt.Errorf("delete non-gallery session artifacts: %w", err))
-	}
-	return nil
 }
 
 func blobRelativePath(digest string) string {

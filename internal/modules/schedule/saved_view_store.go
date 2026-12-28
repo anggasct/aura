@@ -2,7 +2,6 @@ package schedule
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"strings"
 	"time"
@@ -135,34 +134,34 @@ func EstimatedWhenInterval(w *When) time.Duration {
 	}
 }
 
-func (s *SQLiteStore) SumSavedViewFailedCostMicros(ctx context.Context, savedViewID string, monthStartUTC, monthEndUTC time.Time) (int64, error) {
-	if s == nil || s.db == nil {
-		return 0, fault.New(ErrorCodeInvalidArgument, "schedule store must not be nil")
-	}
-	trimmed := strings.TrimSpace(savedViewID)
-	if trimmed == "" {
-		return 0, nil
-	}
-	var total sql.NullInt64
-	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
-		SELECT COALESCE(SUM(o.cost_micros), 0)
-		FROM scheduled_occurrence o
-		JOIN scheduled_job j ON j.id = o.job_id
-		WHERE j.saved_view_id = ?
-		  AND o.state IN ('failed', 'script_failed')
-		  AND o.created_at >= ?
-		  AND o.created_at < ?`,
-		trimmed,
-		sqlite.FormatTime(monthStartUTC.UTC()),
-		sqlite.FormatTime(monthEndUTC.UTC()),
-	).Scan(&total)
+// MaxSubdailySavedViewJobs bounds how many saved views of the owner may renew more often than daily.
+const MaxSubdailySavedViewJobs = 5
+
+func (s *SQLiteStore) EnsureSubdailySavedViewRoom(ctx context.Context, savedViewID string) error {
+	count, err := s.CountActiveSubdailySavedViewJobs(ctx, savedViewID)
 	if err != nil {
-		return 0, fault.Wrap(ErrorCodeUnavailable, "sum saved view failed occurrence cost", sqlite.Classify(err))
+		return err
 	}
-	if !total.Valid {
-		return 0, nil
+	if count >= MaxSubdailySavedViewJobs {
+		return fault.New(ErrorCodeJobStateInvalid, "too many saved views renew more often than daily")
 	}
-	return total.Int64, nil
+	return nil
+}
+
+// ConfirmSavedViewJob lifts the confirmation gate after the owner confirmed the view itself.
+func (s *SQLiteStore) ConfirmSavedViewJob(ctx context.Context, savedViewID string, now time.Time) error {
+	if s == nil || s.db == nil {
+		return fault.New(ErrorCodeInvalidArgument, "schedule store must not be nil")
+	}
+	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		UPDATE scheduled_job
+		SET state = ?, tainted = 0, taint_source = '', version = version + 1, updated_at = ?
+		WHERE saved_view_id = ? AND state = ?`,
+		JobActive, sqlite.FormatTime(now.UTC()), strings.TrimSpace(savedViewID), JobNeedsCheck,
+	); err != nil {
+		return fault.Wrap(ErrorCodeUnavailable, "confirm saved view schedule", sqlite.Classify(err))
+	}
+	return nil
 }
 
 type savedViewRenewalOutcome struct {

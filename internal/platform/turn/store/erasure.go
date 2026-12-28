@@ -47,6 +47,9 @@ func (e *SessionEraser) ErasePrincipal(ctx context.Context, state *principal.Era
 	if !scope.Apply {
 		return nil
 	}
+	if err := erasePrincipalPictures(ctx, conn, scope.PrincipalID, e.runSessions); err != nil {
+		return err
+	}
 	if !e.runSessions {
 		if count > 0 {
 			if err := deleteOwnedSessionsBottomUp(ctx, conn, scope.PrincipalID); err != nil {
@@ -66,6 +69,36 @@ func (e *SessionEraser) ErasePrincipal(ctx context.Context, state *principal.Era
 	}
 	if _, err := conn.ExecContext(ctx, deleteQuery, scope.PrincipalID); err != nil {
 		return classify(fmt.Errorf("erase principal data: %w", err))
+	}
+	return nil
+}
+
+func erasePrincipalPictures(ctx context.Context, conn sqlite.Querier, principalID string, runSessions bool) error {
+	var tables int
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'generated_image'`).Scan(&tables); err != nil {
+		return classify(fmt.Errorf("look up pictures: %w", err))
+	}
+	if tables == 0 {
+		return nil
+	}
+	predicate := `NOT ` + runSessionPredicate
+	if runSessions {
+		predicate = runSessionPredicate
+	}
+	if !runSessions {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM artifact_ref WHERE session_id IS NULL AND id IN (
+			SELECT artifact_id FROM generated_image WHERE owner_id = ? AND artifact_id IS NOT NULL
+			UNION SELECT retired_artifact_id FROM generated_image WHERE owner_id = ?)`, principalID, principalID); err != nil {
+			return classify(fmt.Errorf("erase principal picture files: %w", err))
+		}
+		if _, err := conn.ExecContext(ctx, `DELETE FROM generated_image WHERE owner_id = ?`, principalID); err != nil {
+			return classify(fmt.Errorf("erase principal pictures: %w", err))
+		}
+	}
+	if _, err := conn.ExecContext(ctx,
+		`DELETE FROM generated_image WHERE session_id IN (SELECT id FROM session WHERE owner_id = ? AND `+predicate+`)`, principalID,
+	); err != nil {
+		return classify(fmt.Errorf("erase principal pictures: %w", err))
 	}
 	return nil
 }

@@ -288,6 +288,9 @@ type ToolRestriction struct {
 	AllowReadOnlyExec         bool      `json:"allow_read_only_exec,omitempty"`
 	ParkedWaitUntil           time.Time `json:"parked_wait_until,omitzero"`
 	MaxParkedRunsPerOwner     int       `json:"max_parked_runs_per_owner,omitempty"`
+	// ResultTools are operations through which the run reports its result; they are offered even though
+	// a restricted turn otherwise gets no generated operation tools.
+	ResultTools []string `json:"result_tools,omitempty"`
 }
 
 func (r *ToolRestriction) HasAllowedWhitelist() bool {

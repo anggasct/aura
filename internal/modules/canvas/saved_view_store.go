@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -127,7 +128,7 @@ func (s *SQLiteStore) GetSavedView(ctx context.Context, ownerID, viewID string) 
 		return SavedViewRecord{}, storageErr("load saved view", err)
 	}
 	if rec.OwnerID != strings.TrimSpace(ownerID) {
-		return SavedViewRecord{}, errorf(ErrorCodeForbidden, "saved view belongs to another owner")
+		return SavedViewRecord{}, errorf(ErrorCodeViewNotFound, "saved view %q not found", viewID)
 	}
 	return rec, nil
 }
@@ -513,6 +514,33 @@ func (s *SQLiteStore) AcquireRenewalLock(ctx context.Context, viewID, occurrence
 	return acquired, nil
 }
 
+// ReleaseRenewalLockFor releases the lock only while this occurrence still holds it.
+func (s *SQLiteStore) ReleaseRenewalLockFor(ctx context.Context, viewID, occurrenceID string, nextState SavedViewState, errCode, errMsg string, incrFailures, resetFailures bool, now time.Time) (rec SavedViewRecord, released bool, err error) {
+	if s == nil || s.db == nil {
+		return SavedViewRecord{}, false, errorf(ErrorCodeUnavailable, "canvas store is unavailable")
+	}
+	err = sqlite.RunInImmediateTx(ctx, s.db, func(txCtx context.Context) error {
+		current, gErr := s.GetSavedViewByID(txCtx, viewID)
+		if gErr != nil {
+			return gErr
+		}
+		if current.UpdatingOccurrenceID == "" || current.UpdatingOccurrenceID != occurrenceID {
+			rec = current
+			return nil
+		}
+		next, rErr := s.ReleaseRenewalLock(txCtx, viewID, nextState, errCode, errMsg, incrFailures, resetFailures, now)
+		if rErr != nil {
+			return rErr
+		}
+		rec, released = next, true
+		return nil
+	})
+	if err != nil {
+		return SavedViewRecord{}, false, err
+	}
+	return rec, released, nil
+}
+
 func (s *SQLiteStore) ReleaseRenewalLock(ctx context.Context, viewID string, nextState SavedViewState, errCode, errMsg string, incrFailures, resetFailures bool, now time.Time) (SavedViewRecord, error) {
 	if s == nil || s.db == nil {
 		return SavedViewRecord{}, errorf(ErrorCodeUnavailable, "canvas store is unavailable")
@@ -774,35 +802,59 @@ func (s *SQLiteStore) DeleteFormDraftTx(ctx context.Context, ownerID, viewID, fo
 	return nil
 }
 
-func (s *SQLiteStore) SumSavedViewVersionCostMicros(ctx context.Context, viewID string, monthStartUTC, monthEndUTC time.Time) (int64, error) {
+func (s *SQLiteStore) RecordRenewalCost(ctx context.Context, viewID, occurrenceID string, costMicros int64, now time.Time) error {
+	if s == nil || s.db == nil {
+		return errorf(ErrorCodeUnavailable, "canvas store is unavailable")
+	}
+	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
+		INSERT INTO saved_view_run (occurrence_id, view_id, cost_micros, created_at)
+		SELECT ?, id, ?, ? FROM saved_view WHERE id = ?
+		ON CONFLICT(occurrence_id) DO UPDATE SET cost_micros = MAX(cost_micros, excluded.cost_micros)`,
+		strings.TrimSpace(occurrenceID), max(int64(0), costMicros), formatTime(now), strings.TrimSpace(viewID),
+	); err != nil {
+		return storageErr("record saved view renewal cost", err)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) SetVersionCost(ctx context.Context, viewID string, version, costMicros int64) error {
+	if s == nil || s.db == nil {
+		return errorf(ErrorCodeUnavailable, "canvas store is unavailable")
+	}
+	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE saved_view_version SET cost_micros = ? WHERE view_id = ? AND version = ?`,
+		max(int64(0), costMicros), strings.TrimSpace(viewID), version,
+	); err != nil {
+		return storageErr("set saved view version cost", err)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) SumRenewalCostMicros(ctx context.Context, viewID string, monthStartUTC, monthEndUTC time.Time) (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, errorf(ErrorCodeUnavailable, "canvas store is unavailable")
 	}
-	var total sql.NullInt64
+	var total int64
 	if err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
 		SELECT COALESCE(SUM(cost_micros), 0)
-		FROM saved_view_version
+		FROM saved_view_run
 		WHERE view_id = ? AND created_at >= ? AND created_at < ?`,
 		strings.TrimSpace(viewID), formatTime(monthStartUTC), formatTime(monthEndUTC),
 	).Scan(&total); err != nil {
-		return 0, storageErr("sum saved view version cost", err)
+		return 0, storageErr("sum saved view renewal cost", err)
 	}
-	if !total.Valid {
-		return 0, nil
-	}
-	return total.Int64, nil
+	return total, nil
 }
 
-func (s *SQLiteStore) LastVersionCostMicros(ctx context.Context, viewID string) (int64, error) {
+func (s *SQLiteStore) LastRunCostMicros(ctx context.Context, viewID string) (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, errorf(ErrorCodeUnavailable, "canvas store is unavailable")
 	}
 	var cost int64
 	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
-		SELECT cost_micros
-		FROM saved_view_version
-		WHERE view_id = ? AND source_kind IN ('renew', 'keep')
-		ORDER BY version DESC
+		SELECT cost_micros FROM saved_view_run
+		WHERE view_id = ? AND cost_micros > 0
+		ORDER BY created_at DESC, occurrence_id DESC
 		LIMIT 1`,
 		strings.TrimSpace(viewID),
 	).Scan(&cost)
@@ -810,7 +862,7 @@ func (s *SQLiteStore) LastVersionCostMicros(ctx context.Context, viewID string) 
 		return 0, nil
 	}
 	if err != nil {
-		return 0, storageErr("load last saved view cost", err)
+		return 0, storageErr("read saved view last run cost", err)
 	}
 	return cost, nil
 }
@@ -941,6 +993,9 @@ func (s *SQLiteStore) NormalizeMigratedPinnedViews(ctx context.Context, cfg *Con
 		}
 		canonicalBP, validBP, vErr := ValidateSavedViewBlueprint(rawBP, cfg)
 		if vErr != nil {
+			canonicalBP, validBP, vErr = salvageMigratedBlueprint(bp, cfg)
+		}
+		if vErr != nil {
 			fallback := A2UIBlueprint{
 				SchemaVersion: SchemaVersionA2UI,
 				Root:          &A2UINode{Type: A2UINodeText, Text: "Migrated view"},
@@ -1064,4 +1119,74 @@ func decodeViewListCursor(cursor string) (updatedAt, id string, err error) {
 		return "", "", err
 	}
 	return parts[0], parts[1], nil
+}
+
+// salvageMigratedBlueprint keeps what can be kept of an old panel: ids that are reserved or repeated are
+// renamed, and only the parts that still cannot be saved are left out, with a line saying so.
+func salvageMigratedBlueprint(bp A2UIBlueprint, cfg *Config) ([]byte, A2UIBlueprint, error) {
+	seen := map[string]int{}
+	rename := func(id string) string {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return id
+		}
+		if isReservedActionID(id) {
+			id = "view_" + id
+		}
+		seen[id]++
+		if n := seen[id]; n > 1 {
+			id = fmt.Sprintf("%s-%d", id, n)
+		}
+		return id
+	}
+	var walk func(node *A2UINode)
+	walk = func(node *A2UINode) {
+		node.ID = rename(node.ID)
+		node.ActionID = rename(node.ActionID)
+		for i := range node.Items {
+			if isReservedActionID(node.Items[i].ID) {
+				node.Items[i].ID = "view_" + node.Items[i].ID
+			}
+		}
+		for i := range node.Children {
+			walk(&node.Children[i])
+		}
+	}
+	var parts []A2UINode
+	for _, root := range bp.effectiveRoots() {
+		walk(root)
+		if root.Type == A2UINodeContainer && root.Direction != "horizontal" {
+			parts = append(parts, root.Children...)
+			continue
+		}
+		parts = append(parts, *root)
+	}
+	kept := make([]A2UINode, 0, len(parts)+1)
+	dropped := 0
+	for i := range parts {
+		single := A2UIBlueprint{SchemaVersion: SchemaVersionA2UI, Root: &parts[i]}
+		raw, err := json.Marshal(single)
+		if err != nil {
+			return nil, A2UIBlueprint{}, wrapError(ErrorCodeViewInvalidSpec, "marshal migrated part", err)
+		}
+		if _, _, err := ValidateSavedViewBlueprint(raw, cfg); err != nil {
+			dropped++
+			continue
+		}
+		kept = append(kept, parts[i])
+	}
+	if dropped > 0 {
+		kept = append(kept, A2UINode{Type: A2UINodeText, Text: fmt.Sprintf("%d part(s) of the old panel could not be kept.", dropped)})
+	}
+	if len(kept) == 0 {
+		return nil, A2UIBlueprint{}, errorf(ErrorCodeViewInvalidSpec, "nothing of the panel can be kept")
+	}
+	raw, err := json.Marshal(A2UIBlueprint{
+		SchemaVersion: SchemaVersionA2UI,
+		Root:          &A2UINode{Type: A2UINodeContainer, Direction: "vertical", Children: kept},
+	})
+	if err != nil {
+		return nil, A2UIBlueprint{}, wrapError(ErrorCodeViewInvalidSpec, "marshal migrated view", err)
+	}
+	return ValidateSavedViewBlueprint(raw, cfg)
 }

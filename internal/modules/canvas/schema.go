@@ -137,6 +137,15 @@ CREATE TABLE saved_view_form_draft (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (view_id, owner_id, form_action_id)
 );
+
+CREATE TABLE saved_view_run (
+    occurrence_id TEXT PRIMARY KEY CHECK (length(trim(occurrence_id)) > 0),
+    view_id TEXT NOT NULL REFERENCES saved_view(id) ON DELETE CASCADE,
+    cost_micros INTEGER NOT NULL DEFAULT 0 CHECK (cost_micros >= 0),
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX saved_view_run_view_idx ON saved_view_run(view_id, created_at);
 `
 
 const schemaStep189SQL = `
@@ -156,7 +165,7 @@ SELECT
     CASE WHEN cp.schema_version = 'mcp_app.v1' THEN 'mcp_app.v1' ELSE 'a2ui.v1' END,
     1,
     '',
-    NULLIF(trim(cp.session_id), ''),
+    (SELECT s.id FROM session s WHERE s.id = trim(cp.session_id)),
     CASE WHEN cp.mcp_server <> '' THEN cp.mcp_server ELSE 'Pinned view' END,
     CASE WHEN cp.tainted = 1 OR cp.schema_version = 'mcp_app.v1' THEN 'needs_check' ELSE 'active' END,
     CASE WHEN cp.tainted = 1 OR cp.schema_version = 'mcp_app.v1' THEN 1 ELSE 0 END,

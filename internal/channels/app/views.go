@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/halt"
 )
 
 func (h *Handler) validateBrowserCookieSameOriginGET(w http.ResponseWriter, r *http.Request, dev *appdevice.Device) bool {
@@ -257,6 +258,13 @@ func (h *Handler) routeViews(w http.ResponseWriter, r *http.Request, dev *appdev
 			writeAppError(w, http.StatusMethodNotAllowed, ErrorCodeInvalidArgument, "method not allowed")
 		}
 		return
+	}
+
+	if r.Method == http.MethodPost && (rest == "renew" || rest == "submit" || rest == "change") && h.haltGate != nil {
+		if halted, err := h.haltGate.IsHalted(r.Context(), ownerID); err != nil || halted {
+			writeAppError(w, http.StatusLocked, ErrorCodeAuraStopped, halt.OwnerStoppedReply)
+			return
+		}
 	}
 
 	switch {

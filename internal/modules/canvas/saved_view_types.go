@@ -56,6 +56,8 @@ type ViewPendingProposal struct {
 	DiffSummary string          `json:"diff_summary"`
 	Summary     string          `json:"summary,omitempty"`
 	ProposedAt  time.Time       `json:"proposed_at"`
+	Tainted     bool            `json:"tainted,omitempty"`
+	TaintSource string          `json:"taint_source,omitempty"`
 }
 
 type SavedViewSummary struct {
@@ -290,15 +292,20 @@ type ChangeViewResult struct {
 	TurnID    string `json:"turn_id"`
 }
 
+// RenewalSessionID names the chat of one renewal run; only a call from it may write the view.
+func RenewalSessionID(viewID, occurrenceID string) string {
+	return "cron:view:" + viewID + ":" + occurrenceID
+}
+
 type CommitRefreshInput struct {
-	OwnerID    string
-	ViewID     string
-	Blueprint  json.RawMessage
-	Summary    string
-	Unchanged  bool
-	CostMicros int64
-	Tainted    bool
-	TaintSrc   string
+	SessionID string
+	OwnerID   string
+	ViewID    string
+	Blueprint json.RawMessage
+	Summary   string
+	Unchanged bool
+	Tainted   bool
+	TaintSrc  string
 }
 
 type CommitRefreshResult struct {
@@ -324,7 +331,8 @@ type ViewSchedulePort interface {
 	DeleteViewScheduleTx(ctx context.Context, viewID string) error
 	CountActiveSubdailyViews(ctx context.Context, excludeViewID string) (int, error)
 	EstimateWhenInterval(whenJSON json.RawMessage) (time.Duration, error)
-	SumViewFailedCostMicros(ctx context.Context, viewID string, monthStartUTC, monthEndUTC time.Time) (int64, error)
+	ConfirmViewSchedule(ctx context.Context, viewID string) error
+	ResumeViewSchedule(ctx context.Context, viewID string) error
 }
 
 type ViewRenewalTurnRequest struct {
@@ -339,6 +347,7 @@ type ViewRenewalTurnRequest struct {
 	Tainted        bool
 	TaintSource    string
 	MaxCostMicros  int64
+	Current        json.RawMessage
 }
 
 type ViewRenewalTurnResult struct {
@@ -356,6 +365,10 @@ type ViewNotifier interface {
 	NotifyViewEvent(ctx context.Context, ownerID, viewID, kind, title, message string)
 }
 
+type ViewToolUseReader interface {
+	ReadOnlyToolsUsed(ctx context.Context, sessionID string) ([]string, error)
+}
+
 type AppReadOnlyChecker interface {
 	IsAppReadOnlyVerified(ctx context.Context, appID string, pinnedTools []string) (verified bool, appName string)
 }
@@ -367,4 +380,5 @@ type OwnerMonthlyBudgetReader interface {
 type ViewSessionCreator interface {
 	CreateSessionForProject(ctx context.Context, ownerID, projectID, agentID string) (string, error)
 	SessionExists(ctx context.Context, ownerID, sessionID string) bool
+	SessionTaint(ctx context.Context, ownerID, sessionID string) (source string, tainted bool, err error)
 }

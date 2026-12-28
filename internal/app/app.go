@@ -275,6 +275,7 @@ type App struct {
 	appServer    *appchannel.Server
 	appDevices   *appdevice.Store
 	desktopSvc   *desktop.Service
+	views        *canvas.Service
 
 	mu    sync.Mutex
 	state appState
@@ -298,11 +299,15 @@ func Build(ctx context.Context, opts *Options) (*App, error) {
 	var appServer *appchannel.Server
 	var appDevices *appdevice.Store
 	var desktopSvc *desktop.Service
+	var views *canvas.Service
 	if b.server != nil {
 		probe = b.server.probe
 		httpChat = b.server.httpChat
 		appServer = b.server.appServer
 		appDevices = b.server.appStore
+		if b.server.canvasMod != nil {
+			views = b.server.canvasMod.Service()
+		}
 		if b.server.desktopMod != nil {
 			desktopSvc = b.server.desktopMod.Service()
 		}
@@ -312,7 +317,7 @@ func Build(ctx context.Context, opts *Options) (*App, error) {
 		logger: b.logger, db: b.db, turns: b.turns, result: b.result,
 		runtime: b.runtime, interpreter: b.interpreter, models: b.models, knowledge: b.knowledge, memory: b.memory, profile: b.profile, profileStore: b.profileStore,
 		plugins: b.plugins, skillsEngine: b.skillsEngine, skillsRoot: b.skillsRoot,
-		probe: probe, httpChat: httpChat, appServer: appServer, appDevices: appDevices, desktopSvc: desktopSvc,
+		probe: probe, httpChat: httpChat, appServer: appServer, appDevices: appDevices, desktopSvc: desktopSvc, views: views,
 	}, nil
 }
 
@@ -3676,7 +3681,7 @@ func (b *build) buildSchedule(ctx context.Context) error {
 			hub:          s.appHub,
 			now:          b.clock.Now,
 		},
-		appReadOnly:    &appViewReadOnlyChecker{broker: b.broker},
+		toolUse:        &appViewToolUseReader{sessions: b.sessions, broker: b.broker},
 		monthlyBudget:  &appOwnerMonthlyBudgetReader{liveCfg: b.liveCfg, cfg: cfg},
 		sessionCreator: &appViewSessionCreator{sessions: b.sessions, now: b.clock.Now},
 		now:            b.clock.Now,

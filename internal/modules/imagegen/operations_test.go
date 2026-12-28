@@ -62,11 +62,35 @@ func (s *stubImageService) GetDetail(_ context.Context, _, _ string) (*platformi
 	}, nil
 }
 
-func (s *stubImageService) List(_ context.Context, _ platformimagegen.ListFilter) ([]platformimagegen.ProvenanceRecord, string, error) {
+func (s *stubImageService) List(_ context.Context, _ *platformimagegen.ListFilter) ([]platformimagegen.ProvenanceRecord, string, error) {
 	return []platformimagegen.ProvenanceRecord{s.record}, "", nil
 }
 
 func (s *stubImageService) Delete(_ context.Context, _, _ string) error { return nil }
+
+func (s *stubImageService) DeleteImage(_ context.Context, _, _ string) (platformimagegen.DeleteResult, error) {
+	return platformimagegen.DeleteResult{}, nil
+}
+
+func (s *stubImageService) GetByArtifactID(_ context.Context, _, _ string) (*platformimagegen.ProvenanceRecord, error) {
+	rec := s.record
+	return &rec, nil
+}
+
+func (s *stubImageService) Estimate(_ context.Context, _ *platformimagegen.EstimateRequest) (platformimagegen.EstimateResult, error) {
+	return platformimagegen.EstimateResult{}, nil
+}
+
+func (s *stubImageService) GetThumbnail(_ context.Context, _, _ string) (data []byte, etag string, err error) {
+	return nil, "", nil
+}
+
+func (s *stubImageService) OpenFile(_ context.Context, _, _ string) (data []byte, rec *platformimagegen.ProvenanceRecord, err error) {
+	out := s.record
+	return nil, &out, nil
+}
+
+func (s *stubImageService) CancelJob(_ context.Context, _, _ string) (bool, error) { return false, nil }
 
 func TestImageGenCatalogValidationAndExternalSinkBoundary(t *testing.T) {
 	t.Parallel()

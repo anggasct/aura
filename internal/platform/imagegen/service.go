@@ -69,6 +69,8 @@ type ServiceDeps struct {
 	Logger      *slog.Logger
 }
 
+const maxConcurrentThumbnails = 2
+
 type DefaultService struct {
 	cfg         Config
 	router      *Router
@@ -80,6 +82,7 @@ type DefaultService struct {
 	sessions    SessionOwnershipChecker
 	broadcaster Broadcaster
 	storageRoot string
+	thumbSlots  chan struct{}
 	thumbGroup  singleflight.Group
 	jobsMu      sync.Mutex
 	activeJobs  map[string]activeImageJob
@@ -133,6 +136,7 @@ func NewService(deps *ServiceDeps) (*DefaultService, error) {
 		sessions:    deps.Sessions,
 		broadcaster: deps.Broadcaster,
 		storageRoot: storageRoot,
+		thumbSlots:  make(chan struct{}, maxConcurrentThumbnails),
 		activeJobs:  make(map[string]activeImageJob),
 		now:         nowFn,
 		logger:      logger,
@@ -705,6 +709,9 @@ func (s *DefaultService) GetThumbnail(ctx context.Context, ownerID, imageID stri
 	if err != nil {
 		return nil, "", err
 	}
+	if strings.TrimSpace(rec.ArtifactID) == "" {
+		return nil, "", errorf(ErrorCodeArtifactUnavailable, "generated image artifact is unavailable")
+	}
 	etag := `"` + rec.OutputSHA256 + `-384"`
 	if s.storageRoot != "" {
 		if data, found, rErr := ReadThumbnail(s.storageRoot, rec.OutputSHA256); rErr == nil && found && len(data) > 0 {
@@ -721,6 +728,8 @@ func (s *DefaultService) GetThumbnail(ctx context.Context, ownerID, imageID stri
 		if oErr != nil {
 			return nil, oErr
 		}
+		s.thumbSlots <- struct{}{}
+		defer func() { <-s.thumbSlots }()
 		thumb, renderErr := RenderThumbnailJPEG(raw)
 		if renderErr != nil {
 			return nil, renderErr
@@ -748,61 +757,67 @@ func (s *DefaultService) DeleteImage(ctx context.Context, ownerID, imageID strin
 	if s == nil || s.store == nil {
 		return DeleteResult{}, errNilArgument("service")
 	}
-	var (
-		deletedID    string
-		oldArtifact  string
-		outputSHA    string
-		purgedDigest string
-		blobPurged   bool
-	)
+	var result DeleteResult
 	txErr := sqlite.RunInTx(ctx, s.store.DB(), func(txCtx context.Context) error {
 		rec, err := s.store.SoftDelete(txCtx, ownerID, imageID, s.now().UTC())
 		if err != nil {
 			return err
 		}
-		deletedID = rec.ID
-		oldArtifact = strings.TrimSpace(rec.ArtifactID)
-		outputSHA = rec.OutputSHA256
-		if oldArtifact == "" {
-			return nil
+		result = DeleteResult{ID: rec.ID}
+		own := strings.TrimSpace(rec.ArtifactID)
+		purged, err := s.purgeImageArtifact(txCtx, own)
+		if err != nil {
+			return err
 		}
-		referenced, refErr := s.store.IsArtifactReferencedByLiveImage(txCtx, oldArtifact)
-		if refErr != nil {
-			return refErr
-		}
-		if referenced {
-			return nil
-		}
-		if purger, ok := s.artifacts.(storage.ArtifactPurger); ok {
-			digest, purged, pErr := purger.PurgeUnreferencedArtifact(txCtx, oldArtifact)
-			if pErr != nil {
-				return wrapError(ErrorCodeArtifactUnavailable, "failed to purge image artifact", pErr)
+		result.BlobPurged = purged
+		for _, ancestor := range append([]string{rec.ParentArtifactID, rec.MaskArtifactID}, rec.ReferenceArtifactIDs...) {
+			ancestor = strings.TrimSpace(ancestor)
+			if ancestor == "" || ancestor == own {
+				continue
 			}
-			purgedDigest = digest
-			blobPurged = purged
-			return nil
-		}
-		if uErr := s.artifacts.Unlink(txCtx, oldArtifact); uErr != nil {
-			return wrapError(ErrorCodeArtifactUnavailable, "failed to unlink image artifact", uErr)
+			retired, err := s.store.IsRetiredImageArtifact(txCtx, ancestor)
+			if err != nil {
+				return err
+			}
+			if !retired {
+				continue
+			}
+			if _, err := s.purgeImageArtifact(txCtx, ancestor); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
 	if txErr != nil {
 		return DeleteResult{}, txErr
 	}
-	if blobPurged && s.storageRoot != "" {
-		thumbDigest := cmp.Or(purgedDigest, outputSHA)
-		if thumbDigest != "" {
-			_ = DeleteThumbnail(s.storageRoot, thumbDigest)
-		}
-		if outputSHA != "" && outputSHA != thumbDigest {
-			_ = DeleteThumbnail(s.storageRoot, outputSHA)
-		}
+	return result, nil
+}
+
+func (s *DefaultService) purgeImageArtifact(ctx context.Context, artifactID string) (bool, error) {
+	if artifactID == "" {
+		return false, nil
 	}
-	return DeleteResult{
-		ID:         deletedID,
-		BlobPurged: blobPurged,
-	}, nil
+	referenced, err := s.store.IsArtifactReferencedByLiveImage(ctx, artifactID)
+	if err != nil || referenced {
+		return false, err
+	}
+	purger, ok := s.artifacts.(storage.ArtifactPurger)
+	if !ok {
+		if err := s.artifacts.Unlink(ctx, artifactID); err != nil {
+			return false, wrapError(ErrorCodeArtifactUnavailable, "failed to unlink image artifact", err)
+		}
+		return false, nil
+	}
+	digest, purged, err := purger.PurgeUnreferencedArtifact(ctx, artifactID)
+	if err != nil {
+		return false, wrapError(ErrorCodeArtifactUnavailable, "failed to purge image artifact", err)
+	}
+	if purged && digest != "" && s.storageRoot != "" {
+		root := s.storageRoot
+		sqlite.AfterCommit(ctx, s.store.DB(), func() { _ = DeleteThumbnail(root, digest) })
+	}
+	return purged, nil
 }
 
 func (s *DefaultService) verifySessionOwnership(ctx context.Context, sessionID, ownerID string) error {
