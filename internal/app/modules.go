@@ -40902,12 +40902,12 @@ func (p *lateScheduleRoutinePort) PromoteJob(ctx context.Context, job *schedule.
 	}, nil
 }
 
-func (p *lateScheduleRoutinePort) BumpRoutineVersionCAS(ctx context.Context, defID string, expectVersion int64) (int64, error) {
+func (p *lateScheduleRoutinePort) BumpRoutineVersionCAS(ctx context.Context, defID string, expectVersion int64, markTainted bool, taintSource string) (int64, error) {
 	store, err := p.workflowStore()
 	if err != nil {
 		return 0, err
 	}
-	nextVer, err := store.BumpRoutineMetaVersionCAS(ctx, defID, expectVersion)
+	nextVer, err := store.BumpRoutineMetaVersionCAS(ctx, defID, expectVersion, markTainted, taintSource)
 	if err != nil {
 		if fault.HasCode(err, workflow.ErrorCodeVersionConflict) {
 			return 0, fault.New(schedule.ErrorCodeScheduleChanged, err.Error())
@@ -41610,6 +41610,7 @@ func (s *appAutomationsService) buildRoutineItem(ctx context.Context, spec *work
 				Told:       latest.Status == workflow.RunSucceeded || latest.Status == workflow.RunFailed,
 				Summary:    latest.Goal,
 				Tainted:    latest.Origin.Tainted,
+				CostMicros: s.workflowRunCostMicros(ctx, latest.ID),
 				DurationMS: durMS,
 				SessionID:  workflow.RunSessionID(latest.ID),
 				State:      latest.Status,
@@ -41832,7 +41833,7 @@ func (s *appAutomationsService) Runs(ctx context.Context, _, id, cursor string, 
 	if spec, meta, ok, rerr := s.resolveRoutineSpec(ctx, trimmed); rerr != nil {
 		return nil, rerr
 	} else if ok {
-		return s.routineRuns(ctx, spec, meta, limit)
+		return s.routineRuns(ctx, spec, meta, cursor, limit)
 	}
 	if s.scheduleMod == nil || s.scheduleMod.Store() == nil {
 		return nil, fault.New(appchannel.ErrorCodeUnavailable, "automations store is unavailable")
@@ -41869,7 +41870,18 @@ func (s *appAutomationsService) Runs(ctx context.Context, _, id, cursor string, 
 	return &appchannel.AutomationRunsResponse{Items: items, NextCursor: nextCursor}, nil
 }
 
-func workflowRunToView(run *workflow.RunSummary) appchannel.AutomationRunView {
+func (s *appAutomationsService) workflowRunCostMicros(ctx context.Context, runID string) int64 {
+	if s == nil || s.ledger == nil || strings.TrimSpace(runID) == "" {
+		return 0
+	}
+	cost, err := s.ledger.SessionPrefixCostMicros(ctx, workflow.RunSessionID(runID))
+	if err != nil || cost < 0 {
+		return 0
+	}
+	return cost
+}
+
+func workflowRunToView(run *workflow.RunSummary, costMicros int64) appchannel.AutomationRunView {
 	started := run.CreatedAt.UTC()
 	var finishedPtr *time.Time
 	var durMS int64
@@ -41902,6 +41914,7 @@ func workflowRunToView(run *workflow.RunSummary) appchannel.AutomationRunView {
 		Told:         run.Status == workflow.RunSucceeded || run.Status == workflow.RunFailed,
 		Summary:      run.Goal,
 		Tainted:      run.Origin.Tainted,
+		CostMicros:   costMicros,
 		DurationMS:   durMS,
 		Error:        run.ErrorCode,
 		ErrorText:    schedule.FormatFailureReason(run.ErrorCode),
@@ -41909,19 +41922,40 @@ func workflowRunToView(run *workflow.RunSummary) appchannel.AutomationRunView {
 	}
 }
 
-func (s *appAutomationsService) routineRuns(ctx context.Context, spec *workflow.Spec, meta *workflow.RoutineMeta, limit int) (*appchannel.AutomationRunsResponse, error) {
+func (s *appAutomationsService) routineRuns(ctx context.Context, spec *workflow.Spec, meta *workflow.RoutineMeta, cursor string, limit int) (*appchannel.AutomationRunsResponse, error) {
+	var hasCursor bool
+	var cursorTime time.Time
+	var cursorID string
+	if trimmedCursor := strings.TrimSpace(cursor); trimmedCursor != "" {
+		raw, decErr := base64.RawURLEncoding.DecodeString(trimmedCursor)
+		if decErr != nil {
+			return nil, fault.New(appchannel.ErrorCodeInvalidCursor, "invalid runs cursor")
+		}
+		tsStr, idPart, ok := strings.Cut(string(raw), "|")
+		if !ok {
+			return nil, fault.New(appchannel.ErrorCodeInvalidCursor, "invalid runs cursor")
+		}
+		parsedTime, perr := time.Parse(time.RFC3339Nano, tsStr)
+		if perr != nil {
+			return nil, fault.New(appchannel.ErrorCodeInvalidCursor, "invalid runs cursor")
+		}
+		hasCursor = true
+		cursorTime = parsedTime.UTC()
+		cursorID = idPart
+	}
+	fetchLimit := max(limit*4, 200)
 	items := make([]appchannel.AutomationRunView, 0)
 	if s.workflowMod != nil && s.workflowMod.Store() != nil {
-		runs, err := s.workflowMod.Store().RunsForDefinition(ctx, spec.ID, limit)
+		runs, err := s.workflowMod.Store().RunsForDefinition(ctx, spec.ID, fetchLimit)
 		if err != nil {
 			return nil, err
 		}
 		for _, r := range runs {
-			items = append(items, workflowRunToView(r))
+			items = append(items, workflowRunToView(r, s.workflowRunCostMicros(ctx, r.ID)))
 		}
 	}
 	if meta != nil && meta.OriginJobID != "" && s.scheduleMod != nil && s.scheduleMod.Store() != nil {
-		if occs, err := s.scheduleMod.Store().Occurrences(ctx, meta.OriginJobID, limit); err == nil {
+		if occs, err := s.scheduleMod.Store().Occurrences(ctx, meta.OriginJobID, fetchLimit); err == nil {
 			for i := range occs {
 				items = append(items, occurrenceToRunView(&occs[i], false))
 			}
@@ -41936,10 +41970,23 @@ func (s *appAutomationsService) routineRuns(ctx context.Context, spec *workflow.
 		}
 		return strings.Compare(b.ID, a.ID)
 	})
+	if hasCursor {
+		filtered := make([]appchannel.AutomationRunView, 0, len(items))
+		for i := range items {
+			it := &items[i]
+			if it.ScheduledFor.Before(cursorTime) || (it.ScheduledFor.Equal(cursorTime) && it.ID < cursorID) {
+				filtered = append(filtered, *it)
+			}
+		}
+		items = filtered
+	}
+	nextCursor := ""
 	if len(items) > limit {
 		items = items[:limit]
+		last := items[len(items)-1]
+		nextCursor = base64.RawURLEncoding.EncodeToString([]byte(last.ScheduledFor.UTC().Format(time.RFC3339Nano) + "|" + last.ID))
 	}
-	return &appchannel.AutomationRunsResponse{Items: items}, nil
+	return &appchannel.AutomationRunsResponse{Items: items, NextCursor: nextCursor}, nil
 }
 
 func (s *appAutomationsService) RunDetail(ctx context.Context, _, id, runID string) (*appchannel.AutomationRunDetailResponse, error) {
@@ -41950,7 +41997,7 @@ func (s *appAutomationsService) RunDetail(ctx context.Context, _, id, runID stri
 	} else if ok {
 		if s.workflowMod != nil && s.workflowMod.Store() != nil {
 			if run, err := s.workflowMod.Store().Run(ctx, trimmedRun); err == nil && run.DefinitionID == spec.ID {
-				view := workflowRunToView(run)
+				view := workflowRunToView(run, s.workflowRunCostMicros(ctx, run.ID))
 				var stopView *appchannel.AutomationStopView
 				if run.Status == workflow.RunSuspended {
 					def, _ := s.workflowMod.Store().Definition(ctx, run.DefinitionID, run.DefinitionVersion)

@@ -320,7 +320,7 @@ func (e *stepExecution) runToolStep(ctx context.Context, step *StepSpec, attempt
 	}
 	result, err := runner.Invoke(WithStepCall(ctx, call), *step.Executor.ToolID, toolArguments(step))
 	if err != nil {
-		return &stepUpdate{Status: StepFailed, ErrorCode: string(failureCode(err)), Detail: err.Error(), EndedAt: nowPtr()}
+		return &stepUpdate{Status: StepFailed, ErrorCode: string(failureCode(err)), Detail: err.Error(), EndedAt: nowPtr(), Acted: result.Acted}
 	}
 	tainted, private := e.labels.outputOf(step, origin.Tainted, reportedLabels{tainted: result.Tainted})
 	return &stepUpdate{Status: StepSucceeded, Output: []byte(result.Output), EndedAt: nowPtr(), Tainted: tainted, Private: private, Acted: result.Acted}

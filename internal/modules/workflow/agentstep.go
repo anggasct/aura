@@ -261,13 +261,13 @@ func (r *AgentTurnRunner) drive(ctx context.Context, attempt *agentAttempt, text
 	if execErr != nil {
 		err := mapAgentTurnError(ctx, execErr)
 		r.finished(ctx, attempt, string(failureCode(err)))
-		return AgentStepResult{Tokens: tally.tokens}, err
+		return AgentStepResult{Tokens: tally.tokens, Acted: tally.acted}, err
 	}
 	tainted := attempt.outputTainted()
 	output, err := attempt.envelope()
 	if err != nil {
 		r.finished(ctx, attempt, string(ErrorCodeAgentOutputInvalid))
-		return AgentStepResult{Tokens: tally.tokens}, err
+		return AgentStepResult{Tokens: tally.tokens, Acted: tally.acted}, err
 	}
 	r.finished(ctx, attempt, "succeeded")
 	return AgentStepResult{Output: output, Tokens: tally.tokens, Tainted: tainted, Private: attempt.private, Acted: tally.acted}, nil
@@ -277,28 +277,41 @@ func agentJournalPrefix(call *AgentStepCall) string {
 	return "run/" + call.RunID + "/step/" + call.StepID + "/attempt/" + strconv.Itoa(call.Attempt) + "/agent/"
 }
 
-func mergeAgentToolRestriction(stepTools []string, constraints *turn.ToolRestriction) *turn.ToolRestriction {
-	allowed := append([]string{}, stepTools...)
+func mergeAgentToolRestriction(stepTools []string, constraints *turn.ToolRestriction, promotedFull bool) *turn.ToolRestriction {
 	if constraints == nil {
-		return &turn.ToolRestriction{Allowed: allowed}
+		return &turn.ToolRestriction{Allowed: append([]string{}, stepTools...)}
 	}
-	if len(constraints.Allowed) > 0 {
-		filtered := make([]string, 0, len(allowed))
-		for _, name := range allowed {
+	var allowed []string
+	switch {
+	case len(stepTools) > 0 && len(constraints.Allowed) > 0:
+		allowed = make([]string, 0, len(stepTools))
+		for _, name := range stepTools {
 			if slices.Contains(constraints.Allowed, name) {
-				filtered = append(filtered, name)
+				allowed = append(allowed, name)
 			}
 		}
-		allowed = filtered
-	} else {
+	case len(stepTools) > 0:
+		allowed = append([]string{}, stepTools...)
+	case len(constraints.Allowed) > 0:
+		allowed = slices.Clone(constraints.Allowed)
+	case promotedFull:
 		allowed = nil
+	default:
+		allowed = []string{}
 	}
 	return &turn.ToolRestriction{
-		Allowed:           allowed,
-		AllowedRecipients: slices.Clone(constraints.AllowedRecipients),
-		AllowedDomains:    slices.Clone(constraints.AllowedDomains),
-		DenyDestructive:   constraints.DenyDestructive,
-		DenyTrustGrant:    constraints.DenyTrustGrant,
+		Allowed:                 allowed,
+		AllowedRecipients:       slices.Clone(constraints.AllowedRecipients),
+		AllowedDomains:          slices.Clone(constraints.AllowedDomains),
+		DenyDestructive:         constraints.DenyDestructive,
+		DenyTrustGrant:          constraints.DenyTrustGrant,
+		AccessLook:              constraints.AccessLook,
+		AccessAsk:               constraints.AccessAsk,
+		AllowReadOnlyExec:       constraints.AllowReadOnlyExec,
+		DryRunCapture:           constraints.DryRunCapture,
+		DenyAutomationMutations: constraints.DenyAutomationMutations,
+		ParkedWaitUntil:         constraints.ParkedWaitUntil,
+		MaxParkedRunsPerOwner:   constraints.MaxParkedRunsPerOwner,
 	}
 }
 
@@ -325,7 +338,11 @@ func agentTurnRequest(ctx context.Context, attempt *agentAttempt, text string) *
 		BotVersionID:    call.Origin.BotVersionID,
 		Persona:         attempt.pin,
 		InputTainted:    attempt.tainted,
-		ToolRestriction: mergeAgentToolRestriction(call.Executor.Tools, call.Origin.ToolConstraints),
+		ToolRestriction: mergeAgentToolRestriction(
+			call.Executor.Tools,
+			call.Origin.ToolConstraints,
+			attempt.approval != nil && attempt.approval.Kind == ApprovalPromotedJob,
+		),
 	}
 }
 
@@ -477,6 +494,34 @@ func (t *turnTally) observeToolResult(response *llm.FunctionResponse) {
 	if strings.Contains(failure, string(toolbroker.ResultApprovalRequired)) || strings.Contains(failure, string(toolbroker.ResultUntrustedInputNoApprover)) {
 		t.refusedCalls++
 	}
+	if !isPreExecutionDenialMessage(failure) {
+		if t.tools == nil {
+			t.acted = true
+		} else if def, found := t.tools.Definition(response.Name, tools.Version); !found || tools.IsChangingTool(&def) {
+			t.acted = true
+		}
+	}
+}
+
+func isPreExecutionDenialMessage(msg string) bool {
+	for _, code := range []toolbroker.ResultClass{
+		toolbroker.ResultInvalidArgument,
+		toolbroker.ResultPolicyDenied,
+		toolbroker.ResultApprovalRequired,
+		toolbroker.ResultCapabilityUnavailable,
+		toolbroker.ResultToolTierDenied,
+		toolbroker.ResultApprovalDisplayTooLarge,
+		toolbroker.ResultUntrustedInputNoApprover,
+		toolbroker.ResultUntrustedInputTrustGrant,
+		toolbroker.ResultOwnerTurnRequired,
+		toolbroker.ResultFreshApprovalRequired,
+		toolbroker.ResultParkedLimitReached,
+	} {
+		if strings.Contains(msg, string(code)) {
+			return true
+		}
+	}
+	return false
 }
 
 type agentOutput struct {

@@ -762,6 +762,29 @@ func (o *Operations) saveProposal(ctx context.Context, call *operation.Call) (op
 		return operation.Result{}, err
 	}
 	committed, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		if call.PreviewDigest != "" {
+			id, rerr := RoutineID(in.Name)
+			if rerr != nil {
+				return operation.Result{}, rerr
+			}
+			proposal, perr := o.store.Proposal(txCtx, strings.TrimSpace(in.ProposalID), time.Now().UTC())
+			if perr != nil {
+				return operation.Result{}, perr
+			}
+			version := 1
+			if latest, lerr := o.store.LatestDefinition(txCtx, id); lerr == nil {
+				version = latest.Version + 1
+			} else if !fault.HasCode(lerr, ErrorCodeDefinitionNotFound) {
+				return operation.Result{}, lerr
+			}
+			curDigest := sha256Hex([]byte(proposal.ID + "\x00" + id + "\x00" + strconv.Itoa(version) + "\x00" + proposal.Digest))
+			if curDigest != call.PreviewDigest {
+				return operation.Result{}, operation.NotPerformed(
+					operation.ErrorCodePreviewStale,
+					operation.NewError(operation.ErrorCodePreviewStale, "the proposal or routine version changed after the preview"),
+				)
+			}
+		}
 		routine, serr := o.interpreter.SaveProposalAsRoutine(txCtx, in.ProposalID, in.Name, in.Digest)
 		if serr != nil {
 			return operation.Result{}, serr
@@ -775,6 +798,9 @@ func (o *Operations) saveProposal(ctx context.Context, call *operation.Call) (op
 		})
 	})
 	if err != nil {
+		if fault.HasCode(err, operation.ErrorCodePreviewStale) {
+			return operation.Result{}, err
+		}
 		return operation.Result{}, moduleFailure(err)
 	}
 	return committed, nil

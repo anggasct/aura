@@ -443,8 +443,8 @@ func (s *Service) AddTrigger(ctx context.Context, in *AddTriggerInput) (*Trigger
 		}
 		fireAt = parsed.UTC()
 	}
-	if kind == TriggerKindOneOff && fireAt.IsZero() && len(in.Condition.Predicates) == 0 && strings.TrimSpace(in.Condition.JudgePrompt) == "" {
-		return nil, errorf(ErrorCodeInvalidArgument, "one_off trigger requires fire_at or a condition")
+	if kind == TriggerKindOneOff && fireAt.IsZero() && strings.TrimSpace(in.WhenJSON) == "" && len(in.Condition.Predicates) == 0 && strings.TrimSpace(in.Condition.JudgePrompt) == "" {
+		return nil, errorf(ErrorCodeInvalidArgument, "one_off trigger requires fire_at, when_json, or a condition")
 	}
 	scheduleExpr := strings.TrimSpace(in.ScheduleExpr)
 	whenJSON := strings.TrimSpace(in.WhenJSON)
@@ -1352,7 +1352,7 @@ func (s *Service) evaluateSingleTrigger(ctx context.Context, st *State, tr *Trig
 		if !due {
 			return false, nil, false, nil
 		}
-		if tr.Kind == TriggerKindRecurring && len(tr.Condition.Predicates) == 0 && strings.TrimSpace(tr.Condition.JudgePrompt) == "" {
+		if (tr.Kind == TriggerKindRecurring || tr.Kind == TriggerKindOneOff) && len(tr.Condition.Predicates) == 0 && strings.TrimSpace(tr.Condition.JudgePrompt) == "" {
 			return true, nil, false, nil
 		}
 	}

@@ -353,12 +353,40 @@ func (r *ToolStepRunner) Invoke(ctx context.Context, toolID string, args json.Ra
 		ctx = turn.WithAllowedDomains(ctx, call.Origin.ToolConstraints.AllowedDomains)
 	}
 	result, err := r.execute(ctx, request)
-	if err != nil {
-		return ToolStepResult{}, workflowToolError(toolID, err)
-	}
 	definition, found := r.broker.Definition(toolID, tools.Version)
 	acted := !found || tools.IsChangingTool(&definition)
+	if err != nil {
+		if isPreExecutionDenial(err) {
+			return ToolStepResult{}, workflowToolError(toolID, err)
+		}
+		return ToolStepResult{Acted: acted}, workflowToolError(toolID, err)
+	}
 	return ToolStepResult{Output: result.Output, Tainted: !found || definition.IsExternalSink(), Acted: acted}, nil
+}
+
+func isPreExecutionDenial(err error) bool {
+	code, ok := fault.CodeOf[toolbroker.ResultClass](err)
+	if !ok {
+		return false
+	}
+	switch code {
+	case toolbroker.ResultInvalidArgument,
+		toolbroker.ResultPolicyDenied,
+		toolbroker.ResultApprovalRequired,
+		toolbroker.ResultCapabilityUnavailable,
+		toolbroker.ResultToolTierDenied,
+		toolbroker.ResultApprovalDisplayTooLarge,
+		toolbroker.ResultUntrustedInputNoApprover,
+		toolbroker.ResultUntrustedInputTrustGrant,
+		toolbroker.ResultOwnerTurnRequired,
+		toolbroker.ResultFreshApprovalRequired,
+		toolbroker.ResultParkedLimitReached:
+		return true
+	case toolbroker.ResultOK, toolbroker.ResultDeadlineExceeded, toolbroker.ResultExecutionFailed:
+		return false
+	default:
+		return false
+	}
 }
 
 func (r *ToolStepRunner) execute(ctx context.Context, request *toolbroker.ToolRequest) (toolbroker.ToolResult, error) {

@@ -623,13 +623,21 @@ func (i *Interpreter) start(ctx context.Context, req *startRequest) (*RunSummary
 		if meta.Tainted {
 			runOrigin.Tainted = true
 		}
-		if meta.Context == "web_only" {
-			runOrigin.ToolConstraints = &turn.ToolRestriction{
-				Allowed:         []string{toolWebSearch, toolWebFetch},
-				DenyDestructive: true,
-				DenyTrustGrant:  true,
-			}
+		restriction := &turn.ToolRestriction{
+			DenyAutomationMutations: true,
 		}
+		if meta.Context == "web_only" {
+			restriction.Allowed = []string{toolWebSearch, toolWebFetch}
+			restriction.DenyDestructive = true
+			restriction.DenyTrustGrant = true
+		}
+		switch meta.Access {
+		case "", "look":
+			restriction.AccessLook = true
+		case "ask":
+			restriction.AccessAsk = true
+		}
+		runOrigin.ToolConstraints = restriction
 	}
 	if req.configured {
 		runOrigin.AgentID = configuredAgent(compiled.spec, approval)

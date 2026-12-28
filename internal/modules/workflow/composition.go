@@ -148,7 +148,7 @@ func (e *stepExecution) runWorkflowStep(ctx context.Context, step *StepSpec, att
 	}
 	status, err := e.interpreter.driveInline(ctx, e.invocation, child.ID, e.budget)
 	update := childUpdate(child.ID, status, e.childErrorCode(ctx, child.ID, status), err)
-	if acted, aerr := e.interpreter.store.RunHasActedStep(context.WithoutCancel(ctx), child.ID); aerr == nil && acted {
+	if acted, aerr := e.interpreter.store.RunHasActedStep(context.WithoutCancel(ctx), child.ID); aerr != nil || acted {
 		update.Acted = true
 	}
 	return update
@@ -185,7 +185,7 @@ func (e *stepExecution) runWorkflowStepSerial(ctx context.Context, step *StepSpe
 		return nil, true
 	}
 	update := childUpdate(string(raw), status, e.childErrorCode(ctx, string(raw), status), driveErr)
-	if acted, aerr := e.interpreter.store.RunHasActedStep(context.WithoutCancel(ctx), string(raw)); aerr == nil && acted {
+	if acted, aerr := e.interpreter.store.RunHasActedStep(context.WithoutCancel(ctx), string(raw)); aerr != nil || acted {
 		update.Acted = true
 	}
 	update.Attempt = attempt + 1

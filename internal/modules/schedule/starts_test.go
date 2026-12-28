@@ -58,7 +58,7 @@ func (f *fakeRoutinePort) PromoteJob(_ context.Context, job *Job, _ string, next
 	return &cp, nil
 }
 
-func (f *fakeRoutinePort) BumpRoutineVersionCAS(_ context.Context, defID string, expectVersion int64) (int64, error) {
+func (f *fakeRoutinePort) BumpRoutineVersionCAS(_ context.Context, defID string, expectVersion int64, markTainted bool, taintSource string) (int64, error) {
 	info, ok := f.byDef[defID]
 	if !ok {
 		return 0, fault.New(ErrorCodeJobNotFound, "routine not found")
@@ -67,6 +67,13 @@ func (f *fakeRoutinePort) BumpRoutineVersionCAS(_ context.Context, defID string,
 		return 0, fault.New(ErrorCodeScheduleChanged, "routine changed")
 	}
 	info.Version++
+	if markTainted {
+		info.NeedsCheck = true
+		info.Tainted = true
+		if info.TaintSource == "" {
+			info.TaintSource = taintSource
+		}
+	}
 	return info.Version, nil
 }
 
@@ -238,5 +245,38 @@ func TestAutomationStartsSetPromotionTaintAskAndValidation(t *testing.T) {
 	}
 	if _, stillExists, err := routines.ResolveRoutine(ctx, "job_tainted_1"); err != nil || !stillExists {
 		t.Fatal("routine metadata must survive removing the last time start")
+	}
+
+	if err := routines.ConfirmRoutine(ctx, out.DefinitionID, ContextFull); err != nil {
+		t.Fatal(err)
+	}
+	taintedCall := ownerCall
+	taintedCall.Tainted = true
+	if _, err := rig.Registry.Invoke(ctx, operationAutoStartsSet, &operation.Call{
+		Caller: taintedCall,
+		Input: json.RawMessage(`{
+			"id":"job_tainted_1",
+			"version":3,
+			"starts":[{"kind":"time","when":{"kind":"daily","times":["09:00"]}}]
+		}`),
+	}); err != nil {
+		t.Fatalf("tainted routine starts set: %v", err)
+	}
+	afterTainted, ok := routines.byOrigin["job_tainted_1"]
+	if !ok || !afterTainted.NeedsCheck || !afterTainted.Tainted {
+		t.Fatalf("tainted starts update on clean routine must force needs_check and taint: %+v", afterTainted)
+	}
+	taintedTriggers, err := store.ListJobsByWorkflowID(ctx, out.DefinitionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var foundNeedsCheck bool
+	for _, tj := range taintedTriggers {
+		if tj.State == JobNeedsCheck && tj.Tainted {
+			foundNeedsCheck = true
+		}
+	}
+	if !foundNeedsCheck {
+		t.Fatalf("tainted starts update must insert trigger jobs in needs_check+tainted state: %+v", taintedTriggers)
 	}
 }

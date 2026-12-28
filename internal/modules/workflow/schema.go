@@ -239,6 +239,8 @@ CREATE TABLE workflow_approval_v184 (
     PRIMARY KEY (definition_id, definition_version),
     FOREIGN KEY (definition_id, definition_version) REFERENCES workflow_definition(id, version) ON DELETE RESTRICT,
     CHECK (kind != 'proposal' OR (proposal_id IS NOT NULL AND source_definition_id IS NULL AND source_definition_version IS NULL AND origin_job_id = '')),
+    CHECK ((source_definition_id IS NULL) = (source_definition_version IS NULL)),
+    CHECK (proposal_id IS NULL OR source_definition_id IS NULL),
     CHECK (kind != 'routine' OR ((proposal_id IS NOT NULL) != (source_definition_id IS NOT NULL AND source_definition_version IS NOT NULL))),
     CHECK (kind != 'goal' OR (goal_id IS NOT NULL AND length(trim(goal_id)) > 0)),
     CHECK (kind != 'self_improve' OR self_improve_proposal_id != ''),

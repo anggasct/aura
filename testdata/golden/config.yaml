@@ -326,7 +326,7 @@ canvas:
   mcp_apps_enabled: false
   mcp_app_max_html_bytes: 262144
 goals:
-  enabled: false
+  enabled: true
   check_interval: 2m0s
   approval_reminder_after: 24h0m0s
   deadline_risk_ratio: 0.2

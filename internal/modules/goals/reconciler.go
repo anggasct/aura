@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -505,7 +506,7 @@ func (r *Reconciler) processPendingHandoffs(ctx context.Context, goalIDFilter st
 			continue
 		}
 		switch goal.Status {
-		case StatusPaused, StatusPausedBudget, StatusPausedDependency:
+		case StatusPaused, StatusPausedBudget, StatusPausedDependency, StatusWaitingAnswer:
 			continue
 		}
 
@@ -1101,25 +1102,38 @@ func (r *Reconciler) maybeReplanAfterFailure(ctx context.Context, goal *Goal, no
 }
 
 func (r *Reconciler) maybeEvaluateAnsweredQuestion(ctx context.Context, goal *Goal, now time.Time) (transitionApplied, replanApplied bool) {
-	events, err := r.service.store.ListEvents(ctx, goal.ID, 12)
-	if err != nil || len(events) == 0 {
+	questions, err := r.service.store.ListQuestions(ctx, goal.ID)
+	if err != nil || len(questions) == 0 {
 		return false, false
 	}
-	hasUnprocessedAnswer := false
+	var latestAnswered *GoalQuestion
+	for i := range questions {
+		q := &questions[i]
+		if q.State != QuestionAnswered || q.AnsweredAt.IsZero() {
+			continue
+		}
+		if latestAnswered == nil || q.AnsweredAt.After(latestAnswered.AnsweredAt) || (q.AnsweredAt.Equal(latestAnswered.AnsweredAt) && q.ID > latestAnswered.ID) {
+			latestAnswered = q
+		}
+	}
+	if latestAnswered == nil {
+		return false, false
+	}
+	events, err := r.service.store.ListEvents(ctx, goal.ID, 32)
+	if err != nil {
+		return false, false
+	}
 	for i := range events {
-		switch events[i].Kind {
-		case EventQuestionAnswered:
-			hasUnprocessedAnswer = true
-		case EventCheckNoop, EventQuestionAsked, EventAutoReplanned, EventPlanned, EventApproved, EventCompleted, EventFailed:
-			goto checkedEvents
+		ev := &events[i]
+		if len(ev.DetailJSON) > 0 && strings.Contains(string(ev.DetailJSON), latestAnswered.ID) && ev.Kind != EventQuestionAnswered {
+			return false, false
 		}
-		if hasUnprocessedAnswer {
-			break
+		if ev.CreatedAt.After(latestAnswered.AnsweredAt) {
+			switch ev.Kind {
+			case EventCheckNoop, EventQuestionAsked, EventAutoReplanned, EventPlanned, EventApproved, EventCompleted, EventFailed:
+				return false, false
+			}
 		}
-	}
-checkedEvents:
-	if !hasUnprocessedAnswer {
-		return false, false
 	}
 	if _, hasPending, perr := r.service.store.PendingApprovalPlan(ctx, goal.ID); perr != nil || hasPending {
 		return false, false
@@ -1156,6 +1170,12 @@ checkedEvents:
 	}
 	switch decision.Action {
 	case PlanActionNoop:
+		detailRaw, merr := json.Marshal(struct {
+			AnsweredQuestionID string `json:"answered_question_id"`
+		}{AnsweredQuestionID: latestAnswered.ID})
+		if merr != nil {
+			detailRaw = json.RawMessage(`{}`)
+		}
 		_ = sqlite.RunInTx(ctx, r.service.store.DB(), func(txCtx context.Context) error {
 			if len(decision.StepUpdates) > 0 {
 				if serr := r.applyStepUpdatesTx(txCtx, goal, decision.StepUpdates, "", now); serr != nil {
@@ -1163,11 +1183,12 @@ checkedEvents:
 				}
 			}
 			return r.service.store.RecordEvent(txCtx, &GoalEvent{
-				GoalID:    goal.ID,
-				Kind:      EventCheckNoop,
-				Summary:   cmp.Or(strings.TrimSpace(decision.Summary), "Checked after answer, nothing new"),
-				Tainted:   goal.TaintedExternal,
-				CreatedAt: now,
+				GoalID:     goal.ID,
+				Kind:       EventCheckNoop,
+				Summary:    cmp.Or(strings.TrimSpace(decision.Summary), "Checked after answer, nothing new"),
+				DetailJSON: detailRaw,
+				Tainted:    goal.TaintedExternal,
+				CreatedAt:  now,
 			})
 		})
 		return false, false
@@ -1570,13 +1591,13 @@ func (r *Reconciler) acquireInFlight(goalID string) bool {
 		r.inFlight = map[string]bool{}
 	}
 	if goalID == "" {
-		if r.inFlightAll {
+		if r.inFlightAll || len(r.inFlight) > 0 {
 			return false
 		}
 		r.inFlightAll = true
 		return true
 	}
-	if r.inFlight[goalID] {
+	if r.inFlightAll || r.inFlight[goalID] {
 		return false
 	}
 	r.inFlight[goalID] = true

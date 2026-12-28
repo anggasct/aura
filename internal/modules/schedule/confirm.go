@@ -184,21 +184,28 @@ func (o *Operations) confirm(ctx context.Context, call *operation.Call) (operati
 				return operation.Result{}, operation.ModuleFailure[ErrorCode](err)
 			}
 			linkedJobs, lerr := o.store.ListJobsByWorkflowID(ctx, pending.routine.DefinitionID)
-			if lerr == nil {
-				for i := range linkedJobs {
-					if linkedJobs[i].State == JobNeedsCheck || linkedJobs[i].Tainted {
-						confirmedJob, cerr := o.service.Confirm(ctx, linkedJobs[i].ID, &JobConfirmation{
-							ExpectedVersion: linkedJobs[i].Version,
-							ExpectedState:   linkedJobs[i].State,
-						})
-						if cerr == nil && confirmedJob.State == JobActive && o.starter != nil {
-							_ = StartNext(ctx, &NextRequest{
-								Starter:         o.starter,
-								Job:             &confirmedJob,
-								After:           o.now().UTC(),
-								OwnerTimezone:   o.ownerTimezone(),
-								DefaultTimezone: o.config.DefaultTimezone,
-							})
+			if lerr != nil {
+				return operation.Result{}, operation.ModuleFailure[ErrorCode](lerr)
+			}
+			cfg := o.currentConfig()
+			for i := range linkedJobs {
+				if linkedJobs[i].State == JobNeedsCheck || linkedJobs[i].Tainted {
+					confirmedJob, cerr := o.service.Confirm(ctx, linkedJobs[i].ID, &JobConfirmation{
+						ExpectedVersion: linkedJobs[i].Version,
+						ExpectedState:   linkedJobs[i].State,
+					})
+					if cerr != nil {
+						return operation.Result{}, operation.ModuleFailure[ErrorCode](cerr)
+					}
+					if confirmedJob.State == JobActive && o.starter != nil {
+						if serr := StartNext(ctx, &NextRequest{
+							Starter:         o.starter,
+							Job:             &confirmedJob,
+							After:           o.now().UTC(),
+							OwnerTimezone:   o.ownerTimezone(),
+							DefaultTimezone: cfg.DefaultTimezone,
+						}); serr != nil && !isNoNextFire(serr) {
+							return operation.Result{}, operation.ModuleFailure[ErrorCode](serr)
 						}
 					}
 				}

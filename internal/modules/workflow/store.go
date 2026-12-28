@@ -197,13 +197,11 @@ func cloneToolRestriction(r *turn.ToolRestriction) *turn.ToolRestriction {
 	if r == nil {
 		return nil
 	}
-	return &turn.ToolRestriction{
-		Allowed:           slices.Clone(r.Allowed),
-		AllowedRecipients: slices.Clone(r.AllowedRecipients),
-		AllowedDomains:    slices.Clone(r.AllowedDomains),
-		DenyDestructive:   r.DenyDestructive,
-		DenyTrustGrant:    r.DenyTrustGrant,
-	}
+	cp := *r
+	cp.Allowed = slices.Clone(r.Allowed)
+	cp.AllowedRecipients = slices.Clone(r.AllowedRecipients)
+	cp.AllowedDomains = slices.Clone(r.AllowedDomains)
+	return &cp
 }
 
 func encodeToolConstraints(r *turn.ToolRestriction) (string, error) {
@@ -781,7 +779,7 @@ func (s *Store) ApprovedRoutines(ctx context.Context) ([]*Spec, error) {
 		FROM workflow_definition d
 		JOIN workflow_approval a ON a.definition_id = d.id AND a.definition_version = d.version AND a.spec_sha256 = d.spec_sha256
 		WHERE d.retired_at IS NULL
-		  AND (d.name IS NOT NULL OR a.kind = 'promoted_job')
+		  AND (d.name IS NOT NULL OR a.kind IN ('promoted_job', 'installed'))
 		  AND a.kind IN ('routine', 'promoted_job', 'self_improve', 'installed')
 		  AND d.version = (
 			SELECT MAX(d2.version)
@@ -1019,12 +1017,31 @@ func (s *Store) GetRoutineMetaByOriginJobID(ctx context.Context, originJobID str
 	return m, true, nil
 }
 
-func (s *Store) BumpRoutineMetaVersionCAS(ctx context.Context, defID string, expectVersion int64) (int64, error) {
+func (s *Store) BumpRoutineMetaVersionCAS(ctx context.Context, defID string, expectVersion int64, markTainted bool, taintSource string) (int64, error) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
-		`UPDATE workflow_routine_meta SET version = version + 1, updated_at = ? WHERE definition_id = ? AND version = ?`,
-		now, strings.TrimSpace(defID), expectVersion,
-	)
+	var res sql.Result
+	var err error
+	if markTainted {
+		src := cmp.Or(strings.TrimSpace(taintSource), "content from outside your control")
+		if len(src) > 120 {
+			src = src[:120]
+		}
+		res, err = sqlite.Conn(ctx, s.db).ExecContext(ctx,
+			`UPDATE workflow_routine_meta
+			 SET version = version + 1,
+			     needs_check = 1,
+			     tainted = 1,
+			     taint_source = COALESCE(taint_source, ?),
+			     updated_at = ?
+			 WHERE definition_id = ? AND version = ?`,
+			src, now, strings.TrimSpace(defID), expectVersion,
+		)
+	} else {
+		res, err = sqlite.Conn(ctx, s.db).ExecContext(ctx,
+			`UPDATE workflow_routine_meta SET version = version + 1, updated_at = ? WHERE definition_id = ? AND version = ?`,
+			now, strings.TrimSpace(defID), expectVersion,
+		)
+	}
 	if err != nil {
 		return 0, sqlite.Classify(fmt.Errorf("bump routine meta version: %w", err))
 	}

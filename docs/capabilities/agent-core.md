@@ -72,7 +72,7 @@ For bigger tasks, Aura supports two clear ways to delegate work—all respecting
 Workflows let Aura run dependable multi-step processes that survive restarts, wait on timers or external triggers, and pause for your approval before taking important actions:
 
 - Combine read-only AI steps, deterministic tool steps, wait timers, and owner approval gates.
-- Aura can also draft a new workflow plan for you, show you a clear preview for approval, and save an untainted proposal directly as a reusable **Routine** (`aura workflow save-proposal`, creating version `N+1` without mutating earlier versions) that you can run on demand or across up to five schedules (`aura automation starts`).
+- Aura can also draft a new workflow plan for you, show you a clear preview for approval, and save an untainted proposal directly as a reusable **Routine** (`aura workflow save-proposal`, creating version `N+1` without mutating earlier versions) that you can run on demand or across up to five schedules (`aura automation starts set`).
 - **Approval Stops with Redo & Stop:** Approval steps show the files and text produced by earlier steps (`shows`), wait up to 7 days by default, and support three owner decisions (`continue`, `redo` with a comment up to 3 times when no step in the redo subgraph has acted, or `stop` to cancel while keeping prior outputs). Concurrent starts for the same routine execute sequentially with at most one run queued behind a suspended approval stop.
 - Manage workflows in **Settings → Tools & Extensions** or with `aura workflow`.
 

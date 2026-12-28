@@ -106,6 +106,7 @@ func (i *Interpreter) SaveProposalAsRoutine(ctx context.Context, proposalID, nam
 			Goal:    proposal.Spec.Goal,
 			Version: version,
 			Source:  SourceGenerated,
+			RunAs:   proposal.Spec.RunAs,
 			Steps:   slices.Clone(proposal.Spec.Steps),
 		}
 		deps := i.ValidationDeps()
@@ -218,7 +219,10 @@ func (i *Interpreter) PromoteJobToRoutine(ctx context.Context, req *PromoteJobRe
 		agentID = "main"
 	}
 	defID := promotedJobRoutineID(req.OriginJobID)
-	stepTools := []string{"web_search", "web_fetch"}
+	var stepTools []string
+	if strings.TrimSpace(req.Context) == "web_only" {
+		stepTools = []string{"web_search", "web_fetch"}
+	}
 	now := time.Now().UTC()
 	var routine *Spec
 	var graph *Graph

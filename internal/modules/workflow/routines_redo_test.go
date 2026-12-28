@@ -4,21 +4,44 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"runtime"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"github.com/anggasct/aura/internal/platform/operation"
+	"github.com/anggasct/aura/internal/platform/operation/operationtest"
 	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
-func TestSaveProposalVersioningAndApprovalShowsValidation(t *testing.T) {
+type channelApprovals struct {
+	ch chan string
+}
+
+func (c *channelApprovals) Request(_ context.Context, runID, stepID string) error {
+	c.ch <- runID + ":" + stepID
+	return nil
+}
+
+func waitUntil(t *testing.T, timeout time.Duration, pred func() bool, desc string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for !pred() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", desc)
+		}
+		runtime.Gosched()
+	}
+}
+
+func TestSaveProposalVersioningPreviewStaleRunAsAndApprovalShows(t *testing.T) {
 	ctx := t.Context()
 	db := newTestDB(t)
 	store := mustNewStore(t, db)
@@ -41,6 +64,7 @@ func TestSaveProposalVersioningAndApprovalShowsValidation(t *testing.T) {
 		EffectfulTools: []string{"write_file"},
 		SinkTools:      []string{"web_fetch"},
 		CheckToolCall:  func(string, json.RawMessage) error { return nil },
+		StepAllowed:    func(string, principal.Class, string) (bool, bool) { return true, true },
 	}
 	interp.setDeps(deps)
 
@@ -64,6 +88,7 @@ func TestSaveProposalVersioningAndApprovalShowsValidation(t *testing.T) {
 		Goal:    "Fetch and review",
 		Version: 1,
 		Source:  SourceGenerated,
+		RunAs:   "main",
 		Steps: []StepSpec{
 			{ID: "fetch", Timeout: time.Minute, Executor: ExecutorSpec{Kind: KindTool, ToolID: strPtr("read_file")}},
 			{ID: "gate", DependsOn: []string{"fetch"}, Shows: []string{"fetch"}, Executor: ExecutorSpec{Kind: KindApproval}},
@@ -99,12 +124,40 @@ func TestSaveProposalVersioningAndApprovalShowsValidation(t *testing.T) {
 	if _, err := interp.SaveProposalAsRoutine(ctx, p1.ID, "Daily Digest", "wrong-digest"); !fault.HasCode(err, ErrorCodeDigestMismatch) {
 		t.Fatalf("digest mismatch err = %v, want %s", err, ErrorCodeDigestMismatch)
 	}
+
+	ops, err := NewOperations(&OperationDeps{Store: store, Interpreter: interp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl, err := NewController(&ControllerDeps{Interpreter: interp, Runs: store, Registry: reg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tp, err := NewToolProvider(ctrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig := operationtest.NewRig(t, &operationtest.Options{
+		DB:       db,
+		Tools:    tp.Tools(),
+		Catalogs: []operation.Catalog{Catalog()},
+		Bindings: func(*operationtest.Stubs) []operation.Binding { return ops.Bindings() },
+	})
+	saveInput := json.RawMessage(`{"proposal_id":"prop_1","name":"Daily Digest","digest":"digest-prop-1"}`)
+	if _, serr := rig.Registry.Invoke(ctx, "workflow.save-proposal", &operation.Call{
+		Caller:        operation.Caller{PrincipalID: principal.OwnerID, Class: principal.ClassOwner, Surface: operation.SurfaceChat, Direct: true},
+		Input:         saveInput,
+		PreviewDigest: "stale-preview-digest",
+	}); !fault.HasCode(serr, operation.ErrorCodePreviewStale) {
+		t.Fatalf("stale PreviewDigest err = %v, want %s", serr, operation.ErrorCodePreviewStale)
+	}
+
 	v1, err := interp.SaveProposalAsRoutine(ctx, p1.ID, "Daily Digest", p1.Digest)
 	if err != nil {
 		t.Fatalf("SaveProposalAsRoutine v1: %v", err)
 	}
-	if v1.Version != 1 || v1.ID != "routine_daily_digest" {
-		t.Fatalf("v1 = %+v, want routine_daily_digest v1", v1)
+	if v1.Version != 1 || v1.ID != "routine_daily_digest" || v1.RunAs != "main" {
+		t.Fatalf("v1 = %+v, want routine_daily_digest v1 with RunAs=main", v1)
 	}
 
 	taintedProp := &Proposal{
@@ -131,6 +184,7 @@ func TestSaveProposalVersioningAndApprovalShowsValidation(t *testing.T) {
 		Goal:    "Fetch and review v2",
 		Version: 1,
 		Source:  SourceGenerated,
+		RunAs:   "main",
 		Steps:   goodSpec.Steps,
 	}
 	p2 := &Proposal{
@@ -157,6 +211,32 @@ func TestSaveProposalVersioningAndApprovalShowsValidation(t *testing.T) {
 	origV1, err := store.Definition(ctx, v1.ID, 1)
 	if err != nil || origV1.Goal != "Fetch and review" {
 		t.Fatalf("v1 must remain unmutated: %+v, %v", origV1, err)
+	}
+
+	installedSpec := &Spec{
+		ID:      "yaml_file_flow",
+		Goal:    "File-defined workflow without name",
+		Version: 1,
+		Source:  SourceDefined,
+		Steps: []StepSpec{
+			{ID: "read", Timeout: time.Minute, Executor: ExecutorSpec{Kind: KindTool, ToolID: strPtr("read_file")}},
+		},
+	}
+	if err := interp.Install(ctx, []*Spec{installedSpec}, deps); err != nil {
+		t.Fatal(err)
+	}
+	approvedList, err := store.ApprovedRoutines(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var foundInstalled bool
+	for _, sp := range approvedList {
+		if sp.ID == "yaml_file_flow" {
+			foundInstalled = true
+		}
+	}
+	if !foundInstalled {
+		t.Fatalf("ApprovedRoutines must include file-defined installed workflows with empty Name, got %+v", approvedList)
 	}
 
 	cat := Catalog()
@@ -194,10 +274,7 @@ func (a *redoTrackingAgent) RunStep(_ context.Context, call *AgentStepCall) (Age
 }
 
 func TestApprovalRedoLimitActedGuardAndStopPreservesOutputs(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-
-	runWithAgent := func(t *testing.T, agent *redoTrackingAgent) (*Interpreter, *Store, *durablesqlite.Runtime, *Spec) {
+	runWithAgent := func(t *testing.T, agent *redoTrackingAgent) (*Interpreter, *Store, *channelApprovals, *Spec) {
 		t.Helper()
 		subCtx, subCancel := context.WithTimeout(t.Context(), 15*time.Second)
 		t.Cleanup(subCancel)
@@ -211,10 +288,12 @@ func TestApprovalRedoLimitActedGuardAndStopPreservesOutputs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		approvals := &channelApprovals{ch: make(chan string, 16)}
 		interp := mustNewInterpreter(t, store, rt, &Options{
 			Driver:     DriverSerial,
 			Tools:      &fakeToolRunner{},
 			AgentSteps: agent,
+			Approvals:  approvals,
 		})
 		hostCtx, stopHost := context.WithCancel(context.WithoutCancel(subCtx))
 		hostDone := make(chan error, 1)
@@ -243,26 +322,26 @@ func TestApprovalRedoLimitActedGuardAndStopPreservesOutputs(t *testing.T) {
 		if err := interp.Install(subCtx, []*Spec{spec}, deps); err != nil {
 			t.Fatal(err)
 		}
-		return interp, store, rt, spec
+		return interp, store, approvals, spec
 	}
 
-	awaitStatus := func(t *testing.T, store *Store, runID, want string) {
+	awaitApproval := func(t *testing.T, approvals *channelApprovals, store *Store, runID string) {
 		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
-			run, err := store.Run(ctx, runID)
-			if err == nil && run.Status == want {
-				return
-			}
-			time.Sleep(15 * time.Millisecond)
+		select {
+		case <-approvals.ch:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out awaiting approval request for run %s", runID)
 		}
-		run, _ := store.Run(ctx, runID)
-		t.Fatalf("run %s status = %+v, want %q", runID, run, want)
+		waitUntil(t, 5*time.Second, func() bool {
+			run, err := store.Run(t.Context(), runID)
+			return err == nil && run.Status == RunSuspended
+		}, "run suspended")
 	}
 
 	t.Run("redo up to 3 times passes comment and previous output then enforces redo_limit", func(t *testing.T) {
+		ctx := t.Context()
 		agent := &redoTrackingAgent{}
-		interp, store, _, spec := runWithAgent(t, agent)
+		interp, store, approvals, spec := runWithAgent(t, agent)
 		ops, err := NewOperations(&OperationDeps{Store: store, Interpreter: interp})
 		if err != nil {
 			t.Fatal(err)
@@ -271,24 +350,14 @@ func TestApprovalRedoLimitActedGuardAndStopPreservesOutputs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		awaitStatus(t, store, run.ID, RunSuspended)
+		awaitApproval(t, approvals, store, run.ID)
 
 		for i := 1; i <= MaxRedoCount; i++ {
 			payload, _ := json.Marshal(map[string]any{"decision": "redo", "comment": "shorter please"})
 			if err := interp.Signal(ctx, run.ID, "approval.gate", payload); err != nil {
 				t.Fatalf("redo signal %d: %v", i, err)
 			}
-			deadline := time.Now().Add(5 * time.Second)
-			for time.Now().Before(deadline) {
-				agent.mu.Lock()
-				calls := agent.calls
-				agent.mu.Unlock()
-				cur, _ := store.Run(ctx, run.ID)
-				if calls == i+1 && cur != nil && cur.Status == RunSuspended {
-					break
-				}
-				time.Sleep(15 * time.Millisecond)
-			}
+			awaitApproval(t, approvals, store, run.ID)
 		}
 
 		agent.mu.Lock()
@@ -312,7 +381,10 @@ func TestApprovalRedoLimitActedGuardAndStopPreservesOutputs(t *testing.T) {
 		if err := interp.Signal(ctx, run.ID, "approval.gate", contPayload); err != nil {
 			t.Fatal(err)
 		}
-		awaitStatus(t, store, run.ID, RunSucceeded)
+		waitUntil(t, 5*time.Second, func() bool {
+			cur, err := store.Run(ctx, run.ID)
+			return err == nil && cur.Status == RunSucceeded
+		}, "run succeeded")
 		steps, err := store.Steps(ctx, run.ID)
 		if err != nil {
 			t.Fatal(err)
@@ -325,8 +397,9 @@ func TestApprovalRedoLimitActedGuardAndStopPreservesOutputs(t *testing.T) {
 	})
 
 	t.Run("acted step blocks redo fail-closed and stop cancels preserving outputs", func(t *testing.T) {
+		ctx := t.Context()
 		agent := &redoTrackingAgent{actedOnFirst: true}
-		interp, store, _, spec := runWithAgent(t, agent)
+		interp, store, approvals, spec := runWithAgent(t, agent)
 		ops, err := NewOperations(&OperationDeps{Store: store, Interpreter: interp})
 		if err != nil {
 			t.Fatal(err)
@@ -335,7 +408,7 @@ func TestApprovalRedoLimitActedGuardAndStopPreservesOutputs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		awaitStatus(t, store, run.ID, RunSuspended)
+		awaitApproval(t, approvals, store, run.ID)
 
 		_, err = ops.approve(ctx, &operation.Call{
 			Caller: operation.Caller{PrincipalID: principal.OwnerID, Class: principal.ClassOwner, Surface: operation.SurfaceChat},
@@ -349,7 +422,10 @@ func TestApprovalRedoLimitActedGuardAndStopPreservesOutputs(t *testing.T) {
 		if err := interp.Signal(ctx, run.ID, "approval.gate", stopPayload); err != nil {
 			t.Fatal(err)
 		}
-		awaitStatus(t, store, run.ID, RunCancelled)
+		waitUntil(t, 5*time.Second, func() bool {
+			cur, err := store.Run(ctx, run.ID)
+			return err == nil && cur.Status == RunCancelled
+		}, "run cancelled")
 		steps, err := store.Steps(ctx, run.ID)
 		if err != nil {
 			t.Fatal(err)
@@ -366,7 +442,7 @@ func TestApprovalRedoLimitActedGuardAndStopPreservesOutputs(t *testing.T) {
 	})
 }
 
-func TestCrossStartSerializationBoundedPendingQueueAndRoutineMetaGuards(t *testing.T) {
+func TestCrossStartSerializationPromotedRightsAndFailClosedActed(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	db := newTestDB(t)
@@ -379,12 +455,13 @@ func TestCrossStartSerializationBoundedPendingQueueAndRoutineMetaGuards(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	var activeNow, maxActive atomic.Int32
+	approvals := &channelApprovals{ch: make(chan string, 16)}
 	gateAgent := &fakeAgentRunner{}
 	interp := mustNewInterpreter(t, store, rt, &Options{
 		Driver:     DriverSerial,
 		Tools:      &fakeToolRunner{},
 		AgentSteps: gateAgent,
+		Approvals:  approvals,
 	})
 	hostCtx, stopHost := context.WithCancel(context.WithoutCancel(ctx))
 	hostDone := make(chan error, 1)
@@ -417,14 +494,15 @@ func TestCrossStartSerializationBoundedPendingQueueAndRoutineMetaGuards(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		cur, _ := store.Run(ctx, r1.ID)
-		if cur != nil && cur.Status == RunSuspended {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
+	select {
+	case <-approvals.ch:
+	case <-time.After(5 * time.Second):
+		t.Fatal("r1 never reached approval stop")
 	}
+	waitUntil(t, 5*time.Second, func() bool {
+		cur, err := store.Run(ctx, r1.ID)
+		return err == nil && cur.Status == RunSuspended
+	}, "r1 suspended")
 
 	r2, err := interp.Start(ctx, spec.ID, &RunInput{Objective: "second queued"}, ownerOrigin())
 	if err != nil {
@@ -439,26 +517,55 @@ func TestCrossStartSerializationBoundedPendingQueueAndRoutineMetaGuards(t *testi
 	}
 
 	_ = interp.Signal(ctx, r1.ID, "approval.gate", []byte(`{"decision":"continue"}`))
-	deadline = time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	select {
+	case <-approvals.ch:
+	case <-time.After(5 * time.Second):
+		t.Fatal("r2 never reached approval stop after r1 completed")
+	}
+	waitUntil(t, 5*time.Second, func() bool {
 		cur1, _ := store.Run(ctx, r1.ID)
 		cur2, _ := store.Run(ctx, r2.ID)
-		if cur1 != nil && cur1.Status == RunSucceeded && cur2 != nil && cur2.Status == RunSuspended {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
+		return cur1 != nil && cur1.Status == RunSucceeded && cur2 != nil && cur2.Status == RunSuspended
+	}, "r1 succeeded and r2 suspended")
+
 	_ = interp.Signal(ctx, r2.ID, "approval.gate", []byte(`{"decision":"continue"}`))
-	deadline = time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	waitUntil(t, 5*time.Second, func() bool {
 		cur2, _ := store.Run(ctx, r2.ID)
-		if cur2 != nil && cur2.Status == RunSucceeded {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
+		return cur2 != nil && cur2.Status == RunSucceeded
+	}, "r2 succeeded")
+
+	promotedFull, metaFull, err := interp.PromoteJobToRoutine(ctx, &PromoteJobRequest{
+		OriginJobID: "job_full_1",
+		Name:        "Full access check",
+		Prompt:      "Inspect workspace and report",
+		AgentID:     "main",
+		Access:      "ask",
+		Tell:        "matters",
+		Places:      []string{"app"},
+		Context:     "full",
+		Version:     2,
+	})
+	if err != nil {
+		t.Fatalf("PromoteJobToRoutine full: %v", err)
 	}
-	if activeNow.Load() != 0 || maxActive.Load() > 1 {
-		t.Fatalf("unexpected concurrency active=%d max=%d", activeNow.Load(), maxActive.Load())
+	if len(promotedFull.Steps[0].Executor.Tools) != 0 {
+		t.Fatalf("context=full promoted job must not hardcode web-only tools, got %v", promotedFull.Steps[0].Executor.Tools)
+	}
+	if metaFull.Access != "ask" {
+		t.Fatalf("metaFull.Access = %q, want ask", metaFull.Access)
+	}
+	rFull, err := interp.Start(ctx, promotedFull.ID, &RunInput{Objective: "run full"}, ownerOrigin())
+	if err != nil {
+		t.Fatalf("start full promoted routine: %v", err)
+	}
+	if rFull.Origin.ToolConstraints == nil || !rFull.Origin.ToolConstraints.AccessAsk || !rFull.Origin.ToolConstraints.DenyAutomationMutations {
+		t.Fatalf("full promoted routine must enforce AccessAsk + DenyAutomationMutations, got %+v", rFull.Origin.ToolConstraints)
+	}
+	_ = interp.Cancel(ctx, rFull.ID)
+
+	mergedFull := mergeAgentToolRestriction(nil, rFull.Origin.ToolConstraints, true)
+	if mergedFull.Allowed != nil || !mergedFull.AccessAsk || !mergedFull.DenyAutomationMutations {
+		t.Fatalf("promoted full mergeAgentToolRestriction = %+v, want nil Allowed with AccessAsk", mergedFull)
 	}
 
 	now := time.Now().UTC()
@@ -488,11 +595,32 @@ func TestCrossStartSerializationBoundedPendingQueueAndRoutineMetaGuards(t *testi
 	if err != nil {
 		t.Fatalf("confirmed web_only routine start: %v", err)
 	}
-	if rWebOnly.Origin.ToolConstraints == nil || len(rWebOnly.Origin.ToolConstraints.Allowed) != 2 {
-		t.Fatalf("web_only routine must enforce web_only ToolConstraints, got %+v", rWebOnly.Origin.ToolConstraints)
+	if rWebOnly.Origin.ToolConstraints == nil || len(rWebOnly.Origin.ToolConstraints.Allowed) != 2 || !rWebOnly.Origin.ToolConstraints.AccessLook {
+		t.Fatalf("web_only routine must enforce web_only + AccessLook ToolConstraints, got %+v", rWebOnly.Origin.ToolConstraints)
 	}
 	_ = interp.Cancel(ctx, rWebOnly.ID)
 
+	if !isPreExecutionDenial(fault.New(toolbroker.ResultPolicyDenied, "denied")) {
+		t.Fatal("policy_denied must be treated as pre-execution denial")
+	}
+	if isPreExecutionDenial(fault.New(toolbroker.ResultExecutionFailed, "timeout after write")) {
+		t.Fatal("execution_failed must NOT be treated as pre-execution denial")
+	}
+	tally := &turnTally{}
+	tally.observeToolResult(&llm.FunctionResponse{
+		Name:     "write_file",
+		Response: map[string]any{"error": string(toolbroker.ResultPolicyDenied) + ": blocked"},
+	})
+	if tally.acted {
+		t.Fatal("pre-execution policy_denied must not set tally.acted")
+	}
+	tally.observeToolResult(&llm.FunctionResponse{
+		Name:     "write_file",
+		Response: map[string]any{"error": string(toolbroker.ResultExecutionFailed) + ": connection reset"},
+	})
+	if !tally.acted {
+		t.Fatal("execution_failed on changing/unknown tool must set tally.acted fail-closed")
+	}
 	if !tools.IsChangingTool(&tools.Definition{Name: "write_file", Effectful: true}) {
 		t.Fatal("expected Effectful tool to be changing")
 	}

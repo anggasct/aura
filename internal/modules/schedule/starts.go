@@ -57,7 +57,7 @@ type PromotedRoutineInfo struct {
 type RoutinePort interface {
 	ResolveRoutine(ctx context.Context, idOrOriginJobID string) (*PromotedRoutineInfo, bool, error)
 	PromoteJob(ctx context.Context, job *Job, agentID string, nextVersion int64) (*PromotedRoutineInfo, error)
-	BumpRoutineVersionCAS(ctx context.Context, defID string, expectVersion int64) (int64, error)
+	BumpRoutineVersionCAS(ctx context.Context, defID string, expectVersion int64, markTainted bool, taintSource string) (int64, error)
 	ConfirmRoutine(ctx context.Context, defID, newContext string) error
 }
 
@@ -377,7 +377,7 @@ func (o *Operations) setStarts(ctx context.Context, call *operation.Call) (opera
 			if !foundRoutine {
 				return fault.New(ErrorCodeJobNotFound, "automation not found")
 			}
-			bumped, berr := o.routines.BumpRoutineVersionCAS(innerCtx, info.DefinitionID, parsed.Version)
+			bumped, berr := o.routines.BumpRoutineVersionCAS(innerCtx, info.DefinitionID, parsed.Version, callerTainted, taintSrc)
 			if berr != nil {
 				return berr
 			}
@@ -394,9 +394,14 @@ func (o *Operations) setStarts(ctx context.Context, call *operation.Call) (opera
 					return derr
 				}
 			}
+			jobTainted := info.Tainted || callerTainted
+			jobTaintSource := info.TaintSource
+			if jobTainted && jobTaintSource == "" {
+				jobTaintSource = cmp.Or(taintSrc, "content from outside your control")
+			}
 			targetState := JobActive
 			switch {
-			case info.NeedsCheck:
+			case info.NeedsCheck || callerTainted:
 				targetState = JobNeedsCheck
 			case wasPaused:
 				targetState = JobPaused
@@ -422,8 +427,8 @@ func (o *Operations) setStarts(ctx context.Context, call *operation.Call) (opera
 					UpdatedAt:           now,
 					WorkflowID:          info.DefinitionID,
 					Context:             ContextFull,
-					Tainted:             info.Tainted,
-					TaintSource:         info.TaintSource,
+					Tainted:             jobTainted,
+					TaintSource:         jobTaintSource,
 					WhenJSON:            st.WhenJSON,
 					Access:              cmp.Or(info.Access, AccessLook),
 					Tell:                cmp.Or(info.Tell, TellMatters),
