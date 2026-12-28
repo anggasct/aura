@@ -157,7 +157,10 @@ func (i *Interpreter) handlerFor(driver Driver) durable.Handler {
 }
 
 func (i *Interpreter) acquireDefGate(ctx context.Context, defID string) (func(), error) {
-	if i == nil || strings.TrimSpace(defID) == "" {
+	if i == nil {
+		return nil, codedError(ErrorCodeInvalidArgument, "workflow interpreter must not be nil")
+	}
+	if strings.TrimSpace(defID) == "" {
 		return func() {}, nil
 	}
 	i.defGatesMu.Lock()
