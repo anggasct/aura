@@ -298,6 +298,7 @@ func RenewalSessionID(viewID, occurrenceID string) string {
 }
 
 type CommitRefreshInput struct {
+	TurnID    string
 	SessionID string
 	OwnerID   string
 	ViewID    string

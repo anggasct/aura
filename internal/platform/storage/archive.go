@@ -237,7 +237,11 @@ func (s *ArtifactArchiveStore) DeleteOwnerArtifact(ctx context.Context, ownerID,
 	if err != nil {
 		return false, nil, sqlite.Classify(err)
 	}
-	unlinked, err = s.pruneUnreferencedBlobs(ctx, []string{digest})
+	orphaned, err := s.dropOrphanedPictureSources(ctx)
+	if err != nil {
+		return n > 0, nil, err
+	}
+	unlinked, err = s.pruneUnreferencedBlobs(ctx, append(orphaned, digest))
 	if err != nil {
 		return n > 0, nil, err
 	}
@@ -288,7 +292,53 @@ func (s *ArtifactArchiveStore) DeleteSessionArtifacts(ctx context.Context, owner
 	`, sessionID, ownerID); err != nil {
 		return nil, sqlite.Classify(err)
 	}
-	return s.pruneUnreferencedBlobs(ctx, digests)
+	orphaned, err := s.dropOrphanedPictureSources(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.pruneUnreferencedBlobs(ctx, append(digests, orphaned...))
+}
+
+// dropOrphanedPictureSources removes the files of already deleted pictures that were kept only
+// because another picture was made from them, once no such picture is left.
+func (s *ArtifactArchiveStore) dropOrphanedPictureSources(ctx context.Context) ([]string, error) {
+	conn := sqlite.Conn(ctx, s.db)
+	if !hasTable(ctx, conn, "generated_image") {
+		return nil, nil
+	}
+	const orphaned = `session_id IS NULL AND id IN (
+		SELECT gone.retired_artifact_id FROM generated_image gone
+		WHERE gone.deleted_at <> '' AND gone.retired_artifact_id <> ''
+		  AND NOT EXISTS (
+			SELECT 1 FROM generated_image live
+			WHERE live.deleted_at = ''
+			  AND (live.artifact_id = gone.retired_artifact_id
+				OR live.parent_artifact_id = gone.retired_artifact_id
+				OR live.mask_artifact_id = gone.retired_artifact_id
+				OR EXISTS (SELECT 1 FROM json_each(live.reference_artifact_ids_json) WHERE value = gone.retired_artifact_id))))`
+	rows, err := conn.QueryContext(ctx, `SELECT blob_digest FROM artifact_ref WHERE `+orphaned)
+	if err != nil {
+		return nil, sqlite.Classify(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var digests []string
+	for rows.Next() {
+		var digest string
+		if err := rows.Scan(&digest); err != nil {
+			return nil, sqlite.Classify(err)
+		}
+		digests = append(digests, digest)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(err)
+	}
+	if len(digests) == 0 {
+		return nil, nil
+	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM artifact_ref WHERE `+orphaned); err != nil {
+		return nil, sqlite.Classify(err)
+	}
+	return digests, nil
 }
 
 func (s *ArtifactArchiveStore) pruneUnreferencedBlobs(ctx context.Context, digests []string) ([]string, error) {

@@ -23,6 +23,7 @@ import (
 type viewRenewalStub struct {
 	mu      sync.Mutex
 	viewID  string
+	total   string
 	offered [][]string
 	results []string
 }
@@ -59,7 +60,7 @@ func (s *viewRenewalStub) serve(w http.ResponseWriter, r *http.Request) {
 			s.results = append(s.results, string(content))
 		}
 	}
-	viewID := s.viewID
+	viewID, total := s.viewID, s.total
 	if len(names) > 0 {
 		s.offered = append(s.offered, names)
 	}
@@ -69,7 +70,7 @@ func (s *viewRenewalStub) serve(w http.ResponseWriter, r *http.Request) {
 	if !answered && slices.Contains(names, viewCommitTool) {
 		args, _ := json.Marshal(map[string]any{
 			"view_id":   viewID,
-			"blueprint": json.RawMessage(`{"schema_version":"a2ui.v1","root":{"type":"text","id":"total","text":"250"}}`),
+			"blueprint": json.RawMessage(`{"schema_version":"a2ui.v1","root":{"type":"text","id":"total","text":"` + total + `"}}`),
 		})
 		writeSSEToolCall(w, "call_commit", viewCommitTool, string(args))
 		return
@@ -132,7 +133,7 @@ func TestSavedViewRenewalCommitsThroughTheRealServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	stub.mu.Lock()
-	stub.viewID = kept.View.ID
+	stub.viewID, stub.total = kept.View.ID, "250"
 	stub.mu.Unlock()
 
 	if _, err := views.TriggerManualRenewal(ctx, principal.OwnerID, kept.View.ID); err != nil {
@@ -151,15 +152,37 @@ func TestSavedViewRenewalCommitsThroughTheRealServer(t *testing.T) {
 	}
 
 	stub.mu.Lock()
-	defer stub.mu.Unlock()
-	if len(stub.offered) == 0 {
-		t.Fatalf("the model was never offered a tool: state=%q error=%q %q", detail.View.State, detail.View.LastErrorCode, detail.View.LastErrorMessage)
+	first, results := slices.Clone(stub.offered), slices.Clone(stub.results)
+	stub.total = "300"
+	stub.mu.Unlock()
+	if len(first) == 0 {
+		t.Fatalf("the model was never offered a tool: state=%q error=%q", detail.View.State, detail.View.LastErrorCode)
 	}
-	if got := stub.offered[0]; !slices.Equal(got, []string{viewCommitTool}) {
+	if got := first[0]; !slices.Equal(got, []string{viewCommitTool}) {
 		t.Fatalf("tools offered to a view without pinned tools = %v, want only %s", got, viewCommitTool)
 	}
 	if detail.View.State != canvas.SavedViewStateActive || detail.View.CurrentVersion != 2 || !strings.Contains(string(detail.Blueprint), "250") {
 		t.Fatalf("after renewal: state=%q version=%d error=%q blueprint=%s tool results=%v",
-			detail.View.State, detail.View.CurrentVersion, detail.View.LastErrorCode, detail.Blueprint, stub.results)
+			detail.View.State, detail.View.CurrentVersion, detail.View.LastErrorCode, detail.Blueprint, results)
+	}
+
+	// The owner taps "Change it": the chat it opens may write one new version.
+	if _, err := views.ChangeView(ctx, principal.OwnerID, kept.View.ID, &canvas.ChangeViewInput{Instruction: "show 300"}); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		detail, err = views.GetView(ctx, principal.OwnerID, kept.View.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if detail.View.CurrentVersion >= 3 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if detail.View.CurrentVersion != 3 || !strings.Contains(string(detail.Blueprint), "300") {
+		stub.mu.Lock()
+		defer stub.mu.Unlock()
+		t.Fatalf("after change: version=%d blueprint=%s tool results=%v", detail.View.CurrentVersion, detail.Blueprint, stub.results)
 	}
 }

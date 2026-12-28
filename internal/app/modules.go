@@ -10554,7 +10554,7 @@ func (s *appCanvasTurnSubmitter) SubmitPrompt(ctx context.Context, req *canvas.P
 	if _, err := rand.Read(turnRand[:]); err != nil {
 		return "", err
 	}
-	reqTurnID := "canvasturn_" + hex.EncodeToString(turnRand[:])
+	reqTurnID := cmp.Or(req.TurnID, "canvasturn_"+hex.EncodeToString(turnRand[:]))
 	req.TurnID = reqTurnID
 	var restriction *turn.ToolRestriction
 	if len(req.ResultTools) > 0 {
@@ -43689,7 +43689,8 @@ func (e *appViewRenewalExecutor) RunViewRenewalTurn(ctx context.Context, req *ca
 
 	var costMicros int64
 	if e.ledger != nil && req.MaxCostMicros > 0 {
-		if st, sErr := e.ledger.ScopeStatus(ctx, scopeKey); sErr == nil && st != nil {
+		// A stopped or timed-out run still spent money, so read it outside the run context.
+		if st, sErr := e.ledger.ScopeStatus(context.WithoutCancel(ctx), scopeKey); sErr == nil && st != nil {
 			costMicros = st.UsedMicros()
 		}
 	}

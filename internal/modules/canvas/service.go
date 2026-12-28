@@ -81,7 +81,7 @@ type Service struct {
 	renewalMu      sync.Mutex
 	activeRenewals map[string]renewalHandle
 	changeMu       sync.Mutex
-	pendingChanges map[string]string
+	pendingChanges map[string]viewChange
 	proposalMu     sync.Mutex
 	proposedPanels map[string]time.Time
 	keepIdemMu     sync.Mutex

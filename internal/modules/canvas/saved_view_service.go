@@ -536,7 +536,7 @@ func (s *Service) UpdateView(ctx context.Context, in *UpdateSavedViewInput) (Sav
 	if err != nil {
 		return SavedViewSummary{}, err
 	}
-	if s.schedules != nil && before.State == SavedViewStatePausedBudget && rec.State == SavedViewStateActive {
+	if s.schedules != nil && before.State == SavedViewStatePausedBudget && before.LastErrorCode != viewBudgetCodeScheduleOff && rec.State == SavedViewStateActive {
 		if err := s.schedules.ResumeViewSchedule(ctx, rec.ID); err != nil {
 			return SavedViewSummary{}, err
 		}
@@ -1112,11 +1112,15 @@ func (s *Service) handleRenewalFailure(ctx context.Context, locked *SavedViewRec
 }
 
 func (s *Service) pauseForBudget(ctx context.Context, rec *SavedViewRecord) error {
+	code := string(ErrorCodeViewPausedBudget)
 	if s.schedules != nil {
+		if sched, sErr := s.schedules.GetViewSchedule(ctx, rec.ID); sErr == nil && (sched == nil || !sched.Enabled) {
+			code = viewBudgetCodeScheduleOff
+		}
 		_ = s.schedules.PauseViewSchedule(ctx, rec.ID)
 	}
 	msg := "Paused — monthly budget reached"
-	updated, err := s.store.ReleaseRenewalLock(ctx, rec.ID, SavedViewStatePausedBudget, string(ErrorCodeViewPausedBudget), msg, false, false, s.now().UTC())
+	updated, err := s.store.ReleaseRenewalLock(ctx, rec.ID, SavedViewStatePausedBudget, code, msg, false, false, s.now().UTC())
 	if err != nil {
 		return err
 	}
@@ -1126,6 +1130,9 @@ func (s *Service) pauseForBudget(ctx context.Context, rec *SavedViewRecord) erro
 	s.BroadcastViewUpdated(ctx, &updated)
 	return nil
 }
+
+// viewBudgetCodeScheduleOff marks a budget pause of a view whose refresh the owner had already turned off.
+const viewBudgetCodeScheduleOff = "view_paused_budget_refresh_off"
 
 func plainRenewalErrorMessage(code string) string {
 	switch code {
@@ -1142,24 +1149,30 @@ func plainRenewalErrorMessage(code string) string {
 	}
 }
 
-// allowChange records the one chat that may rewrite a view after the owner tapped "Change it".
-func (s *Service) allowChange(viewID, sessionID string) {
+type viewChange struct {
+	turnID      string
+	instruction string
+}
+
+// allowChange records the one turn that may rewrite a view after the owner tapped "Change it".
+func (s *Service) allowChange(viewID string, change *viewChange) {
 	s.changeMu.Lock()
 	defer s.changeMu.Unlock()
-	if sessionID == "" {
+	if change == nil {
 		delete(s.pendingChanges, viewID)
 		return
 	}
 	if s.pendingChanges == nil {
-		s.pendingChanges = make(map[string]string)
+		s.pendingChanges = make(map[string]viewChange)
 	}
-	s.pendingChanges[viewID] = sessionID
+	s.pendingChanges[viewID] = *change
 }
 
-func (s *Service) changeAllowed(viewID, sessionID string) bool {
+func (s *Service) changeFor(viewID, turnID string) (viewChange, bool) {
 	s.changeMu.Lock()
 	defer s.changeMu.Unlock()
-	return sessionID != "" && s.pendingChanges[viewID] == sessionID
+	change, ok := s.pendingChanges[viewID]
+	return change, ok && turnID != "" && change.turnID == turnID
 }
 
 func changeOrRenew(changing bool) SavedViewSourceKind {
@@ -1167,6 +1180,23 @@ func changeOrRenew(changing bool) SavedViewSourceKind {
 		return ViewSourceChange
 	}
 	return ViewSourceRenew
+}
+
+// rememberChange keeps the owner's change in the recipe, so the next refresh does not undo it.
+func (s *Service) rememberChange(ctx context.Context, rec *SavedViewRecord, instruction string) error {
+	var recipe ViewRecipe
+	if len(rec.RecipeJSON) > 0 {
+		if err := json.Unmarshal(rec.RecipeJSON, &recipe); err != nil {
+			return wrapError(ErrorCodeViewInvalidSpec, "decode view recipe", err)
+		}
+	}
+	recipe.Schema = ViewRecipeSchemaV1
+	recipe.OriginRequest = cmp.Or(recipe.OriginRequest, rec.Title) + "\nThe owner then asked: " + instruction
+	raw, err := json.Marshal(recipe)
+	if err != nil {
+		return wrapError(ErrorCodeViewInvalidSpec, "encode view recipe", err)
+	}
+	return s.store.UpdateRecipe(ctx, rec.ID, raw, s.now().UTC())
 }
 
 func (s *Service) CommitRefresh(ctx context.Context, in *CommitRefreshInput) (CommitRefreshResult, error) {
@@ -1180,9 +1210,15 @@ func (s *Service) CommitRefresh(ctx context.Context, in *CommitRefreshInput) (Co
 	if err != nil {
 		return CommitRefreshResult{}, err
 	}
-	changing := rec.State != SavedViewStateUpdating && s.changeAllowed(rec.ID, in.SessionID)
+	change, changing := s.changeFor(rec.ID, in.TurnID)
+	changing = changing && rec.State != SavedViewStateUpdating
 	if !changing && (rec.State != SavedViewStateUpdating || rec.UpdatingOccurrenceID == "" || in.SessionID != RenewalSessionID(rec.ID, rec.UpdatingOccurrenceID)) {
 		return CommitRefreshResult{}, errorf(ErrorCodeForbidden, "views.commit-refresh is only allowed during this view's own renewal")
+	}
+	// A change that changes nothing must not touch a view that waits for the owner.
+	if in.Unchanged && changing {
+		s.allowChange(rec.ID, nil)
+		return CommitRefreshResult{ViewID: rec.ID, Unchanged: true, CurrentVersion: rec.CurrentVersion, State: rec.State}, nil
 	}
 	if in.Unchanged {
 		now := s.now().UTC()
@@ -1230,6 +1266,9 @@ func (s *Service) CommitRefresh(ctx context.Context, in *CommitRefreshInput) (Co
 		if pErr != nil {
 			return CommitRefreshResult{}, pErr
 		}
+		if changing {
+			s.allowChange(rec.ID, nil)
+		}
 		s.BroadcastViewUpdated(ctx, &updated)
 		return CommitRefreshResult{
 			ViewID:             updated.ID,
@@ -1261,7 +1300,10 @@ func (s *Service) CommitRefresh(ctx context.Context, in *CommitRefreshInput) (Co
 		return CommitRefreshResult{}, err
 	}
 	if changing {
-		s.allowChange(rec.ID, "")
+		s.allowChange(rec.ID, nil)
+		if err := s.rememberChange(ctx, &updated, change.instruction); err != nil {
+			return CommitRefreshResult{}, err
+		}
 	}
 	s.BroadcastViewUpdated(ctx, &updated)
 	return CommitRefreshResult{
@@ -1545,13 +1587,17 @@ func (s *Service) ChangeView(ctx context.Context, ownerID, viewID string, in *Ch
 		req.InputTaintSource = turn.TaintSourceCanvasInteraction
 		req.InputTaintDetail = rec.TaintSource
 	}
-	s.allowChange(rec.ID, targetSession)
-	resolvedSession, err := s.turns.SubmitPrompt(ctx, req)
+	turnID, err := generateOccurrenceID()
 	if err != nil {
-		s.allowChange(rec.ID, "")
 		return ChangeViewResult{}, err
 	}
-	s.allowChange(rec.ID, resolvedSession)
+	req.TurnID = "viewchange_" + turnID
+	s.allowChange(rec.ID, &viewChange{turnID: req.TurnID, instruction: strings.TrimSpace(in.Instruction)})
+	resolvedSession, err := s.turns.SubmitPrompt(ctx, req)
+	if err != nil {
+		s.allowChange(rec.ID, nil)
+		return ChangeViewResult{}, err
+	}
 	return ChangeViewResult{
 		SessionID: resolvedSession,
 		TurnID:    req.TurnID,

@@ -443,6 +443,18 @@ func (s *SQLiteStore) UpdateSavedViewMeta(ctx context.Context, ownerID, viewID s
 	return updated, nil
 }
 
+func (s *SQLiteStore) UpdateRecipe(ctx context.Context, viewID string, recipe []byte, now time.Time) error {
+	if s == nil || s.db == nil {
+		return errorf(ErrorCodeUnavailable, "canvas store is unavailable")
+	}
+	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `UPDATE saved_view SET recipe_json = ?, updated_at = ? WHERE id = ?`,
+		string(recipe), formatTime(now), strings.TrimSpace(viewID),
+	); err != nil {
+		return storageErr("update saved view recipe", err)
+	}
+	return nil
+}
+
 func (s *SQLiteStore) DeleteSavedViewTx(ctx context.Context, ownerID, viewID string) error {
 	if s == nil || s.db == nil {
 		return errorf(ErrorCodeUnavailable, "canvas store is unavailable")

@@ -100,3 +100,37 @@ func TestSavedViewScheduleAccessLockedLook(t *testing.T) {
 		t.Fatalf("expected linked schedule deleted for saved view")
 	}
 }
+
+func TestConfirmSavedViewJobActivatesTheSchedule(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "confirm.db")
+	sqlitetest.Seed(t, dbPath, turnstore.Schema(), operation.Schema(), schedule.Schema())
+	db, err := dbsqlite.Open(ctx, dbPath, dbsqlite.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	store, err := schedule.NewSQLiteStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	job := schedule.Job{
+		ID: "job_sv_confirm", Name: "Refresh", CronExpression: "0 7 * * *", Prompt: "Refresh saved view sv_confirm",
+		OriginChannel: "app", OriginDestination: "app",
+		OverlapPolicy: schedule.OverlapSkip, State: schedule.JobNeedsCheck, Version: 1, CreatedAt: now, UpdatedAt: now,
+		WhenJSON: `{"kind":"daily","times":["07:00"]}`, Access: schedule.AccessLook, Tell: schedule.TellMatters,
+		Places: []string{"app"}, Mode: schedule.JobModeRun, SavedViewID: "sv_confirm", Context: schedule.ContextFull,
+	}
+	if err := store.InsertJob(ctx, &job); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ConfirmSavedViewJob(ctx, "sv_confirm", now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := store.JobBySavedViewID(ctx, "sv_confirm")
+	if err != nil || !found || got.State != schedule.JobActive || got.Tainted {
+		t.Fatalf("job after confirm = state %q tainted %v found %v err %v", got.State, got.Tainted, found, err)
+	}
+}

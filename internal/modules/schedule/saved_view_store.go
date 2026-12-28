@@ -155,7 +155,7 @@ func (s *SQLiteStore) ConfirmSavedViewJob(ctx context.Context, savedViewID strin
 	}
 	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		UPDATE scheduled_job
-		SET state = ?, tainted = 0, taint_source = '', version = version + 1, updated_at = ?
+		SET state = ?, tainted = 0, taint_source = NULL, version = version + 1, updated_at = ?
 		WHERE saved_view_id = ? AND state = ?`,
 		JobActive, sqlite.FormatTime(now.UTC()), strings.TrimSpace(savedViewID), JobNeedsCheck,
 	); err != nil {

@@ -288,7 +288,6 @@ func exportBlueprintPNG(view *SavedViewSummary, bp *A2UIBlueprint) ([]byte, erro
 	for i := range blocks {
 		blk := &blocks[i]
 		if y >= imgH-60 {
-			drawText(canvas, smallFace, marginX, imgH-24, "The rest does not fit in one picture. Save as PDF to get all of it.", muted)
 			break
 		}
 		switch blk.kind {
@@ -358,6 +357,12 @@ func exportBlueprintPNG(view *SavedViewSummary, bp *A2UIBlueprint) ([]byte, erro
 			drawHLine(canvas, imgW-marginX, y+8, border)
 			y += 24
 		}
+	}
+
+	// Anything that did not fit is said, whatever kind of block it was.
+	if estH > maxH {
+		fillRect(canvas, image.Rect(0, imgH-44, imgW, imgH), bg)
+		drawText(canvas, smallFace, marginX, imgH-18, "The rest does not fit in one picture. Save as PDF to get all of it.", muted)
 	}
 
 	var buf bytes.Buffer
