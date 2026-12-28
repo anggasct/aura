@@ -627,4 +627,222 @@ func TestCrossStartSerializationPromotedRightsAndFailClosedActed(t *testing.T) {
 	if tools.IsChangingTool(&tools.Definition{Name: "read_file"}) {
 		t.Fatal("expected read-only tool not to be changing")
 	}
+
+	mergedRelief := mergeAgentToolRestriction(nil, &turn.ToolRestriction{
+		AccessLook:                true,
+		DisableBoundedQueryRelief: true,
+		DenyAutomationMutations:   true,
+	}, true)
+	if !mergedRelief.DisableBoundedQueryRelief || !mergedRelief.AccessLook || mergedRelief.Allowed != nil {
+		t.Fatalf("mergeAgentToolRestriction dropped DisableBoundedQueryRelief: %+v", mergedRelief)
+	}
+}
+
+type restrictionCaptureBroker struct {
+	sinkBroker
+	mu           sync.Mutex
+	restrictions []*turn.ToolRestriction
+}
+
+func (b *restrictionCaptureBroker) Execute(ctx context.Context, request *toolbroker.ToolRequest) (toolbroker.ToolResult, error) {
+	b.mu.Lock()
+	b.restrictions = append(b.restrictions, turn.ToolRestrictionFrom(ctx))
+	b.mu.Unlock()
+	return b.sinkBroker.Execute(ctx, request)
+}
+
+func TestToolStepRunnerEnforcesSavedRoutineLookAndAsk(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	db := newTestDB(t)
+	store := mustNewStore(t, db)
+	reg, err := buildTestRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker := &restrictionCaptureBroker{
+		sinkBroker: sinkBroker{
+			definitions: map[string]tools.Definition{
+				"read_file":  {Name: "read_file", Version: tools.Version, Risk: tools.RiskRead},
+				"write_file": {Name: "write_file", Version: tools.Version, Risk: tools.RiskChange, Effectful: true},
+			},
+		},
+	}
+	toolRunner, err := NewToolStepRunner(&ToolStepRunnerDeps{
+		Broker:   broker,
+		Sessions: ownerRunSession{},
+		Registry: reg,
+		Runs:     store,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := durablesqlite.New(durablesqlite.HostOptions(db, slog.New(slog.DiscardHandler), 10*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	interp := mustNewInterpreter(t, store, rt, &Options{
+		Driver:     DriverSerial,
+		Tools:      toolRunner,
+		AgentSteps: &fakeAgentRunner{},
+	})
+	deps := &ValidationDeps{
+		Agents:         reg,
+		KnownTools:     []string{"read_file", "write_file"},
+		EffectfulTools: []string{"write_file"},
+		CheckToolCall:  func(string, json.RawMessage) error { return nil },
+		StepAllowed:    func(string, principal.Class, string) (bool, bool) { return true, true },
+	}
+	interp.setDeps(deps)
+
+	now := time.Now().UTC()
+	if err := turnstore.NewTurnStore(db).CreateSession(ctx, &turn.Session{
+		ID: "sess-tool-routine", OwnerID: principal.OwnerID, AgentID: "main", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	readSpec := &Spec{
+		ID:      "prop_read_tool",
+		Goal:    "Read a file via saved routine",
+		Version: 1,
+		Source:  SourceGenerated,
+		Steps: []StepSpec{
+			{ID: "read", Timeout: time.Minute, Executor: ExecutorSpec{Kind: KindTool, ToolID: strPtr("read_file"), ToolArgs: json.RawMessage(`{"path":"a.txt"}`)}},
+		},
+	}
+	pRead := &Proposal{
+		ID:          "prop_read_1",
+		AgentID:     "main",
+		PrincipalID: principal.OwnerID,
+		SessionID:   "sess-tool-routine",
+		Spec:        readSpec,
+		PlanText:    "1. read",
+		Digest:      "digest-read-1",
+		Status:      ProposalProposed,
+		CreatedAt:   now,
+	}
+	if err := store.CreateProposal(ctx, pRead); err != nil {
+		t.Fatal(err)
+	}
+	savedRead, err := interp.SaveProposalAsRoutine(ctx, pRead.ID, "Read Saved Routine", pRead.Digest)
+	if err != nil {
+		t.Fatalf("SaveProposalAsRoutine read: %v", err)
+	}
+	readApproval, err := store.Approval(ctx, savedRead.ID, savedRead.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readRun, err := interp.Start(ctx, savedRead.ID, &RunInput{Objective: "read"}, ownerOrigin())
+	if err != nil {
+		t.Fatalf("Start read routine: %v", err)
+	}
+	readDigest, err := Digest(savedRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readCallCtx := WithStepCall(ctx, &StepCall{
+		RunID:             readRun.ID,
+		StepID:            "read",
+		Origin:            readRun.Origin,
+		DefinitionID:      savedRead.ID,
+		DefinitionVersion: savedRead.Version,
+		DefinitionDigest:  readDigest,
+		Approval:          *readApproval,
+	})
+	if _, err := toolRunner.Invoke(readCallCtx, "read_file", json.RawMessage(`{"path":"a.txt"}`)); err != nil {
+		t.Fatalf("read_file under access=look saved routine must succeed, got %v", err)
+	}
+
+	writeSpec := &Spec{
+		ID:      "prop_write_tool",
+		Goal:    "Write a file via saved routine",
+		Version: 1,
+		Source:  SourceGenerated,
+		Steps: []StepSpec{
+			{ID: "gate", Executor: ExecutorSpec{Kind: KindApproval}},
+			{ID: "write", DependsOn: []string{"gate"}, Timeout: time.Minute, Executor: ExecutorSpec{Kind: KindTool, ToolID: strPtr("write_file"), ToolArgs: json.RawMessage(`{"path":"a.txt","content":"hi"}`)}},
+		},
+	}
+	pWrite := &Proposal{
+		ID:          "prop_write_1",
+		AgentID:     "main",
+		PrincipalID: principal.OwnerID,
+		SessionID:   "sess-tool-routine",
+		Spec:        writeSpec,
+		PlanText:    "1. write",
+		Digest:      "digest-write-1",
+		Status:      ProposalProposed,
+		CreatedAt:   now,
+	}
+	if err := store.CreateProposal(ctx, pWrite); err != nil {
+		t.Fatal(err)
+	}
+	savedWrite, err := interp.SaveProposalAsRoutine(ctx, pWrite.ID, "Write Saved Routine", pWrite.Digest)
+	if err != nil {
+		t.Fatalf("SaveProposalAsRoutine write: %v", err)
+	}
+	writeApproval, err := store.Approval(ctx, savedWrite.ID, savedWrite.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeDigest, err := Digest(savedWrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeRunLook, err := interp.Start(ctx, savedWrite.ID, &RunInput{Objective: "write under look"}, ownerOrigin())
+	if err != nil {
+		t.Fatalf("Start write routine under look: %v", err)
+	}
+	lookCallCtx := WithStepCall(ctx, &StepCall{
+		RunID:             writeRunLook.ID,
+		StepID:            "write",
+		Origin:            writeRunLook.Origin,
+		DefinitionID:      savedWrite.ID,
+		DefinitionVersion: savedWrite.Version,
+		DefinitionDigest:  writeDigest,
+		Approval:          *writeApproval,
+	})
+	if _, err := toolRunner.Invoke(lookCallCtx, "write_file", json.RawMessage(`{"path":"a.txt","content":"hi"}`)); !fault.HasCode(err, ErrorCodeCapabilityExceeded) {
+		t.Fatalf("write_file under access=look err = %v, want %s", err, ErrorCodeCapabilityExceeded)
+	}
+	_ = interp.Cancel(ctx, writeRunLook.ID)
+
+	if err := store.UpsertRoutineMeta(ctx, &RoutineMeta{
+		DefinitionID: savedWrite.ID,
+		Access:       "ask",
+		Tell:         "matters",
+		Places:       []string{"app"},
+		Context:      "full",
+		Version:      2,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeRunAsk, err := interp.Start(ctx, savedWrite.ID, &RunInput{Objective: "write under ask"}, ownerOrigin())
+	if err != nil {
+		t.Fatalf("Start write routine under ask: %v", err)
+	}
+	askCallCtx := WithStepCall(ctx, &StepCall{
+		RunID:             writeRunAsk.ID,
+		StepID:            "write",
+		Origin:            writeRunAsk.Origin,
+		DefinitionID:      savedWrite.ID,
+		DefinitionVersion: savedWrite.Version,
+		DefinitionDigest:  writeDigest,
+		Approval:          *writeApproval,
+	})
+	resAsk, err := toolRunner.Invoke(askCallCtx, "write_file", json.RawMessage(`{"path":"a.txt","content":"hi"}`))
+	if err != nil {
+		t.Fatalf("write_file under access=ask must succeed, got %v", err)
+	}
+	if !resAsk.Acted {
+		t.Fatal("write_file under access=ask must set Acted=true")
+	}
+	broker.mu.Lock()
+	gotRestrictions := append([]*turn.ToolRestriction(nil), broker.restrictions...)
+	broker.mu.Unlock()
+	if len(gotRestrictions) != 2 || gotRestrictions[0] == nil || !gotRestrictions[0].AccessLook || gotRestrictions[1] == nil || !gotRestrictions[1].AccessAsk {
+		t.Fatalf("broker did not receive expected ToolRestrictions in ctx: %+v", gotRestrictions)
+	}
 }

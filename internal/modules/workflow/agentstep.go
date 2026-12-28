@@ -299,20 +299,11 @@ func mergeAgentToolRestriction(stepTools []string, constraints *turn.ToolRestric
 	default:
 		allowed = []string{}
 	}
-	return &turn.ToolRestriction{
-		Allowed:                 allowed,
-		AllowedRecipients:       slices.Clone(constraints.AllowedRecipients),
-		AllowedDomains:          slices.Clone(constraints.AllowedDomains),
-		DenyDestructive:         constraints.DenyDestructive,
-		DenyTrustGrant:          constraints.DenyTrustGrant,
-		AccessLook:              constraints.AccessLook,
-		AccessAsk:               constraints.AccessAsk,
-		AllowReadOnlyExec:       constraints.AllowReadOnlyExec,
-		DryRunCapture:           constraints.DryRunCapture,
-		DenyAutomationMutations: constraints.DenyAutomationMutations,
-		ParkedWaitUntil:         constraints.ParkedWaitUntil,
-		MaxParkedRunsPerOwner:   constraints.MaxParkedRunsPerOwner,
-	}
+	cp := *constraints
+	cp.Allowed = allowed
+	cp.AllowedRecipients = slices.Clone(constraints.AllowedRecipients)
+	cp.AllowedDomains = slices.Clone(constraints.AllowedDomains)
+	return &cp
 }
 
 func agentTurnRequest(ctx context.Context, attempt *agentAttempt, text string) *turn.TurnRequest {

@@ -256,8 +256,13 @@ func (r *ToolStepRunner) prepare(ctx context.Context, call *StepCall, toolID str
 		return nil, codedError(ErrorCodeCapabilityExceeded, "tool "+toolID+" is an operation tool and cannot run as a workflow step")
 	}
 	if call.Origin.ToolConstraints != nil {
-		if !slices.Contains(call.Origin.ToolConstraints.Allowed, toolID) {
+		if (call.Origin.ToolConstraints.HasAllowedWhitelist() || call.Origin.GoalID != "") && !slices.Contains(call.Origin.ToolConstraints.Allowed, toolID) {
 			return nil, codedError(ErrorCodeCapabilityExceeded, "tool "+toolID+" is outside the goal envelope")
+		}
+		if call.Origin.ToolConstraints.AccessLook && !call.Origin.ToolConstraints.DryRunCapture {
+			if allowed, reason := tools.LookAllowed(&definition, call.Origin.ToolConstraints.AllowReadOnlyExec); !allowed {
+				return nil, codedError(ErrorCodeCapabilityExceeded, "tool "+toolID+" is not permitted in look mode: "+reason)
+			}
 		}
 		if call.Origin.ToolConstraints.DenyDestructive && definition.Risk == tools.RiskDestructive {
 			return nil, codedError(ErrorCodeCapabilityExceeded, "destructive tool "+toolID+" is denied by the goal envelope")
@@ -349,8 +354,11 @@ func (r *ToolStepRunner) Invoke(ctx context.Context, toolID string, args json.Ra
 	if err != nil {
 		return ToolStepResult{}, r.refused(ctx, &call, toolID, err)
 	}
-	if call.Origin.ToolConstraints != nil && len(call.Origin.ToolConstraints.AllowedDomains) > 0 {
-		ctx = turn.WithAllowedDomains(ctx, call.Origin.ToolConstraints.AllowedDomains)
+	if call.Origin.ToolConstraints != nil {
+		ctx = turn.WithToolRestriction(ctx, call.Origin.ToolConstraints)
+		if len(call.Origin.ToolConstraints.AllowedDomains) > 0 {
+			ctx = turn.WithAllowedDomains(ctx, call.Origin.ToolConstraints.AllowedDomains)
+		}
 	}
 	result, err := r.execute(ctx, request)
 	definition, found := r.broker.Definition(toolID, tools.Version)
