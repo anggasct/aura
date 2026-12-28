@@ -58,6 +58,7 @@ type ViewPendingProposal struct {
 	ProposedAt  time.Time       `json:"proposed_at"`
 	Tainted     bool            `json:"tainted,omitempty"`
 	TaintSource string          `json:"taint_source,omitempty"`
+	Instruction string          `json:"instruction,omitempty"`
 }
 
 type SavedViewSummary struct {

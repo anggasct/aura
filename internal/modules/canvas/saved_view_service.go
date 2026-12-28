@@ -1112,6 +1112,10 @@ func (s *Service) handleRenewalFailure(ctx context.Context, locked *SavedViewRec
 }
 
 func (s *Service) pauseForBudget(ctx context.Context, rec *SavedViewRecord) error {
+	// Pausing again would forget whether the limit or the owner switched the refresh off.
+	if rec.State == SavedViewStatePausedBudget {
+		return nil
+	}
 	code := string(ErrorCodeViewPausedBudget)
 	if s.schedules != nil {
 		if sched, sErr := s.schedules.GetViewSchedule(ctx, rec.ID); sErr == nil && (sched == nil || !sched.Enabled) {
@@ -1262,6 +1266,7 @@ func (s *Service) CommitRefresh(ctx context.Context, in *CommitRefreshInput) (Co
 			ProposedAt:  now,
 			Tainted:     rec.Tainted || in.Tainted,
 			TaintSource: cmp.Or(strings.TrimSpace(in.TaintSrc), rec.TaintSource),
+			Instruction: change.instruction,
 		}
 		updated, pErr := s.store.StorePendingProposal(ctx, rec.ID, prop, now)
 		if pErr != nil {
@@ -1358,6 +1363,11 @@ func (s *Service) AcceptProposal(ctx context.Context, ownerID, viewID string) (S
 	updated, err := s.store.CommitSavedViewVersion(ctx, rec.ID, &ver, s.cfg.MaxVersionsPerView, true, nil, formatTime(now), now)
 	if err != nil {
 		return SavedViewDetail{}, err
+	}
+	if prop.Instruction != "" {
+		if err := s.rememberChange(ctx, &updated, prop.Instruction); err != nil {
+			return SavedViewDetail{}, err
+		}
 	}
 	s.BroadcastViewUpdated(ctx, &updated)
 	return s.GetView(ctx, ownerID, rec.ID)
