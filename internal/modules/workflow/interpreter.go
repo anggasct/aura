@@ -156,6 +156,10 @@ func (i *Interpreter) handlerFor(driver Driver) durable.Handler {
 	return i.HandleSerial
 }
 
+func shouldSerializeDefinition(origin *RunOrigin) bool {
+	return origin != nil && origin.PrincipalClass == string(principal.ClassOwner)
+}
+
 func (i *Interpreter) acquireDefGate(ctx context.Context, defID string) (func(), error) {
 	if i == nil {
 		return nil, codedError(ErrorCodeInvalidArgument, "workflow interpreter must not be nil")
@@ -665,12 +669,14 @@ func (i *Interpreter) start(ctx context.Context, req *startRequest) (*RunSummary
 				return nil
 			}
 		}
-		_, suspendedCount, queuedCount, cerr := i.store.ActiveRunCountsForDefinition(txCtx, compiled.spec.ID)
-		if cerr != nil {
-			return cerr
-		}
-		if suspendedCount > 0 && queuedCount >= 1 {
-			return codedError(ErrorCodeSkippedOverlap, "a start is already queued behind a suspended run for "+compiled.spec.ID)
+		if shouldSerializeDefinition(runOrigin) {
+			_, suspendedCount, queuedCount, cerr := i.store.ActiveRunCountsForDefinition(txCtx, compiled.spec.ID)
+			if cerr != nil {
+				return cerr
+			}
+			if suspendedCount > 0 && queuedCount >= 1 {
+				return codedError(ErrorCodeSkippedOverlap, "a start is already queued behind a suspended run for "+compiled.spec.ID)
+			}
 		}
 		created, err := i.store.createRun(txCtx, &runCreate{Spec: compiled.spec, Input: req.input, Origin: runOrigin, DurableKey: req.durableKey, ClaimProposalID: claim})
 		if err != nil {
@@ -775,7 +781,7 @@ func (i *Interpreter) handleInvocation(ctx context.Context, inv durable.Invocati
 	if err != nil {
 		return err
 	}
-	if summary.ParentRunID == "" {
+	if summary.ParentRunID == "" && shouldSerializeDefinition(&summary.Origin) {
 		releaseGate, gerr := i.acquireDefGate(ctx, summary.DefinitionID)
 		if gerr != nil {
 			if durable.Preempted(ctx) {

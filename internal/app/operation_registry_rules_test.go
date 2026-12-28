@@ -1874,6 +1874,7 @@ var registrySampleInput = map[string]string{
 	"aura_cron_run_now":                  `{"id":"job-1"}`,
 	"aura_cron_runs":                     `{"id":"job-1"}`,
 	"aura_cron_update":                   `{"id":"job-1","version":1,"name":"updated"}`,
+	"aura_automation_starts_set":         `{"id":"job-1","version":1,"starts":[{"kind":"time","when":{"kind":"daily","times":["08:00"]}}]}`,
 	"aura_reminder_add":                  `{"text":"Take medicine","when":{"kind":"once","in_minutes":10}}`,
 	"aura_effects_list":                  `{}`,
 	"aura_nodes_calendar_write":          `{"mode":"create","title":"Dentist","start_at":"2026-12-20T10:00:00Z","end_at":"2026-12-20T11:00:00Z"}`,
@@ -2214,7 +2215,7 @@ func TestEveryPrivilegedOperationAlwaysAsksTheOwner(t *testing.T) {
 					if i > 0 && name == "aura_purchases_dispute_submit" {
 						_, _ = rig.DB.ExecContext(t.Context(), `UPDATE purchase_dispute SET status = 'draft' WHERE id = 'dsp_rules_1'`)
 					}
-					if i > 0 && name == "aura_cron_update" {
+					if i > 0 && (name == "aura_cron_update" || name == "aura_automation_starts_set") {
 						_, _ = rig.DB.ExecContext(t.Context(), `UPDATE scheduled_job SET version = 1, state = 'active' WHERE id = 'job-1'`)
 					}
 					request := rig.request(name, input)

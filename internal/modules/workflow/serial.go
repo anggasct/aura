@@ -102,7 +102,7 @@ func (i *Interpreter) driveSerial(ctx context.Context, inv durable.Invocation, r
 	if err != nil {
 		return "", err
 	}
-	if summary.ParentRunID == "" {
+	if summary.ParentRunID == "" && shouldSerializeDefinition(&summary.Origin) {
 		releaseGate, gerr := i.acquireDefGate(ctx, summary.DefinitionID)
 		if gerr != nil {
 			if durable.Preempted(ctx) {
