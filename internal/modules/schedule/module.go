@@ -41,6 +41,7 @@ type ModuleDeps struct {
 	Privacy         PrivacyContextChecker
 	ChannelAliases  ChannelAliasResolver
 	WorkflowChecker WorkflowChecker
+	Routines        RoutinePort
 	WebTools        WebToolsOffered
 	Owner           OwnerDestination
 	LeaderGate      durable.LeaderGate
@@ -122,6 +123,7 @@ func New(deps *ModuleDeps) (*Module, error) {
 		Starter:         deps.Starter,
 		Turns:           deps.Turns,
 		WorkflowChecker: deps.WorkflowChecker,
+		Routines:        deps.Routines,
 		WebTools:        deps.WebTools,
 		Owner:           deps.Owner,
 		ChannelAliases:  deps.ChannelAliases,

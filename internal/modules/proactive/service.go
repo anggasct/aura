@@ -22,6 +22,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/usage"
+	"github.com/anggasct/aura/internal/platform/wallclock"
 )
 
 const (
@@ -380,6 +381,7 @@ type AddTriggerInput struct {
 	Condition       Condition `json:"condition"`
 	Priority        string    `json:"priority"`
 	ScheduleExpr    string    `json:"schedule_expr"`
+	WhenJSON        string    `json:"when_json,omitempty"`
 	FireAt          string    `json:"fire_at"`
 	ExpiresAt       string    `json:"expires_at"`
 	CooldownSeconds int64     `json:"cooldown_seconds"`
@@ -441,11 +443,26 @@ func (s *Service) AddTrigger(ctx context.Context, in *AddTriggerInput) (*Trigger
 		}
 		fireAt = parsed.UTC()
 	}
-	if kind == TriggerKindOneOff && fireAt.IsZero() && len(in.Condition.Predicates) == 0 && strings.TrimSpace(in.Condition.JudgePrompt) == "" {
-		return nil, errorf(ErrorCodeInvalidArgument, "one_off trigger requires fire_at or a condition")
+	if kind == TriggerKindOneOff && fireAt.IsZero() && strings.TrimSpace(in.WhenJSON) == "" && len(in.Condition.Predicates) == 0 && strings.TrimSpace(in.Condition.JudgePrompt) == "" {
+		return nil, errorf(ErrorCodeInvalidArgument, "one_off trigger requires fire_at, when_json, or a condition")
 	}
 	scheduleExpr := strings.TrimSpace(in.ScheduleExpr)
-	if kind == TriggerKindRecurring {
+	whenJSON := strings.TrimSpace(in.WhenJSON)
+	if whenJSON != "" {
+		st, _ := s.loadState(ctx)
+		loc := time.UTC
+		if st != nil && st.Timezone != "" {
+			if parsedLoc, lerr := time.LoadLocation(st.Timezone); lerr == nil && parsedLoc != nil {
+				loc = parsedLoc
+			}
+		}
+		canonical, _, werr := wallclock.ValidateCheckCadenceJSON(whenJSON, s.now(), loc)
+		if werr != nil {
+			return nil, wrapError(ErrorCodeInvalidArgument, "invalid trigger when_json", werr)
+		}
+		whenJSON = canonical
+	}
+	if kind == TriggerKindRecurring && whenJSON == "" {
 		if err := validateRecurringExpr(scheduleExpr); err != nil {
 			return nil, err
 		}
@@ -475,6 +492,7 @@ func (s *Service) AddTrigger(ctx context.Context, in *AddTriggerInput) (*Trigger
 		Condition:       in.Condition,
 		Priority:        priority,
 		ScheduleExpr:    scheduleExpr,
+		WhenJSON:        whenJSON,
 		FireAt:          fireAt,
 		ExpiresAt:       expiresAt,
 		CooldownSeconds: in.CooldownSeconds,
@@ -654,6 +672,29 @@ func (s *Service) ResumeTriggersByConsumer(ctx context.Context, consumerRef stri
 
 func (s *Service) DeleteTriggersByConsumer(ctx context.Context, consumerRef string) error {
 	return s.store.DeleteTriggersByConsumer(ctx, consumerRef, s.now())
+}
+
+func (s *Service) UpdateTriggersWhenByConsumer(ctx context.Context, consumerRef, whenJSON string) error {
+	trimmed := strings.TrimSpace(whenJSON)
+	if trimmed == "" {
+		return errorf(ErrorCodeInvalidArgument, "when_json must not be empty")
+	}
+	st, _ := s.loadState(ctx)
+	loc := time.UTC
+	if st != nil && st.Timezone != "" {
+		if parsedLoc, lerr := time.LoadLocation(st.Timezone); lerr == nil && parsedLoc != nil {
+			loc = parsedLoc
+		}
+	}
+	canonical, _, err := wallclock.ValidateCheckCadenceJSON(trimmed, s.now(), loc)
+	if err != nil {
+		return wrapError(ErrorCodeInvalidArgument, "invalid check cadence", err)
+	}
+	return s.store.UpdateTriggersWhenByConsumer(ctx, consumerRef, canonical, s.now())
+}
+
+func (s *Service) ListTriggersByConsumer(ctx context.Context, consumerRef string) ([]Trigger, error) {
+	return s.store.ListTriggersByConsumer(ctx, consumerRef)
 }
 
 func (s *Service) leaderAllowed(ctx context.Context) (bool, error) {
@@ -1306,13 +1347,22 @@ func (s *Service) evaluateTriggersWithHandoffs(ctx context.Context, st *State, t
 }
 
 func (s *Service) evaluateSingleTrigger(ctx context.Context, st *State, tr *Trigger, obs []Observation, now time.Time, loc *time.Location) (matched bool, matchedObs *Observation, budgetPaused bool, err error) {
+	if tr.WhenJSON != "" {
+		due := wallclock.IsCadenceDue(tr.WhenJSON, loc, tr.LastFiredAt, tr.CreatedAt, now)
+		if !due {
+			return false, nil, false, nil
+		}
+		if (tr.Kind == TriggerKindRecurring || tr.Kind == TriggerKindOneOff) && len(tr.Condition.Predicates) == 0 && strings.TrimSpace(tr.Condition.JudgePrompt) == "" {
+			return true, nil, false, nil
+		}
+	}
 	if tr.Kind == TriggerKindOneOff && !tr.FireAt.IsZero() && len(tr.Condition.Predicates) == 0 && strings.TrimSpace(tr.Condition.JudgePrompt) == "" {
 		return !now.Before(tr.FireAt), nil, false, nil
 	}
-	if tr.Kind == TriggerKindRecurring && len(tr.Condition.Predicates) == 0 && strings.TrimSpace(tr.Condition.JudgePrompt) == "" {
+	if tr.WhenJSON == "" && tr.Kind == TriggerKindRecurring && len(tr.Condition.Predicates) == 0 && strings.TrimSpace(tr.Condition.JudgePrompt) == "" {
 		return isRecurringDue(tr.ScheduleExpr, tr.LastFiredAt, now, loc), nil, false, nil
 	}
-	if tr.Kind == TriggerKindRecurring && tr.ScheduleExpr != "" && !isRecurringDue(tr.ScheduleExpr, tr.LastFiredAt, now, loc) {
+	if tr.WhenJSON == "" && tr.Kind == TriggerKindRecurring && tr.ScheduleExpr != "" && !isRecurringDue(tr.ScheduleExpr, tr.LastFiredAt, now, loc) {
 		return false, nil, false, nil
 	}
 

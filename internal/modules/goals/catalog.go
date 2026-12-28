@@ -19,6 +19,7 @@ const (
 	operationResume  = "goals.resume"
 	operationCancel  = "goals.cancel"
 	operationCheck   = "goals.check"
+	operationAnswer  = "goals.answer"
 
 	defaultListLimit = "50"
 	maxListLimit     = 200
@@ -29,7 +30,7 @@ func intPtr(v int64) *int64 {
 }
 
 func planStepsSchema() json.RawMessage {
-	return json.RawMessage(`{"type":"array","description":"Ordered plan steps.","items":{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":256},"details":{"type":"string","maxLength":1024},"slot":{"type":"string","maxLength":64}},"required":["title"],"additionalProperties":false}}`)
+	return json.RawMessage(`{"type":"array","description":"Ordered plan steps.","items":{"type":"object","properties":{"id":{"type":"string","maxLength":64},"title":{"type":"string","minLength":1,"maxLength":256},"details":{"type":"string","maxLength":1024},"slot":{"type":"string","maxLength":64},"state":{"type":"string","enum":["waiting","active","done","skipped"]},"result":{"type":"string","maxLength":160}},"required":["title"],"additionalProperties":false}}`)
 }
 
 func planWorkflowsSchema() json.RawMessage {
@@ -37,7 +38,11 @@ func planWorkflowsSchema() json.RawMessage {
 }
 
 func planWatchersSchema() json.RawMessage {
-	return json.RawMessage(`{"type":"array","description":"Condition watchers armed as handoff triggers for this plan.","items":{"type":"object","properties":{"key":{"type":"string","minLength":1,"maxLength":64},"name":{"type":"string","maxLength":128},"kind":{"type":"string","enum":["conditional","one_off","recurring"]},"source":{"type":"string","maxLength":64},"condition":{"type":"object"},"priority":{"type":"string","enum":["info","warning","urgent"]},"schedule_expr":{"type":"string","maxLength":64},"fire_at":{"type":"string","maxLength":64},"expires_at":{"type":"string","maxLength":64},"cooldown_seconds":{"type":"integer","minimum":0}},"required":["key","source"],"additionalProperties":false}}`)
+	return json.RawMessage(`{"type":"array","description":"Condition watchers armed as handoff triggers for this plan.","items":{"type":"object","properties":{"key":{"type":"string","minLength":1,"maxLength":64},"name":{"type":"string","maxLength":128},"kind":{"type":"string","enum":["conditional","one_off","recurring"]},"source":{"type":"string","maxLength":64},"condition":{"type":"object"},"priority":{"type":"string","enum":["info","warning","urgent"]},"schedule_expr":{"type":"string","maxLength":64},"when":{"type":"object"},"fire_at":{"type":"string","maxLength":64},"expires_at":{"type":"string","maxLength":64},"cooldown_seconds":{"type":"integer","minimum":0}},"required":["key","source"],"additionalProperties":false}}`)
+}
+
+func checkCadenceWhenSchema() json.RawMessage {
+	return json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string","enum":["once","daily","weekly","monthly","interval"]},"date":{"type":"string","maxLength":10},"time":{"type":"string","maxLength":5},"fire_at_utc":{"type":"string","maxLength":40},"in_minutes":{"type":"integer","minimum":15,"maximum":525600},"times":{"type":"array","items":{"type":"string","maxLength":5},"minItems":1,"maxItems":12},"days":{"type":"array","items":{"type":"string","maxLength":16},"minItems":1,"maxItems":7},"day":{"type":"string","maxLength":8},"every_minutes":{"type":"integer","enum":[15,30,60,120,180,240,360,480,720,1440]},"from":{"type":"string","maxLength":5},"to":{"type":"string","maxLength":5}},"required":["kind"],"additionalProperties":false}`)
 }
 
 func Behaviors() []operation.Behavior {
@@ -58,11 +63,12 @@ func Catalog() operation.Catalog {
 		},
 		Descriptors: []operation.Descriptor{
 			{
-				ID:       operationCreate,
-				Summary:  "Create a new owner goal in draft state",
-				Exposure: operation.ExposureAgent,
-				Risk:     operation.RiskChange,
-				Commit:   operation.CommitTransactional,
+				ID:          operationCreate,
+				Summary:     "Create a new owner goal in draft state",
+				Description: "Creates a lasting owner goal that waits for an external condition or outcome until finished. Decision rule (stop at first yes): (1) told once at a time -> reminder.add or cron.add with once; (2) repeats without end -> cron.add; (3) can be finished now, including code or project work -> do it now or plan_submit; (4) waits for something outside and has a point where it is finished -> goals.create. Never classify code or project work as a goal.",
+				Exposure:    operation.ExposureAgent,
+				Risk:        operation.RiskChange,
+				Commit:      operation.CommitTransactional,
 				Params: []operation.Param{
 					{Name: "title", Kind: operation.KindString, Summary: "short goal title", Required: true, Position: 1, MinLength: 1, MaxLength: maxTitleRunes},
 					{Name: "intent", Kind: operation.KindString, Summary: "desired outcome and success criteria", Required: true, MinLength: 1, MaxLength: maxIntentRunes},
@@ -93,7 +99,7 @@ func Catalog() operation.Catalog {
 				UntrustedOutput: true,
 				Params: []operation.Param{
 					{Name: "status", Kind: operation.KindEnum, Summary: "optional status filter", Enum: []operation.EnumValue{
-						{Value: StatusDraft}, {Value: StatusPendingApproval}, {Value: StatusActive}, {Value: StatusWatching},
+						{Value: StatusDraft}, {Value: StatusPendingApproval}, {Value: StatusActive}, {Value: StatusWatching}, {Value: StatusWaitingAnswer},
 						{Value: StatusPaused}, {Value: StatusPausedBudget}, {Value: StatusPausedDependency},
 						{Value: StatusCompleted}, {Value: StatusExpired}, {Value: StatusCancelled}, {Value: StatusFailed},
 					}},
@@ -155,6 +161,7 @@ func Catalog() operation.Catalog {
 				Params: []operation.Param{
 					{Name: "id", Kind: operation.KindString, Summary: "goal id", Required: true, Position: 1, MinLength: 1, MaxLength: 128},
 					{Name: "summary", Kind: operation.KindString, Summary: "concise plan summary", Required: true, MinLength: 1, MaxLength: maxSummaryRunes},
+					{Name: "deadline", Kind: operation.KindString, Summary: "RFC3339 end date (mandatory if goal has none; at most 1 year ahead)", MaxLength: 64},
 					{Name: "steps", Kind: operation.KindJSON, Summary: "ordered plan steps JSON", Schema: planStepsSchema()},
 					{Name: "workflows", Kind: operation.KindJSON, Summary: "workflow specifications JSON", Schema: planWorkflowsSchema()},
 					{Name: "watchers", Kind: operation.KindJSON, Summary: "watcher specifications JSON", Schema: planWatchersSchema()},
@@ -224,6 +231,7 @@ func Catalog() operation.Catalog {
 					{Name: "resource_keys", Kind: operation.KindStrings, Summary: "replacement resource keys list"},
 					{Name: "dependencies", Kind: operation.KindStrings, Summary: "replacement required dependencies list"},
 					{Name: "lead_time", Kind: operation.KindDuration, Summary: "updated minimum lead time"},
+					{Name: "when", Kind: operation.KindJSON, Summary: "updated check cadence timing object (>= 15m interval)", Schema: checkCadenceWhenSchema()},
 				},
 				Output: operation.Output{
 					Kind: operation.OutputRecord,
@@ -315,6 +323,29 @@ func Catalog() operation.Catalog {
 						{Name: "reconciled_runs"},
 						{Name: "replanned_goals"},
 						{Name: "transitions_applied"},
+					},
+				},
+			},
+			{
+				ID:          operationAnswer,
+				Summary:     "Answer an open question asked by a goal",
+				Description: "Records the owner's answer to an open goal question and triggers a fresh check.",
+				Exposure:    operation.ExposureOwner,
+				Risk:        operation.RiskChange,
+				Commit:      operation.CommitTransactional,
+				Needs:       []string{"durable", "workflows"},
+				Params: []operation.Param{
+					{Name: "goal_id", Kind: operation.KindString, Summary: "goal id", Required: true, Position: 1, MinLength: 1, MaxLength: 128},
+					{Name: "question_id", Kind: operation.KindString, Summary: "open question id", Required: true, Position: 2, MinLength: 1, MaxLength: 128},
+					{Name: "answer", Kind: operation.KindString, Summary: "owner's answer", Required: true, Position: 3, MinLength: 1, MaxLength: 2000},
+				},
+				Output: operation.Output{
+					Kind: operation.OutputRecord,
+					Fields: []operation.OutputField{
+						{Name: "goal_id"},
+						{Name: "question_id"},
+						{Name: "status"},
+						{Name: "answered_at"},
 					},
 				},
 			},

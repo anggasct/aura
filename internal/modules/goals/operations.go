@@ -37,6 +37,7 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: operationResume, Handle: o.resume},
 		{ID: operationCancel, Handle: o.cancel, Preview: o.previewCancel},
 		{ID: operationCheck, Handle: o.check},
+		{ID: operationAnswer, Handle: o.answer},
 	}
 }
 
@@ -236,6 +237,7 @@ func (o *Operations) plan(ctx context.Context, call *operation.Call) (operation.
 	var in struct {
 		ID                string          `json:"id"`
 		Summary           string          `json:"summary"`
+		Deadline          string          `json:"deadline"`
 		Steps             json.RawMessage `json:"steps"`
 		Workflows         json.RawMessage `json:"workflows"`
 		Watchers          json.RawMessage `json:"watchers"`
@@ -271,6 +273,7 @@ func (o *Operations) plan(ctx context.Context, call *operation.Call) (operation.
 		res, perr := o.service.PlanGoal(txCtx, callerFromCall(call), &PlanGoalInput{
 			GoalID:            in.ID,
 			Summary:           in.Summary,
+			Deadline:          in.Deadline,
 			Steps:             steps,
 			Workflows:         workflows,
 			Watchers:          watchers,
@@ -367,16 +370,17 @@ func (o *Operations) approve(ctx context.Context, call *operation.Call) (operati
 
 func (o *Operations) edit(ctx context.Context, call *operation.Call) (operation.Result, error) {
 	var in struct {
-		ID            string    `json:"id"`
-		Title         *string   `json:"title"`
-		Intent        *string   `json:"intent"`
-		Deadline      *string   `json:"deadline"`
-		ClearDeadline bool      `json:"clear_deadline"`
-		BudgetUSD     *string   `json:"budget_usd"`
-		Constraints   *[]string `json:"constraints"`
-		ResourceKeys  *[]string `json:"resource_keys"`
-		Dependencies  *[]string `json:"dependencies"`
-		LeadTime      *string   `json:"lead_time"`
+		ID            string          `json:"id"`
+		Title         *string         `json:"title"`
+		Intent        *string         `json:"intent"`
+		Deadline      *string         `json:"deadline"`
+		ClearDeadline bool            `json:"clear_deadline"`
+		BudgetUSD     *string         `json:"budget_usd"`
+		Constraints   *[]string       `json:"constraints"`
+		ResourceKeys  *[]string       `json:"resource_keys"`
+		Dependencies  *[]string       `json:"dependencies"`
+		LeadTime      *string         `json:"lead_time"`
+		When          json.RawMessage `json:"when"`
 	}
 	if err := call.Decode(&in); err != nil {
 		return operation.Result{}, err
@@ -413,6 +417,10 @@ func (o *Operations) edit(ctx context.Context, call *operation.Call) (operation.
 	if in.Dependencies != nil {
 		editIn.HasDeps = true
 		editIn.Dependencies = *in.Dependencies
+	}
+	if len(bytes.TrimSpace(in.When)) > 0 && string(bytes.TrimSpace(in.When)) != "null" {
+		editIn.HasWhen = true
+		editIn.When = bytes.TrimSpace(in.When)
 	}
 	committed, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
 		res, eerr := o.service.EditGoal(txCtx, callerFromCall(call), editIn)
@@ -556,4 +564,34 @@ func (o *Operations) check(ctx context.Context, call *operation.Call) (operation
 		"replanned_goals":     outcome.ReplannedGoals,
 		"transitions_applied": outcome.TransitionsApplied,
 	})
+}
+
+func (o *Operations) answer(ctx context.Context, call *operation.Call) (operation.Result, error) {
+	var in struct {
+		GoalID     string `json:"goal_id"`
+		QuestionID string `json:"question_id"`
+		Answer     string `json:"answer"`
+	}
+	if err := call.Decode(&in); err != nil {
+		return operation.Result{}, err
+	}
+	if call.Caller.Tainted {
+		return operation.Result{}, moduleFailure(errorf(ErrorCodeGoalForbidden, "outside content cannot answer a goal question"))
+	}
+	committed, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
+		res, aerr := o.service.AnswerGoalQuestion(txCtx, callerFromCall(call), in.GoalID, in.QuestionID, in.Answer, call.Caller.Tainted)
+		if aerr != nil {
+			return operation.Result{}, aerr
+		}
+		return operation.JSONResult(map[string]any{
+			"goal_id":     res.GoalID,
+			"question_id": res.QuestionID,
+			"status":      res.Status,
+			"answered_at": formatTime(res.AnsweredAt),
+		})
+	})
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	return committed, nil
 }

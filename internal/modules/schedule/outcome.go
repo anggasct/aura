@@ -10,10 +10,11 @@ import (
 )
 
 const (
-	outcomeResult     = "result"
-	outcomeOverloaded = "overloaded"
-	outcomeExpired    = "expired"
-	outcomeCancelled  = "cancelled"
+	outcomeResult         = "result"
+	outcomeOverloaded     = "overloaded"
+	outcomeExpired        = "expired"
+	outcomeCancelled      = "cancelled"
+	outcomeSkippedOverlap = "skipped_overlap"
 )
 
 type turnOutcome struct {
@@ -96,8 +97,13 @@ func permanentTurnErrorCode(err error) (string, bool) {
 		default:
 		}
 	}
-	if code, ok := fault.CodeString(err); ok && code == "scope_budget_exhausted" {
-		return string(ErrorCodeCostLimitReached), true
+	if code, ok := fault.CodeString(err); ok {
+		if code == "scope_budget_exhausted" {
+			return string(ErrorCodeCostLimitReached), true
+		}
+		if code == "routine_needs_check" {
+			return code, true
+		}
 	}
 	return "", false
 }

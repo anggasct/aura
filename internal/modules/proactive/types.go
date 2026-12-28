@@ -168,6 +168,7 @@ type Trigger struct {
 	Condition       Condition `json:"condition"`
 	Priority        string    `json:"priority"`
 	ScheduleExpr    string    `json:"schedule_expr,omitempty"`
+	WhenJSON        string    `json:"when_json,omitempty"`
 	FireAt          time.Time `json:"fire_at,omitempty"`
 	ExpiresAt       time.Time `json:"expires_at,omitempty"`
 	CooldownSeconds int64     `json:"cooldown_seconds"`

@@ -21,6 +21,13 @@ func Compile(spec *Spec, deps *ValidationDeps) (*Graph, error) {
 	if err := checkRunAs(spec, deps); err != nil {
 		return nil, err
 	}
+	return BuildGraph(spec)
+}
+
+func BuildGraph(spec *Spec) (*Graph, error) {
+	if spec == nil {
+		return nil, codedError(ErrorCodeSpecInvalid, "spec must not be nil")
+	}
 	byStep := make(map[string]*StepSpec, len(spec.Steps))
 	dependents := make(map[string][]string, len(spec.Steps))
 	indegree := make(map[string]int, len(spec.Steps))

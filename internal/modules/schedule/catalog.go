@@ -277,7 +277,7 @@ func ReminderCatalog() operation.Catalog {
 
 func AutomationCatalog() operation.Catalog {
 	return operation.Catalog{
-		Group: operation.Group{Name: AutomationGroupName, Summary: "Draft automations from plain language"},
+		Group: operation.Group{Name: AutomationGroupName, Summary: "Draft and configure automations from plain language"},
 		Descriptors: []operation.Descriptor{
 			{
 				ID: operationAutoDraft, Summary: "Turn a plain sentence into a structured automation draft", Exposure: operation.ExposureOwner,
@@ -288,6 +288,20 @@ func AutomationCatalog() operation.Catalog {
 				},
 				Output: operation.Output{Kind: operation.OutputRecord, Fields: []operation.OutputField{
 					{Name: "kind"}, {Name: "title"}, {Name: "prompt"}, {Name: "mode"}, {Name: "starts"}, {Name: "steps"}, {Name: "tell"}, {Name: "access"}, {Name: "fallback"}, {Name: "reason"},
+				}},
+			},
+			{
+				ID: operationAutoStartsSet, Summary: "Set one or more starts on an automation", Exposure: operation.ExposureAgent,
+				Risk: operation.RiskChange, Commit: operation.CommitTransactional, Preview: true, Confirmation: operation.ConfirmPreviewUntilApply,
+				Description: "Sets up to 5 starts on an automation (time starts or when-you-ask). Adding a second start or switching to when-you-ask promotes a single-prompt job into a one-step routine while preserving its access, places, taint, and history.",
+				Params: []operation.Param{
+					{Name: "id", Kind: operation.KindString, Summary: "automation or job id", Required: true, Position: 1, MinLength: 1, MaxLength: maxJobIDBytes},
+					{Name: "version", Kind: operation.KindInteger, Summary: "expected version for optimistic locking", Required: true, Minimum: ptr(1)},
+					{Name: "starts", Kind: operation.KindJSON, Summary: "array of up to 5 start specs (kind: time or ask)", Required: true, Schema: json.RawMessage(startsParamSchemaJSON)},
+				},
+				Needs: []string{"durable", "workflows"},
+				Output: operation.Output{Kind: operation.OutputRecord, Fields: []operation.OutputField{
+					{Name: "id"}, {Name: "definition_id"}, {Name: "promoted"}, {Name: "version"}, {Name: "starts_count"},
 				}},
 			},
 		},

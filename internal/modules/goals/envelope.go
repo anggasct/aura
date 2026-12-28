@@ -11,6 +11,7 @@ import (
 
 	auratools "github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
+	"github.com/anggasct/aura/internal/platform/wallclock"
 )
 
 var hardBannedEnvelopeTools = map[string]string{
@@ -389,6 +390,47 @@ func EvaluateEnvelopeExpansion(active *Envelope, proposed *ProposedEnvelope, val
 		return false, reasons
 	}
 	return true, nil
+}
+
+func watcherMinInterval(w *WatcherSpec) (time.Duration, bool) {
+	if w == nil {
+		return 0, false
+	}
+	if len(w.When) > 0 && strings.TrimSpace(string(w.When)) != "" && strings.TrimSpace(string(w.When)) != "null" {
+		if d, err := wallclock.MinIntervalFromWhenJSON(string(w.When)); err == nil && d > 0 {
+			return d, true
+		}
+	}
+	if strings.TrimSpace(w.ScheduleExpr) != "" {
+		return wallclock.MinIntervalFromScheduleExpr(w.ScheduleExpr)
+	}
+	return 0, false
+}
+
+func minIntervalAcrossWatchers(watchers []WatcherSpec) time.Duration {
+	var best time.Duration
+	for i := range watchers {
+		d, ok := watcherMinInterval(&watchers[i])
+		if !ok || d <= 0 {
+			continue
+		}
+		if best == 0 || d < best {
+			best = d
+		}
+	}
+	return best
+}
+
+func EvaluateWatcherCadenceExpansion(activeWatchers, proposedWatchers []WatcherSpec) []string {
+	approvedMin := minIntervalAcrossWatchers(activeWatchers)
+	if approvedMin <= 0 {
+		return nil
+	}
+	proposedMin := minIntervalAcrossWatchers(proposedWatchers)
+	if proposedMin > 0 && proposedMin < approvedMin {
+		return []string{fmt.Sprintf("proposed check cadence (%s) is more frequent than approved cadence (%s)", proposedMin, approvedMin)}
+	}
+	return nil
 }
 
 func isExternalSinkTool(name string, inspector ToolRiskInspector) bool {

@@ -43,6 +43,11 @@ const (
 	ErrorCodeAgentOutputInvalid    ErrorCode = "workflow_agent_output_invalid"
 	ErrorCodeToolUnavailable       ErrorCode = "workflow_tool_unavailable"
 	ErrorCodeUnattendedSink        ErrorCode = "workflow_unattended_sink"
+	ErrorCodeStepAlreadyActed      ErrorCode = "step_already_acted"
+	ErrorCodeRedoLimit             ErrorCode = "redo_limit"
+	ErrorCodeRoutineNeedsCheck     ErrorCode = "routine_needs_check"
+	ErrorCodeSkippedOverlap        ErrorCode = "skipped_overlap"
+	ErrorCodeVersionConflict       ErrorCode = "schedule_changed"
 	ErrorCodeInvalidArgument       ErrorCode = "invalid_argument"
 	ErrorCodeCapabilityUnavailable ErrorCode = "capability_unavailable"
 )

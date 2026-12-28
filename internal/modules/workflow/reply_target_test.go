@@ -40,8 +40,8 @@ func TestStoreRunsOnTheBaselinePlusItsSteps(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if len(versions) != 7 || versions[1] != replyTargetStepVersion || versions[2] != personaPinsStepVersion || versions[3] != stepLabelsStepVersion || versions[4] != goalWorkflowStepVersion || versions[5] != selfImproveWorkflowStepVersion || versions[6] != botVersionOriginStepVersion {
-		t.Fatalf("workflow ledger versions = %v, want its baseline then %d, %d, %d, %d, %d and %d", versions, replyTargetStepVersion, personaPinsStepVersion, stepLabelsStepVersion, goalWorkflowStepVersion, selfImproveWorkflowStepVersion, botVersionOriginStepVersion)
+	if len(versions) != 8 || versions[1] != replyTargetStepVersion || versions[2] != personaPinsStepVersion || versions[3] != stepLabelsStepVersion || versions[4] != goalWorkflowStepVersion || versions[5] != selfImproveWorkflowStepVersion || versions[6] != botVersionOriginStepVersion || versions[7] != routineMetaWorkflowStepVersion {
+		t.Fatalf("workflow ledger versions = %v, want its baseline then %d, %d, %d, %d, %d, %d and %d", versions, replyTargetStepVersion, personaPinsStepVersion, stepLabelsStepVersion, goalWorkflowStepVersion, selfImproveWorkflowStepVersion, botVersionOriginStepVersion, routineMetaWorkflowStepVersion)
 	}
 
 	store, spec := replyTargetFixture(t)

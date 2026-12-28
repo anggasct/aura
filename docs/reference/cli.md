@@ -78,8 +78,8 @@ These flags work with any `aura` command:
 | `aura handoff` | Inspect, reply to, and release handed-off conversations |
 | `aura plan` | Control Plan Mode (plan first, then approve, then execute) |
 | `aura todo` | Inspect or clear the current chat's todo checklist |
-| `aura goals` | Manage long-running personal goals and permission envelopes |
-| `aura workflow` | Validate, start, monitor, approve, and cancel multi-step workflows |
+| `aura goals` | `create`, `plan`, `approve`, `answer`, `check`, `edit`, `list`, `show`, `pause`, `resume`, `cancel` — manage long-running personal goals, check cadences, owner questions, and permission envelopes |
+| `aura workflow` | `validate`, `start`, `runs`, `inspect`, `approve` (`continue`/`redo`/`stop`), `signal`, `cancel`, `definitions`, `proposal`, `proposals`, `save-proposal`, `save-routine` — manage multi-step workflows and versioned saved routines |
 | `aura skills` | Inspect, review, and approve reusable skills |
 | `aura federation` | Manage connected Agent-to-Agent peers (`peers-add`, `peers-approve`, `peers-revoke`, `peers-list`), advanced custom scopes, and delegated tasks (`tasks-list`, `tasks-cancel`) |
 
@@ -125,7 +125,7 @@ These flags work with any `aura` command:
 | --- | --- |
 | `aura cron` | `add`, `update`, `test`, `confirm`, `delete`, `list`, `pause`, `resume`, `run-now`, `runs` — manage scheduled automations and dry-run tests |
 | `aura reminder` | `add` — create one-time or recurring zero-AI reminders |
-| `aura automation` | `draft` — draft a schedule or reminder from a plain-language sentence |
+| `aura automation` | `draft`, `starts set` — draft a schedule/reminder from plain language or update an automation's starts (up to 5 time starts or on-demand) |
 | `aura proactive` | Manage proactive background checks, briefs, and triggers |
 | `aura broadcast` | Inspect and send owner notifications |
 | `aura models` | Inspect active model routes and provider health status |

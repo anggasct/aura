@@ -18,14 +18,18 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite"
+	auratools "github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
 	"github.com/anggasct/aura/internal/platform/usage"
+	"github.com/anggasct/aura/internal/platform/wallclock"
 )
 
 const (
 	maxTitleRunes        = 160
 	maxIntentRunes       = 4000
 	maxSummaryRunes      = 2000
+	maxStepResultRunes   = 160
+	maxAnswerRunes       = 2000
 	maxListEntries       = 32
 	maxListEntryRunes    = 256
 	maxDependencies      = 32
@@ -34,6 +38,10 @@ const (
 	maxPlanWatchers      = 16
 	maxPreviewLinesBytes = 820
 )
+
+func maxGoalDeadline(now time.Time) time.Time {
+	return now.UTC().AddDate(1, 0, 0)
+}
 
 type ServiceDeps struct {
 	Config       Config
@@ -246,6 +254,9 @@ func (s *Service) CreateGoal(ctx context.Context, caller *Caller, in *CreateGoal
 		if !deadline.After(now) {
 			return nil, errorf(ErrorCodeGoalInvalid, "deadline must be in the future")
 		}
+		if deadline.After(maxGoalDeadline(now)) {
+			return nil, errorf(ErrorCodeGoalInvalid, "deadline must be at most 1 year ahead")
+		}
 	}
 	if in.LeadTime < 0 {
 		return nil, errorf(ErrorCodeGoalInvalid, "lead_time must not be negative")
@@ -335,6 +346,8 @@ type GoalDetail struct {
 	ActiveEnvelope *Envelope          `json:"active_envelope,omitempty"`
 	LatestPlan     *Plan              `json:"latest_plan,omitempty"`
 	PendingPlan    *Plan              `json:"pending_plan,omitempty"`
+	OpenQuestion   *GoalQuestion      `json:"open_question,omitempty"`
+	Questions      []GoalQuestion     `json:"questions,omitempty"`
 	Runs           []GoalRun          `json:"runs"`
 	Triggers       []GoalTrigger      `json:"triggers"`
 	Events         []GoalEvent        `json:"events"`
@@ -390,6 +403,16 @@ func (s *Service) GetGoal(ctx context.Context, caller *Caller, id string) (*Goal
 		return nil, err
 	}
 	detail.Events = events
+	if openQ, hasOpenQ, qerr := s.store.GetOpenQuestion(ctx, goal.ID); qerr != nil {
+		return nil, qerr
+	} else if hasOpenQ {
+		detail.OpenQuestion = openQ
+	}
+	if qs, qerr := s.store.ListQuestions(ctx, goal.ID); qerr != nil {
+		return nil, qerr
+	} else {
+		detail.Questions = qs
+	}
 	if s.budget != nil {
 		st, berr := s.budget.ScopeStatus(ctx, ScopeKeyForGoal(goal.ID))
 		if berr != nil {
@@ -403,6 +426,7 @@ func (s *Service) GetGoal(ctx context.Context, caller *Caller, id string) (*Goal
 type PlanGoalInput struct {
 	GoalID             string
 	Summary            string
+	Deadline           string
 	Steps              []PlanStep
 	Workflows          []WorkflowSpecRef
 	Watchers           []WatcherSpec
@@ -476,10 +500,36 @@ func (s *Service) PlanGoal(ctx context.Context, caller *Caller, in *PlanGoalInpu
 		workflows[i] = wf
 	}
 
+	now := s.now()
+	var parsedInputDeadline time.Time
+	if raw := strings.TrimSpace(in.Deadline); raw != "" {
+		parsed, derr := time.Parse(time.RFC3339, raw)
+		if derr != nil {
+			return nil, wrapError(ErrorCodeGoalInvalid, "deadline must be RFC3339", derr)
+		}
+		parsedInputDeadline = parsed.UTC()
+		if !parsedInputDeadline.After(now) {
+			return nil, errorf(ErrorCodeGoalInvalid, "deadline must be in the future")
+		}
+		if parsedInputDeadline.After(maxGoalDeadline(now)) {
+			return nil, errorf(ErrorCodeGoalInvalid, "deadline must be at most 1 year ahead")
+		}
+	}
+	effectiveDeadline := goal.DeadlineAt
+	if !parsedInputDeadline.IsZero() {
+		effectiveDeadline = parsedInputDeadline
+	}
+	if effectiveDeadline.IsZero() {
+		return nil, errorf(ErrorCodeGoalInvalid, "goal plan requires an end date (deadline_at, at most 1 year ahead)")
+	}
+	if effectiveDeadline.After(maxGoalDeadline(now)) {
+		return nil, errorf(ErrorCodeGoalInvalid, "goal deadline must be at most 1 year ahead")
+	}
+
 	seenWatchers := make(map[string]struct{}, len(in.Watchers))
 	watchers := make([]WatcherSpec, len(in.Watchers))
 	for i := range in.Watchers {
-		w, werr := normalizeWatcherSpec(&in.Watchers[i], i, seenWatchers)
+		w, werr := normalizeWatcherSpec(&in.Watchers[i], i, seenWatchers, now)
 		if werr != nil {
 			return nil, werr
 		}
@@ -533,7 +583,6 @@ func (s *Service) PlanGoal(ctx context.Context, caller *Caller, in *PlanGoalInpu
 		validations[i] = val
 	}
 
-	now := s.now()
 	planID, err := newID("gpl")
 	if err != nil {
 		return nil, err
@@ -548,7 +597,16 @@ func (s *Service) PlanGoal(ctx context.Context, caller *Caller, in *PlanGoalInpu
 		if IsTerminalStatus(curGoal.Status) {
 			return errorf(ErrorCodeGoalConflict, "cannot plan a %s goal", curGoal.Status)
 		}
-		if !curGoal.DeadlineAt.IsZero() && !now.Before(curGoal.DeadlineAt) {
+		if !parsedInputDeadline.IsZero() {
+			curGoal.DeadlineAt = parsedInputDeadline
+		}
+		if curGoal.DeadlineAt.IsZero() {
+			return errorf(ErrorCodeGoalInvalid, "goal plan requires an end date (deadline_at, at most 1 year ahead)")
+		}
+		if curGoal.DeadlineAt.After(maxGoalDeadline(now)) {
+			return errorf(ErrorCodeGoalInvalid, "goal deadline must be at most 1 year ahead")
+		}
+		if !now.Before(curGoal.DeadlineAt) {
 			return errorf(ErrorCodeGoalConflict, "cannot plan goal %q past its deadline", curGoal.ID)
 		}
 		if in.RequireCAS && (curGoal.Status != in.ExpectStatus || curGoal.ActivePlanRevision != in.ExpectPlanRevision) {
@@ -574,8 +632,32 @@ func (s *Service) PlanGoal(ctx context.Context, caller *Caller, in *PlanGoalInpu
 		if rerr != nil {
 			return rerr
 		}
+		existingTriggers, terr := s.store.ListGoalTriggers(txCtx, curGoal.ID)
+		if terr != nil {
+			return terr
+		}
+		existingQuestions, qerr := s.store.ListQuestions(txCtx, curGoal.ID)
+		if qerr != nil {
+			return qerr
+		}
+		var prevPlan *Plan
+		if curGoal.ActivePlanRevision > 0 {
+			if p, perr := s.store.GetPlan(txCtx, curGoal.ID, curGoal.ActivePlanRevision); perr == nil {
+				prevPlan = p
+			}
+		} else if latest, ok, lerr := s.store.LatestPlan(txCtx, curGoal.ID); lerr == nil && ok {
+			prevPlan = latest
+		}
+		normSteps := normalizeAndClampSteps(in.Steps, prevPlan, existingRuns, existingTriggers, existingQuestions)
+
 		tainted := curGoal.TaintedExternal || in.TaintedSource
 		inside, expansionReasons := EvaluateEnvelopeExpansion(activeEnv, &compiledEnv, validations, len(existingRuns), tainted, s.risk, now)
+		if prevPlan != nil {
+			if cadenceReasons := EvaluateWatcherCadenceExpansion(prevPlan.Watchers, watchers); len(cadenceReasons) > 0 {
+				inside = false
+				expansionReasons = append(expansionReasons, cadenceReasons...)
+			}
+		}
 
 		canAutoApprove := inside && activeEnv != nil && (curGoal.Status == StatusActive || curGoal.Status == StatusWatching)
 		if inside && !canAutoApprove {
@@ -586,8 +668,8 @@ func (s *Service) PlanGoal(ctx context.Context, caller *Caller, in *PlanGoalInpu
 		if nerr != nil {
 			return nerr
 		}
-		digest := ComputePlanDigest(summary, in.Steps, workflows, watchers, &compiledEnv)
-		rendered := RenderPlan(curGoal, rev, summary, in.Steps, workflows, watchers, &compiledEnv, expansionReasons)
+		digest := ComputePlanDigest(summary, normSteps, workflows, watchers, &compiledEnv)
+		rendered := RenderPlan(curGoal, rev, summary, normSteps, workflows, watchers, &compiledEnv, expansionReasons)
 
 		plan := &Plan{
 			ID:               planID,
@@ -595,7 +677,7 @@ func (s *Service) PlanGoal(ctx context.Context, caller *Caller, in *PlanGoalInpu
 			Revision:         rev,
 			Status:           PlanPendingApproval,
 			Summary:          summary,
-			Steps:            slices.Clone(in.Steps),
+			Steps:            normSteps,
 			Workflows:        workflows,
 			Watchers:         watchers,
 			ProposedEnvelope: compiledEnv,
@@ -1033,6 +1115,8 @@ type EditGoalInput struct {
 	Dependencies   []string
 	HasDeps        bool
 	LeadTime       *time.Duration
+	When           json.RawMessage
+	HasWhen        bool
 }
 
 type EditGoalResult struct {
@@ -1096,7 +1180,18 @@ func (s *Service) EditGoal(ctx context.Context, caller *Caller, in *EditGoalInpu
 			if !nextDead.After(now) {
 				return nil, errorf(ErrorCodeGoalInvalid, "deadline must be in the future")
 			}
+			if nextDead.After(maxGoalDeadline(now)) {
+				return nil, errorf(ErrorCodeGoalInvalid, "deadline must be at most 1 year ahead")
+			}
 		}
+	}
+	var canonicalWhen string
+	if in.HasWhen {
+		cw, _, werr := wallclock.ValidateCheckCadenceJSON(string(in.When), now, time.UTC)
+		if werr != nil {
+			return nil, wrapError(ErrorCodeGoalInvalid, "invalid check cadence", werr)
+		}
+		canonicalWhen = cw
 	}
 	if in.LeadTime != nil {
 		if *in.LeadTime < 0 {
@@ -1157,10 +1252,29 @@ func (s *Service) EditGoal(ctx context.Context, caller *Caller, in *EditGoalInpu
 			goal.Intent = intentVal
 		}
 		if deadlineSet {
+			if nextDead.IsZero() && goal.ActivePlanRevision > 0 {
+				return errorf(ErrorCodeGoalInvalid, "cannot clear deadline on a planned goal")
+			}
 			if nextDead.IsZero() || nextDead.After(goal.DeadlineAt) {
 				goal.DeadlineRiskAlertedAt = time.Time{}
 			}
 			goal.DeadlineAt = nextDead
+		}
+		if in.HasWhen {
+			if goal.ActivePlanRevision > 0 {
+				if err := s.store.UpdatePlanWatchersWhen(txCtx, goal.ID, goal.ActivePlanRevision, canonicalWhen, now); err != nil {
+					return err
+				}
+			} else if latest, ok, lerr := s.store.LatestPlan(txCtx, goal.ID); lerr == nil && ok {
+				if err := s.store.UpdatePlanWatchersWhen(txCtx, goal.ID, latest.Revision, canonicalWhen, now); err != nil {
+					return err
+				}
+			}
+			if s.triggers != nil {
+				if err := s.triggers.UpdateGoalTriggersWhen(txCtx, goal.ID, canonicalWhen); err != nil {
+					return wrapError(ErrorCodeStorageFailed, "update goal trigger cadence", err)
+				}
+			}
 		}
 		if hasLead {
 			goal.LeadTimeSeconds = leadSec
@@ -1359,6 +1473,13 @@ func (s *Service) ResumeGoal(ctx context.Context, caller *Caller, id string) (*G
 				break
 			}
 		}
+		if nextStatus == StatusWatching {
+			if _, hasOpenQ, qerr := s.store.GetOpenQuestion(txCtx, goal.ID); qerr != nil {
+				return qerr
+			} else if hasOpenQ {
+				nextStatus = StatusWaitingAnswer
+			}
+		}
 		if goal.ActiveEnvelopeID == "" {
 			nextStatus = StatusDraft
 			_, ok, perr := s.store.PendingApprovalPlan(txCtx, goal.ID)
@@ -1541,6 +1662,9 @@ func (s *Service) TerminateGoal(ctx context.Context, id, terminalStatus, reason 
 		if err := s.store.CancelOpenPlans(txCtx, goal.ID, now); err != nil {
 			return err
 		}
+		if err := s.store.CloseOpenQuestions(txCtx, goal.ID); err != nil {
+			return err
+		}
 		goal.Status = terminalStatus
 		goal.ActiveEnvelopeID = ""
 		if terminalStatus == StatusCompleted {
@@ -1599,6 +1723,116 @@ func (s *Service) CheckGoal(ctx context.Context, caller *Caller, goalID string, 
 		return nil, err
 	}
 	return &CheckOutcome{CheckedGoals: len(nonTerminal)}, nil
+}
+
+type AnswerGoalQuestionResult struct {
+	GoalID     string    `json:"goal_id"`
+	QuestionID string    `json:"question_id"`
+	Status     string    `json:"status"`
+	AnsweredAt time.Time `json:"answered_at"`
+}
+
+func (s *Service) AnswerGoalQuestion(ctx context.Context, caller *Caller, goalID, questionID, answer string, callerTainted bool) (*AnswerGoalQuestionResult, error) {
+	if err := requireOwner(caller); err != nil {
+		return nil, err
+	}
+	if callerTainted {
+		return nil, errorf(ErrorCodeGoalForbidden, "outside content cannot answer a goal question")
+	}
+	gid := strings.TrimSpace(goalID)
+	qid := strings.TrimSpace(questionID)
+	ans := strings.TrimSpace(answer)
+	if gid == "" || qid == "" {
+		return nil, errorf(ErrorCodeInvalidArgument, "goal_id and question_id are required")
+	}
+	if ans == "" || utf8.RuneCountInString(ans) > maxAnswerRunes {
+		return nil, errorf(ErrorCodeGoalInvalid, "answer must be 1..%d characters", maxAnswerRunes)
+	}
+	now := s.now()
+	var result *AnswerGoalQuestionResult
+	if err := sqlite.RunInTx(ctx, s.store.DB(), func(txCtx context.Context) error {
+		goal, err := s.store.GetGoal(txCtx, gid)
+		if err != nil {
+			return err
+		}
+		if IsTerminalStatus(goal.Status) {
+			return errorf(ErrorCodeGoalConflict, "cannot answer question on %s goal", goal.Status)
+		}
+		answered, err := s.store.AnswerQuestionCAS(txCtx, gid, qid, ans, now)
+		if err != nil {
+			return err
+		}
+		nextStatus := goal.Status
+		if goal.Status == StatusWaitingAnswer {
+			runs, rerr := s.store.ListGoalRuns(txCtx, gid)
+			if rerr != nil {
+				return rerr
+			}
+			nextStatus = StatusWatching
+			for i := range runs {
+				if runs[i].Status == RunPending || runs[i].Status == RunRunning {
+					nextStatus = StatusActive
+					break
+				}
+			}
+			expectStatus := goal.Status
+			expectRev := goal.ActivePlanRevision
+			goal.Status = nextStatus
+			goal.UpdatedAt = now
+			if err := s.store.UpdateGoalCAS(txCtx, goal, expectStatus, expectRev); err != nil {
+				return err
+			}
+		}
+		if err := s.store.RecordEvent(txCtx, &GoalEvent{
+			GoalID:    gid,
+			Kind:      EventQuestionAnswered,
+			Summary:   "Owner answered question: " + truncateRunes(auratools.EscapeDisplayText(ans), 160),
+			CreatedAt: now,
+		}); err != nil {
+			return err
+		}
+		if answered.StepID != "" && goal.ActivePlanRevision > 0 {
+			if plan, perr := s.store.GetPlan(txCtx, gid, goal.ActivePlanRevision); perr == nil && len(plan.Steps) > 0 {
+				changed := false
+				for i := range plan.Steps {
+					if plan.Steps[i].ID == answered.StepID && plan.Steps[i].State != StepStateDone {
+						plan.Steps[i].State = StepStateDone
+						plan.Steps[i].Result = truncateRunes(ans, maxStepResultRunes)
+						changed = true
+					}
+				}
+				if changed {
+					if err := s.store.UpdatePlanSteps(txCtx, gid, goal.ActivePlanRevision, plan.Steps, now); err != nil {
+						return err
+					}
+					if err := s.store.RecordEvent(txCtx, &GoalEvent{
+						GoalID:    gid,
+						Kind:      EventCheckStepDone,
+						Summary:   fmt.Sprintf("Step %s completed via owner answer", answered.StepID),
+						CreatedAt: now,
+					}); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		result = &AnswerGoalQuestionResult{
+			GoalID:     gid,
+			QuestionID: answered.ID,
+			Status:     nextStatus,
+			AnsweredAt: answered.AnsweredAt,
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if checker := s.currentChecker(); checker != nil {
+		checkCtx := sqlite.WithoutTx(ctx)
+		sqlite.AfterCommit(ctx, s.store.DB(), func() {
+			_, _ = checker.RunCheck(checkCtx, gid, false)
+		})
+	}
+	return result, nil
 }
 
 func (s *Service) ListSnapshots(ctx context.Context, ownerID string) ([]GoalSnapshot, error) {
@@ -1676,7 +1910,109 @@ func (s *Service) replaceGoalTriggers(ctx context.Context, goalID string, now ti
 	return s.store.UpdateGoalTriggersState(ctx, goalID, "", TriggerDeleted, now)
 }
 
-func normalizeWatcherSpec(raw *WatcherSpec, idx int, seen map[string]struct{}) (WatcherSpec, error) {
+func normalizeAndClampSteps(inSteps []PlanStep, prevPlan *Plan, runs []GoalRun, triggers []GoalTrigger, questions []GoalQuestion) []PlanStep {
+	prevDone := make(map[string]PlanStep)
+	if prevPlan != nil {
+		for i := range prevPlan.Steps {
+			st := prevPlan.Steps[i]
+			if st.State == StepStateDone && st.ID != "" {
+				prevDone[st.ID+"\x00"+strings.TrimSpace(st.Title)] = st
+			}
+		}
+	}
+	out := make([]PlanStep, 0, len(inSteps))
+	seenIDs := make(map[string]bool, len(inSteps))
+	for i := range inSteps {
+		st := inSteps[i]
+		st.Title = strings.TrimSpace(st.Title)
+		st.Details = strings.TrimSpace(st.Details)
+		st.Slot = strings.TrimSpace(st.Slot)
+		st.ID = strings.TrimSpace(st.ID)
+		if st.ID == "" || seenIDs[st.ID] {
+			st.ID = fmt.Sprintf("step_%d", i+1)
+			for seenIDs[st.ID] {
+				st.ID += "_x"
+			}
+		}
+		seenIDs[st.ID] = true
+		st.Result = truncateRunes(strings.TrimSpace(st.Result), maxStepResultRunes)
+		switch st.State {
+		case StepStateWaiting, StepStateActive, StepStateDone, StepStateSkipped:
+		default:
+			st.State = StepStateWaiting
+		}
+		if prev, ok := prevDone[st.ID+"\x00"+st.Title]; ok {
+			st.State = StepStateDone
+			if st.Result == "" {
+				st.Result = prev.Result
+			}
+		} else if st.State == StepStateDone {
+			if !hasDoneEvidence(&st, runs, triggers, questions, "") {
+				if hasActiveWork(&st, runs, triggers, questions) {
+					st.State = StepStateActive
+				} else {
+					st.State = StepStateWaiting
+				}
+			}
+		}
+		out = append(out, st)
+	}
+	return out
+}
+
+func hasDoneEvidence(st *PlanStep, runs []GoalRun, triggers []GoalTrigger, questions []GoalQuestion, firedTriggerID string) bool {
+	if st == nil {
+		return false
+	}
+	if st.Slot != "" {
+		for i := range runs {
+			if runs[i].SlotName == st.Slot && runs[i].Status == RunSucceeded {
+				return true
+			}
+		}
+		for i := range triggers {
+			if triggers[i].WatcherKey == st.Slot && (triggers[i].State == TriggerFired || (firedTriggerID != "" && triggers[i].ProactiveTriggerID == firedTriggerID)) {
+				return true
+			}
+		}
+	}
+	if st.ID != "" {
+		for i := range questions {
+			if questions[i].StepID == st.ID && questions[i].State == QuestionAnswered {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasActiveWork(st *PlanStep, runs []GoalRun, triggers []GoalTrigger, questions []GoalQuestion) bool {
+	if st == nil {
+		return false
+	}
+	if st.Slot != "" {
+		for i := range runs {
+			if runs[i].SlotName == st.Slot && (runs[i].Status == RunPending || runs[i].Status == RunRunning) {
+				return true
+			}
+		}
+		for i := range triggers {
+			if triggers[i].WatcherKey == st.Slot && triggers[i].State == TriggerActive {
+				return true
+			}
+		}
+	}
+	if st.ID != "" {
+		for i := range questions {
+			if questions[i].StepID == st.ID && questions[i].State == QuestionOpen {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func normalizeWatcherSpec(raw *WatcherSpec, idx int, seen map[string]struct{}, now time.Time) (WatcherSpec, error) {
 	w := *raw
 	key := strings.TrimSpace(w.Key)
 	if key == "" {
@@ -1710,11 +2046,19 @@ func normalizeWatcherSpec(raw *WatcherSpec, idx int, seen map[string]struct{}) (
 	w.ScheduleExpr = strings.TrimSpace(w.ScheduleExpr)
 	w.FireAt = strings.TrimSpace(w.FireAt)
 	w.ExpiresAt = strings.TrimSpace(w.ExpiresAt)
-	if w.Kind == "recurring" && w.ScheduleExpr == "" {
-		return WatcherSpec{}, errorf(ErrorCodeGoalInvalid, "watchers[%d].schedule_expr is required for recurring watchers", idx)
+	hasWhen := len(w.When) > 0 && strings.TrimSpace(string(w.When)) != "" && strings.TrimSpace(string(w.When)) != "null"
+	if hasWhen {
+		canonical, _, werr := wallclock.ValidateCheckCadenceJSON(string(w.When), now, time.UTC)
+		if werr != nil {
+			return WatcherSpec{}, wrapError(ErrorCodeGoalInvalid, fmt.Sprintf("watchers[%d].when is invalid", idx), werr)
+		}
+		w.When = json.RawMessage(canonical)
 	}
-	if w.Kind == "one_off" && w.FireAt == "" {
-		return WatcherSpec{}, errorf(ErrorCodeGoalInvalid, "watchers[%d].fire_at is required for one_off watchers", idx)
+	if w.Kind == "recurring" && w.ScheduleExpr == "" && !hasWhen {
+		return WatcherSpec{}, errorf(ErrorCodeGoalInvalid, "watchers[%d] requires when or schedule_expr for recurring watchers", idx)
+	}
+	if w.Kind == "one_off" && w.FireAt == "" && !hasWhen {
+		return WatcherSpec{}, errorf(ErrorCodeGoalInvalid, "watchers[%d].fire_at or when is required for one_off watchers", idx)
 	}
 	if w.FireAt != "" {
 		if _, err := time.Parse(time.RFC3339, w.FireAt); err != nil {

@@ -563,7 +563,7 @@ func hasErrorCodeInChain(err error, want string) bool {
 }
 
 func (h *Handler) tryWriteScheduleChanged(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, operationID string, rawInput json.RawMessage, err error) bool {
-	if operationID != "cron.update" || !hasErrorCodeInChain(err, string(ErrorCodeScheduleChanged)) {
+	if (operationID != "cron.update" && operationID != "automation.starts.set") || !hasErrorCodeInChain(err, string(ErrorCodeScheduleChanged)) {
 		return false
 	}
 	var entry *AutomationDetailResponse
@@ -641,6 +641,9 @@ func writeOperationError(w http.ResponseWriter, err error) {
 			ErrorCodeSnoozeLimitReached,
 			ErrorCodeReminderExpired,
 			ErrorCodeLimitReached,
+			ErrorCodeStepAlreadyActed,
+			ErrorCodeRedoLimit,
+			ErrorCodeGoalQuestionAnswered,
 		} {
 			if hasErrorCodeInChain(err, string(conflictCode)) {
 				writeAppError(w, http.StatusConflict, conflictCode, text)

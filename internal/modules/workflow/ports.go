@@ -11,18 +11,20 @@ import (
 )
 
 type AgentStepCall struct {
-	RunID             string
-	StepID            string
-	Attempt           int
-	Origin            RunOrigin
-	DefinitionID      string
-	DefinitionVersion int
-	DefinitionDigest  string
-	Executor          ExecutorSpec
-	Input             RunInput
-	Inputs            []AgentStepInput
-	RunTokensLeft     int64
-	Invocation        durable.Invocation
+	RunID              string
+	StepID             string
+	Attempt            int
+	Origin             RunOrigin
+	DefinitionID       string
+	DefinitionVersion  int
+	DefinitionDigest   string
+	Executor           ExecutorSpec
+	Input              RunInput
+	Inputs             []AgentStepInput
+	RedoComment        string
+	RedoPreviousOutput json.RawMessage
+	RunTokensLeft      int64
+	Invocation         durable.Invocation
 }
 
 type AgentStepInput struct {
@@ -36,6 +38,7 @@ type AgentStepResult struct {
 	Tokens  int64
 	Tainted bool
 	Private bool
+	Acted   bool
 }
 
 type AgentStepRunner interface {
@@ -57,6 +60,7 @@ type StepToolCatalog interface {
 type ToolStepResult struct {
 	Output  json.RawMessage
 	Tainted bool
+	Acted   bool
 }
 
 type ToolRunner interface {

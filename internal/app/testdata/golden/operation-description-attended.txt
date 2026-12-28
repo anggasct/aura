@@ -7,7 +7,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - archive: Manage portable canonical archives: export (host), verify (host), import (host), rewrap (host), forget (owner), rebuild-indices (owner)
 - attachments: List, read, and share file attachments across owner sessions: list, read, send?
 - aura: Process lifecycle, status, diagnostics, and build metadata: server (host), stop (host), resume (host), chat (host), status, doctor, version, update (host)
-- automation: Draft automations from plain language: draft (owner)
+- automation: Draft and configure automations from plain language: draft (owner), starts set^
 - avatar: Manage per-persona animated avatar presence and likeness consent records: list-presets (owner), get (owner), set (owner), clear (owner), record-consent (owner), revoke-consent (owner)
 - backup: Create, list, verify, and restore Aura backups: create (host), list (host), verify (host), restore (host)
 - benchmarks: Capture replay trajectory fixtures and run A/B regression benchmarks: capture (owner), activate (owner), list, show, run (owner), compare, retire (owner)
@@ -29,7 +29,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - evals: Manage and run Aura capability evaluation cases: list, show, results, compare, run?, propose?, activate^, update^, retire^
 - exec: Manage exec allowlist and background jobs: allow-list (owner), allow-add (owner), allow-revoke (owner), jobs-list, jobs-status, jobs-stop?
 - federation: Manage A2A federation peers and delegated tasks: peers-add (owner), peers-approve (owner), peers-revoke (owner), peers-list, tasks-list, tasks-cancel (owner)
-- goals: Manage lasting owner goals, plans, approval envelopes, and execution status: create?, list, show, plan?, approve^, edit?, pause?, resume?, cancel^, check (owner)
+- goals: Manage lasting owner goals, plans, approval envelopes, and execution status: create?, list, show, plan?, approve^, edit?, pause?, resume?, cancel^, check (owner), answer (owner)
 - grants: Inspect and revoke owner standing grants: list (owner), revoke (owner)
 - handoff: Inspect, reply to, and release handed-off sessions: list, release (owner), reply (owner)
 - home: Observe and control allowed Home Assistant devices: connect (owner), disconnect (owner), status, list, actuate^, security-actuate^, rules-list, devices-sync (owner), devices-allow (owner), devices-revoke (owner), rules-upsert (owner), rules-delete (owner)
@@ -75,7 +75,7 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - usage: Inspect model spend, entries, prices, and reconcile reservations: status, summary (owner), entries, prices, reconcile?
 - voice: Inspect voice configuration, transcribe audio, synthesize speech, and manage spoken reply preferences: status, configure?, transcribe?, speak?, join (owner), leave (owner)
 - web: Sign into Aura Web Workspace from the host station: login (host)
-- workflow: Validate and run declarative workflows: approve (owner), cancel, definitions, inspect, proposal approve (owner), proposal reject (owner), proposal show, proposals, propose?, runs, save-routine?, signal (owner), start, validate
+- workflow: Validate and run declarative workflows: approve (owner), cancel, definitions, inspect, proposal approve (owner), proposal reject (owner), proposal show, proposals, propose?, runs, save-proposal (owner), save-routine?, signal (owner), start, validate
 - workspace: Inspect and clear workspace taint records: untaint (host)
 # Running on its own
 - ambient: Evaluates signed ambient device and spatial node events with deterministic zero-LLM rules and lease-bound actuation safety interlocks (ambient group).

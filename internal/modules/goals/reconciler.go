@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite"
+	auratools "github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/usage"
 )
 
@@ -35,12 +37,14 @@ type ReconcilerDeps struct {
 }
 
 type Reconciler struct {
-	service  *Service
-	planner  Planner
-	haltGate HaltGate
-	now      func() time.Time
-	logger   *slog.Logger
-	mu       sync.Mutex
+	service     *Service
+	planner     Planner
+	haltGate    HaltGate
+	now         func() time.Time
+	logger      *slog.Logger
+	inFlightMu  sync.Mutex
+	inFlight    map[string]bool
+	inFlightAll bool
 }
 
 var _ CheckRunner = (*Reconciler)(nil)
@@ -63,6 +67,7 @@ func NewReconciler(deps *ReconcilerDeps) (*Reconciler, error) {
 		haltGate: deps.HaltGate,
 		now:      now,
 		logger:   logger,
+		inFlight: map[string]bool{},
 	}, nil
 }
 
@@ -109,11 +114,13 @@ func (r *Reconciler) RunCheck(ctx context.Context, goalID string, deterministicO
 			return &CheckOutcome{GoalID: strings.TrimSpace(goalID)}, nil
 		}
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	targetID := strings.TrimSpace(goalID)
+	if !r.acquireInFlight(targetID) {
+		return &CheckOutcome{GoalID: targetID}, nil
+	}
+	defer r.releaseInFlight(targetID)
 
 	now := r.now()
-	targetID := strings.TrimSpace(goalID)
 	outcome := &CheckOutcome{GoalID: targetID}
 
 	if r.service.triggers != nil {
@@ -272,6 +279,9 @@ func (r *Reconciler) OnWorkflowCompleted(ctx context.Context, workflowRunID, wfS
 		if mapped == RunSucceeded &&
 			curRun.PlanRevision == goal.ActivePlanRevision &&
 			(goal.Status == StatusActive || goal.Status == StatusWatching) {
+			if err := r.markSlotStepDoneTx(txCtx, goal, curRun.SlotName, summary, now); err != nil {
+				return err
+			}
 			runs, lerr := r.service.store.ListGoalRuns(txCtx, goal.ID)
 			if lerr != nil {
 				return lerr
@@ -496,7 +506,7 @@ func (r *Reconciler) processPendingHandoffs(ctx context.Context, goalIDFilter st
 			continue
 		}
 		switch goal.Status {
-		case StatusPaused, StatusPausedBudget, StatusPausedDependency:
+		case StatusPaused, StatusPausedBudget, StatusPausedDependency, StatusWaitingAnswer:
 			continue
 		}
 
@@ -646,7 +656,39 @@ func (r *Reconciler) commitHandoffAndDecision(
 			return err
 		}
 		if decision != nil {
+			if len(decision.StepUpdates) > 0 {
+				if curGoal, gerr := r.service.store.GetGoal(txCtx, goalID); gerr == nil && !IsTerminalStatus(curGoal.Status) {
+					if serr := r.applyStepUpdatesTx(txCtx, curGoal, decision.StepUpdates, ev.TriggerID, now); serr != nil {
+						return serr
+					}
+				}
+			}
 			switch decision.Action {
+			case PlanActionNoop:
+				noopSummary := cmp.Or(strings.TrimSpace(decision.Summary), "Checked, nothing new")
+				if err := r.service.store.RecordEvent(txCtx, &GoalEvent{
+					GoalID:    goalID,
+					Kind:      EventCheckNoop,
+					Summary:   noopSummary,
+					Tainted:   ev.Untrusted,
+					CreatedAt: now,
+				}); err != nil {
+					return err
+				}
+			case PlanActionAsk:
+				curGoal, gerr := r.service.store.GetGoal(txCtx, goalID)
+				if gerr != nil {
+					return gerr
+				}
+				if curGoal.Status == expectStatus && curGoal.ActivePlanRevision == expectPlanRev && decision.Ask != nil {
+					asked, aerr := r.applyAskDecisionTx(txCtx, curGoal, decision.Ask, ev.Untrusted, now)
+					if aerr != nil {
+						return aerr
+					}
+					if asked {
+						transitionApplied = true
+					}
+				}
 			case PlanActionComplete:
 				curGoal, gerr := r.service.store.GetGoal(txCtx, goalID)
 				if gerr != nil {
@@ -743,7 +785,7 @@ func (r *Reconciler) sweepGoal(ctx context.Context, goal *Goal, deterministicOnl
 		transitions++
 	}
 
-	if goal.Status == StatusActive || goal.Status == StatusWatching || goal.Status == StatusPendingApproval {
+	if goal.Status == StatusActive || goal.Status == StatusWatching || goal.Status == StatusWaitingAnswer || goal.Status == StatusPendingApproval {
 		if paused, err := r.checkGoalDependencies(ctx, goal, now); err != nil {
 			r.logger.WarnContext(ctx, "check goal dependencies failed", "component", "goals", "goal_id", goal.ID, "error", err)
 		} else if paused {
@@ -751,7 +793,7 @@ func (r *Reconciler) sweepGoal(ctx context.Context, goal *Goal, deterministicOnl
 		}
 	}
 
-	if goal.Status == StatusActive || goal.Status == StatusWatching {
+	if goal.Status == StatusActive || goal.Status == StatusWatching || goal.Status == StatusWaitingAnswer {
 		if paused, err := r.checkGoalBudget(ctx, goal, now); err != nil {
 			r.logger.WarnContext(ctx, "check goal budget failed", "component", "goals", "goal_id", goal.ID, "error", err)
 		} else if paused {
@@ -767,6 +809,16 @@ func (r *Reconciler) sweepGoal(ctx context.Context, goal *Goal, deterministicOnl
 
 	if !deterministicOnly && r.planner != nil && goal.Status == StatusActive && goal.ActivePlanRevision > 0 {
 		didTransition, didReplan := r.maybeReplanAfterFailure(ctx, goal, now)
+		if didTransition {
+			transitions++
+		}
+		if didReplan {
+			replanned++
+		}
+	}
+
+	if !deterministicOnly && r.planner != nil && (goal.Status == StatusActive || goal.Status == StatusWatching) && goal.ActivePlanRevision > 0 {
+		didTransition, didReplan := r.maybeEvaluateAnsweredQuestion(ctx, goal, now)
 		if didTransition {
 			transitions++
 		}
@@ -956,6 +1008,44 @@ func (r *Reconciler) maybeReplanAfterFailure(ctx context.Context, goal *Goal, no
 		return false, false
 	}
 	switch decision.Action {
+	case PlanActionNoop:
+		_ = sqlite.RunInTx(ctx, r.service.store.DB(), func(txCtx context.Context) error {
+			if len(decision.StepUpdates) > 0 {
+				if serr := r.applyStepUpdatesTx(txCtx, goal, decision.StepUpdates, "", now); serr != nil {
+					return serr
+				}
+			}
+			return r.service.store.RecordEvent(txCtx, &GoalEvent{
+				GoalID:    goal.ID,
+				Kind:      EventCheckNoop,
+				Summary:   cmp.Or(strings.TrimSpace(decision.Summary), "Checked, nothing new"),
+				Tainted:   goal.TaintedExternal,
+				CreatedAt: now,
+			})
+		})
+		return false, false
+	case PlanActionAsk:
+		if decision.Ask == nil {
+			return false, false
+		}
+		asked := false
+		if txErr := sqlite.RunInTx(ctx, r.service.store.DB(), func(txCtx context.Context) error {
+			curGoal, gerr := r.service.store.GetGoal(txCtx, goal.ID)
+			if gerr != nil || curGoal.Status != expectStatus || curGoal.ActivePlanRevision != expectPlanRev {
+				return gerr
+			}
+			if len(decision.StepUpdates) > 0 {
+				if serr := r.applyStepUpdatesTx(txCtx, curGoal, decision.StepUpdates, "", now); serr != nil {
+					return serr
+				}
+			}
+			var aerr error
+			asked, aerr = r.applyAskDecisionTx(txCtx, curGoal, decision.Ask, goal.TaintedExternal, now)
+			return aerr
+		}); txErr == nil && asked {
+			return true, false
+		}
+		return false, false
 	case PlanActionReplan:
 		if decision.Plan == nil {
 			return false, false
@@ -994,6 +1084,174 @@ func (r *Reconciler) maybeReplanAfterFailure(ctx context.Context, goal *Goal, no
 		}
 	case PlanActionFail:
 		reason := cmp.Or(decision.Reason, decision.Summary, "unrecoverable workflow failure")
+		if ok, cerr := r.terminateGoalCAS(ctx, goal.ID, expectStatus, expectPlanRev, StatusFailed, reason); cerr == nil && ok {
+			r.sendNotification(ctx, &NotifyRequest{
+				IdempotencyKey: fmt.Sprintf("goal:%s:failed:%d", goal.ID, expectPlanRev),
+				Priority:       "warning",
+				Title:          "Goal failed: " + goal.Title,
+				Body:           reason,
+				Tainted:        goal.TaintedExternal,
+				GoalID:         goal.ID,
+				SessionID:      goal.OriginSessionID,
+				Outcome:        StatusFailed,
+			})
+			return true, false
+		}
+	}
+	return false, false
+}
+
+func (r *Reconciler) maybeEvaluateAnsweredQuestion(ctx context.Context, goal *Goal, now time.Time) (transitionApplied, replanApplied bool) {
+	questions, err := r.service.store.ListQuestions(ctx, goal.ID)
+	if err != nil || len(questions) == 0 {
+		return false, false
+	}
+	var latestAnswered *GoalQuestion
+	for i := range questions {
+		q := &questions[i]
+		if q.State != QuestionAnswered || q.AnsweredAt.IsZero() {
+			continue
+		}
+		if latestAnswered == nil || q.AnsweredAt.After(latestAnswered.AnsweredAt) || (q.AnsweredAt.Equal(latestAnswered.AnsweredAt) && q.ID > latestAnswered.ID) {
+			latestAnswered = q
+		}
+	}
+	if latestAnswered == nil {
+		return false, false
+	}
+	events, err := r.service.store.ListEvents(ctx, goal.ID, 32)
+	if err != nil {
+		return false, false
+	}
+	for i := range events {
+		ev := &events[i]
+		if len(ev.DetailJSON) > 0 && strings.Contains(string(ev.DetailJSON), latestAnswered.ID) && ev.Kind != EventQuestionAnswered {
+			return false, false
+		}
+		if ev.CreatedAt.After(latestAnswered.AnsweredAt) {
+			switch ev.Kind {
+			case EventCheckNoop, EventQuestionAsked, EventAutoReplanned, EventPlanned, EventApproved, EventCompleted, EventFailed:
+				return false, false
+			}
+		}
+	}
+	if _, hasPending, perr := r.service.store.PendingApprovalPlan(ctx, goal.ID); perr != nil || hasPending {
+		return false, false
+	}
+	planReq, err := r.buildPlanNextRequest(ctx, goal, nil, "owner answered goal question", goal.TaintedExternal)
+	if err != nil {
+		return false, false
+	}
+	expectStatus := goal.Status
+	expectPlanRev := goal.ActivePlanRevision
+	decision, err := r.planner.PlanNext(ctx, planReq)
+	if err != nil {
+		if isBudgetExceededError(err) {
+			var notifyReq *NotifyRequest
+			if txErr := sqlite.RunInTx(ctx, r.service.store.DB(), func(txCtx context.Context) error {
+				curGoal, gerr := r.service.store.GetGoal(txCtx, goal.ID)
+				if gerr != nil || curGoal.Status != expectStatus || curGoal.ActivePlanRevision != expectPlanRev {
+					return gerr
+				}
+				req, perr := r.pauseGoalTx(txCtx, curGoal, StatusPausedBudget, err.Error(), EventBudgetPaused, now)
+				if perr != nil {
+					return perr
+				}
+				notifyReq = req
+				return nil
+			}); txErr == nil && notifyReq != nil {
+				r.sendNotification(ctx, notifyReq)
+				return true, false
+			}
+		} else {
+			r.logger.WarnContext(ctx, "evaluate answered goal question failed", "component", "goals", "goal_id", goal.ID, "error", err)
+		}
+		return false, false
+	}
+	switch decision.Action {
+	case PlanActionNoop:
+		detailRaw, merr := json.Marshal(struct {
+			AnsweredQuestionID string `json:"answered_question_id"`
+		}{AnsweredQuestionID: latestAnswered.ID})
+		if merr != nil {
+			detailRaw = json.RawMessage(`{}`)
+		}
+		_ = sqlite.RunInTx(ctx, r.service.store.DB(), func(txCtx context.Context) error {
+			if len(decision.StepUpdates) > 0 {
+				if serr := r.applyStepUpdatesTx(txCtx, goal, decision.StepUpdates, "", now); serr != nil {
+					return serr
+				}
+			}
+			return r.service.store.RecordEvent(txCtx, &GoalEvent{
+				GoalID:     goal.ID,
+				Kind:       EventCheckNoop,
+				Summary:    cmp.Or(strings.TrimSpace(decision.Summary), "Checked after answer, nothing new"),
+				DetailJSON: detailRaw,
+				Tainted:    goal.TaintedExternal,
+				CreatedAt:  now,
+			})
+		})
+		return false, false
+	case PlanActionAsk:
+		if decision.Ask == nil {
+			return false, false
+		}
+		asked := false
+		if txErr := sqlite.RunInTx(ctx, r.service.store.DB(), func(txCtx context.Context) error {
+			curGoal, gerr := r.service.store.GetGoal(txCtx, goal.ID)
+			if gerr != nil || curGoal.Status != expectStatus || curGoal.ActivePlanRevision != expectPlanRev {
+				return gerr
+			}
+			if len(decision.StepUpdates) > 0 {
+				if serr := r.applyStepUpdatesTx(txCtx, curGoal, decision.StepUpdates, "", now); serr != nil {
+					return serr
+				}
+			}
+			var aerr error
+			asked, aerr = r.applyAskDecisionTx(txCtx, curGoal, decision.Ask, goal.TaintedExternal, now)
+			return aerr
+		}); txErr == nil && asked {
+			return true, false
+		}
+		return false, false
+	case PlanActionReplan:
+		if decision.Plan == nil {
+			return false, false
+		}
+		planIn := *decision.Plan
+		planIn.GoalID = goal.ID
+		planIn.TaintedSource = planIn.TaintedSource || goal.TaintedExternal
+		planIn.RequireCAS = true
+		planIn.ExpectStatus = expectStatus
+		planIn.ExpectPlanRevision = expectPlanRev
+		res, perr := r.service.PlanGoal(ctx, internalOwnerCaller(goal.ID), &planIn)
+		if perr != nil {
+			if !fault.HasCode(perr, ErrorCodeGoalConflict) {
+				r.logger.WarnContext(ctx, "apply post-answer replan failed", "component", "goals", "goal_id", goal.ID, "error", perr)
+			}
+			return false, false
+		}
+		if res.NeedsApproval {
+			r.sendNotification(ctx, approvalNeededNotice(res.Goal, res.Plan))
+		}
+		return true, true
+	case PlanActionComplete:
+		summary := cmp.Or(decision.Summary, "goal completed")
+		if ok, cerr := r.terminateGoalCAS(ctx, goal.ID, expectStatus, expectPlanRev, StatusCompleted, summary); cerr == nil && ok {
+			r.sendNotification(ctx, &NotifyRequest{
+				IdempotencyKey: fmt.Sprintf("goal:%s:completed:%d", goal.ID, expectPlanRev),
+				Priority:       "info",
+				Title:          "Goal completed: " + goal.Title,
+				Body:           summary,
+				Tainted:        goal.TaintedExternal,
+				GoalID:         goal.ID,
+				SessionID:      goal.OriginSessionID,
+				Outcome:        StatusCompleted,
+			})
+			return true, false
+		}
+	case PlanActionFail:
+		reason := cmp.Or(decision.Reason, decision.Summary, "goal cannot be reached")
 		if ok, cerr := r.terminateGoalCAS(ctx, goal.ID, expectStatus, expectPlanRev, StatusFailed, reason); cerr == nil && ok {
 			r.sendNotification(ctx, &NotifyRequest{
 				IdempotencyKey: fmt.Sprintf("goal:%s:failed:%d", goal.ID, expectPlanRev),
@@ -1317,7 +1575,263 @@ func (r *Reconciler) buildPlanNextRequest(ctx context.Context, goal *Goal, hando
 		return nil, err
 	}
 	req.RecentEvents = events
+	if openQ, ok, qerr := r.service.store.GetOpenQuestion(ctx, goal.ID); qerr == nil && ok {
+		req.OpenQuestion = openQ
+	}
+	if qs, qerr := r.service.store.ListQuestions(ctx, goal.ID); qerr == nil {
+		req.Questions = qs
+	}
 	return req, nil
+}
+
+func (r *Reconciler) acquireInFlight(goalID string) bool {
+	r.inFlightMu.Lock()
+	defer r.inFlightMu.Unlock()
+	if r.inFlight == nil {
+		r.inFlight = map[string]bool{}
+	}
+	if goalID == "" {
+		if r.inFlightAll || len(r.inFlight) > 0 {
+			return false
+		}
+		r.inFlightAll = true
+		return true
+	}
+	if r.inFlightAll || r.inFlight[goalID] {
+		return false
+	}
+	r.inFlight[goalID] = true
+	return true
+}
+
+func (r *Reconciler) releaseInFlight(goalID string) {
+	r.inFlightMu.Lock()
+	defer r.inFlightMu.Unlock()
+	if goalID == "" {
+		r.inFlightAll = false
+		return
+	}
+	delete(r.inFlight, goalID)
+}
+
+func (r *Reconciler) markSlotStepDoneTx(txCtx context.Context, goal *Goal, slotName, summary string, now time.Time) error {
+	if goal == nil || goal.ActivePlanRevision <= 0 || strings.TrimSpace(slotName) == "" {
+		return nil
+	}
+	plan, err := r.service.store.GetPlan(txCtx, goal.ID, goal.ActivePlanRevision)
+	if err != nil {
+		if fault.HasCode(err, ErrorCodePlanNotFound) {
+			return nil
+		}
+		return err
+	}
+	if len(plan.Steps) == 0 {
+		return nil
+	}
+	changed := false
+	for i := range plan.Steps {
+		if plan.Steps[i].Slot == slotName && plan.Steps[i].State != StepStateDone {
+			plan.Steps[i].State = StepStateDone
+			if trimmed := strings.TrimSpace(summary); trimmed != "" {
+				plan.Steps[i].Result = truncateRunes(trimmed, maxStepResultRunes)
+			}
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	if err := r.service.store.UpdatePlanSteps(txCtx, goal.ID, goal.ActivePlanRevision, plan.Steps, now); err != nil {
+		return err
+	}
+	return r.service.store.RecordEvent(txCtx, &GoalEvent{
+		GoalID:    goal.ID,
+		Kind:      EventCheckStepDone,
+		Summary:   fmt.Sprintf("Step for slot %q completed", slotName),
+		Tainted:   goal.TaintedExternal,
+		CreatedAt: now,
+	})
+}
+
+func (r *Reconciler) applyStepUpdatesTx(txCtx context.Context, goal *Goal, updates []PlanStep, firedTriggerID string, now time.Time) error {
+	if goal == nil || goal.ActivePlanRevision <= 0 || len(updates) == 0 {
+		return nil
+	}
+	plan, err := r.service.store.GetPlan(txCtx, goal.ID, goal.ActivePlanRevision)
+	if err != nil {
+		if fault.HasCode(err, ErrorCodePlanNotFound) {
+			return nil
+		}
+		return err
+	}
+	if len(plan.Steps) == 0 {
+		return nil
+	}
+	runs, err := r.service.store.ListGoalRuns(txCtx, goal.ID)
+	if err != nil {
+		return err
+	}
+	triggers, err := r.service.store.ListGoalTriggers(txCtx, goal.ID)
+	if err != nil {
+		return err
+	}
+	questions, err := r.service.store.ListQuestions(txCtx, goal.ID)
+	if err != nil {
+		return err
+	}
+	prevStates := make(map[string]string, len(plan.Steps))
+	for i := range plan.Steps {
+		prevStates[plan.Steps[i].ID] = plan.Steps[i].State
+	}
+	changed := false
+	for _, upd := range updates {
+		for i := range plan.Steps {
+			st := &plan.Steps[i]
+			matched := (upd.ID != "" && st.ID == upd.ID) || (upd.ID == "" && upd.Title != "" && st.Title == upd.Title)
+			if !matched {
+				continue
+			}
+			nextState := st.State
+			switch upd.State {
+			case StepStateWaiting, StepStateActive, StepStateDone, StepStateSkipped:
+				nextState = upd.State
+			}
+			if nextState == StepStateDone && !hasDoneEvidence(st, runs, triggers, questions, firedTriggerID) {
+				if hasActiveWork(st, runs, triggers, questions) {
+					nextState = StepStateActive
+				} else {
+					nextState = StepStateWaiting
+				}
+			}
+			nextResult := st.Result
+			if trimmed := strings.TrimSpace(upd.Result); trimmed != "" {
+				nextResult = truncateRunes(trimmed, maxStepResultRunes)
+			}
+			if st.State != nextState || st.Result != nextResult {
+				st.State = nextState
+				st.Result = nextResult
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return nil
+	}
+	if err := r.service.store.UpdatePlanSteps(txCtx, goal.ID, goal.ActivePlanRevision, plan.Steps, now); err != nil {
+		return err
+	}
+	for i := range plan.Steps {
+		st := &plan.Steps[i]
+		if st.State == StepStateDone && prevStates[st.ID] != StepStateDone {
+			if err := r.service.store.RecordEvent(txCtx, &GoalEvent{
+				GoalID:    goal.ID,
+				Kind:      EventCheckStepDone,
+				Summary:   fmt.Sprintf("Step %q completed", st.Title),
+				Tainted:   goal.TaintedExternal,
+				CreatedAt: now,
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (r *Reconciler) applyAskDecisionTx(txCtx context.Context, goal *Goal, ask *PlannerAsk, tainted bool, now time.Time) (bool, error) {
+	if goal == nil || ask == nil || strings.TrimSpace(ask.Question) == "" {
+		return false, nil
+	}
+	if _, alreadyOpen, err := r.service.store.GetOpenQuestion(txCtx, goal.ID); err != nil {
+		return false, err
+	} else if alreadyOpen {
+		return false, nil
+	}
+	runs, err := r.service.store.ListGoalRuns(txCtx, goal.ID)
+	if err != nil {
+		return false, err
+	}
+	var about *QuestionAbout
+	if ask.About != nil && strings.TrimSpace(ask.About.RunID) != "" {
+		wantRunID := strings.TrimSpace(ask.About.RunID)
+		owned := false
+		for i := range runs {
+			if runs[i].ID == wantRunID || (runs[i].WorkflowRunID != "" && runs[i].WorkflowRunID == wantRunID) {
+				owned = true
+				break
+			}
+		}
+		if !owned {
+			return false, errorf(ErrorCodeGoalInvalid, "question about.run_id %q does not belong to goal %q", wantRunID, goal.ID)
+		}
+		kind := cmp.Or(strings.TrimSpace(ask.About.Kind), "goal_run")
+		about = &QuestionAbout{
+			Kind:    kind,
+			RunID:   wantRunID,
+			Title:   strings.TrimSpace(ask.About.Title),
+			Outside: ask.About.Outside || tainted || goal.TaintedExternal,
+		}
+	}
+	outside := tainted || goal.TaintedExternal
+	text := strings.TrimSpace(ask.Question)
+	options := make([]string, 0, len(ask.Options))
+	for _, opt := range ask.Options {
+		trimmed := strings.TrimSpace(opt)
+		if trimmed == "" {
+			continue
+		}
+		if outside {
+			trimmed = auratools.EscapeDisplayText(trimmed)
+		}
+		options = append(options, truncateRunes(trimmed, 160))
+	}
+	if outside {
+		text = auratools.EscapeDisplayText(text)
+		if about != nil {
+			about.Title = auratools.EscapeDisplayText(about.Title)
+			about.Outside = true
+		}
+	}
+	q := &GoalQuestion{
+		GoalID: goal.ID,
+		StepID: strings.TrimSpace(ask.StepID),
+		Payload: QuestionPayload{
+			Text:    truncateRunes(text, 1000),
+			Options: options,
+			Outside: outside,
+			About:   about,
+		},
+		State:     QuestionOpen,
+		CreatedAt: now,
+	}
+	if err := r.service.store.CreateQuestion(txCtx, q); err != nil {
+		return false, err
+	}
+	if err := r.service.store.RecordEvent(txCtx, &GoalEvent{
+		GoalID:    goal.ID,
+		Kind:      EventQuestionAsked,
+		Summary:   "Asked owner: " + truncateRunes(q.Payload.Text, 160),
+		Tainted:   outside,
+		CreatedAt: now,
+	}); err != nil {
+		return false, err
+	}
+	hasOtherWork := false
+	for i := range runs {
+		if runs[i].PlanRevision == goal.ActivePlanRevision && (runs[i].Status == RunPending || runs[i].Status == RunRunning) {
+			hasOtherWork = true
+			break
+		}
+	}
+	if ask.Blocked || !hasOtherWork {
+		expectStatus := goal.Status
+		expectRev := goal.ActivePlanRevision
+		goal.Status = StatusWaitingAnswer
+		goal.UpdatedAt = now
+		if err := r.service.store.UpdateGoalCAS(txCtx, goal, expectStatus, expectRev); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func (r *Reconciler) sendNotification(ctx context.Context, req *NotifyRequest) {

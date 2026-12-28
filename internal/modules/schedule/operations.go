@@ -62,6 +62,7 @@ type OperationDeps struct {
 	Starter         Starter
 	Turns           TurnRunner
 	WorkflowChecker WorkflowChecker
+	Routines        RoutinePort
 	WebTools        WebToolsOffered
 	Owner           OwnerDestination
 	ChannelAliases  ChannelAliasResolver
@@ -146,6 +147,7 @@ type Operations struct {
 	starter        Starter
 	turns          TurnRunner
 	workflow       WorkflowChecker
+	routines       RoutinePort
 	webTools       WebToolsOffered
 	owner          OwnerDestination
 	channelAliases ChannelAliasResolver
@@ -179,6 +181,7 @@ func NewOperations(deps *OperationDeps) (*Operations, error) {
 		starter:        deps.Starter,
 		turns:          deps.Turns,
 		workflow:       deps.WorkflowChecker,
+		routines:       deps.Routines,
 		webTools:       deps.WebTools,
 		owner:          deps.Owner,
 		channelAliases: deps.ChannelAliases,
@@ -249,6 +252,7 @@ func (o *Operations) ReminderBindings() []operation.Binding {
 func (o *Operations) AutomationBindings() []operation.Binding {
 	return []operation.Binding{
 		{ID: operationAutoDraft, Handle: o.draftAutomation},
+		{ID: operationAutoStartsSet, Handle: o.setStarts, Preview: o.previewStartsSet},
 	}
 }
 

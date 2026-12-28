@@ -19,6 +19,7 @@ const (
 	operationProposals       = "workflow.proposals"
 	operationPropose         = "workflow.propose"
 	operationRuns            = "workflow.runs"
+	operationSaveProposal    = "workflow.save-proposal"
 	operationSaveRoutine     = "workflow.save-routine"
 	operationSignal          = "workflow.signal"
 	operationStart           = "workflow.start"
@@ -82,7 +83,7 @@ func Catalog() operation.Catalog {
 			{
 				ID:          operationApprove,
 				Summary:     "Resolve a suspended approval step",
-				Description: "Delivers an approve or reject decision to a suspended approval step of a workflow run.",
+				Description: "Delivers a continue, redo, or stop decision (with optional owner comment) to a suspended approval step of a workflow run.",
 				Exposure:    operation.ExposureOwner,
 				Risk:        operation.RiskTrustGrant,
 				Commit:      operation.CommitTransactional,
@@ -98,9 +99,25 @@ func Catalog() operation.Catalog {
 						Summary:   "approval step id to resolve",
 					},
 					{
+						Name:    "decision",
+						Kind:    operation.KindEnum,
+						Summary: "approval decision: continue, redo, or stop",
+						Enum: []operation.EnumValue{
+							{Value: "continue"},
+							{Value: "redo"},
+							{Value: "stop"},
+						},
+					},
+					{
+						Name:      "comment",
+						Kind:      operation.KindString,
+						MaxLength: maxApprovalCommentSize,
+						Summary:   "optional owner comment (used when asking to redo)",
+					},
+					{
 						Name:    "reject",
 						Kind:    operation.KindBoolean,
-						Summary: "reject instead of approving",
+						Summary: "legacy flag equivalent to decision=stop",
 					},
 				},
 				Output: fieldsOutput(operation.OutputRecord, "run_id", "signal", "decision"),
@@ -262,6 +279,46 @@ func Catalog() operation.Catalog {
 					},
 				},
 				Output: fieldsOutput(operation.OutputTable, "id", "status", "definition", "goal"),
+			},
+			{
+				ID:           operationSaveProposal,
+				Summary:      "Save an untainted workflow proposal directly as a routine",
+				Description:  "Verifies a pending untainted workflow proposal digest and saves it as a versioned routine without running it first.",
+				Exposure:     operation.ExposureOwner,
+				Risk:         operation.RiskChange,
+				Commit:       operation.CommitTransactional,
+				Preview:      true,
+				Confirmation: operation.ConfirmPreviewUntilApply,
+				Needs:        needsWorkflows,
+				Params: []operation.Param{
+					{
+						Name:      "proposal_id",
+						Kind:      operation.KindString,
+						Required:  true,
+						Position:  1,
+						MinLength: 1,
+						MaxLength: maxProposalIDBytes,
+						Summary:   "pending proposal id",
+					},
+					{
+						Name:      "name",
+						Kind:      operation.KindString,
+						Required:  true,
+						Position:  2,
+						MinLength: 1,
+						MaxLength: maxRoutineNameLen,
+						Summary:   "routine name",
+					},
+					{
+						Name:      "digest",
+						Kind:      operation.KindString,
+						Required:  true,
+						MinLength: 12,
+						MaxLength: 64,
+						Summary:   "proposal SHA-256 digest",
+					},
+				},
+				Output: fieldsOutput(operation.OutputRecord, "id", "version", "name", "digest"),
 			},
 			{
 				ID:          operationSaveRoutine,

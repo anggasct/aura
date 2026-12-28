@@ -906,6 +906,90 @@
       "untrusted_output": false
     },
     {
+      "key": "aura_automation_starts_set@v1",
+      "name": "aura_automation_starts_set",
+      "version": "v1",
+      "server": "",
+      "plugin": false,
+      "description": "Set one or more starts on an automation\n\nSets up to 5 starts on an automation (time starts or when-you-ask). Adding a second start or switching to when-you-ask promotes a single-prompt job into a one-step routine while preserving its access, places, taint, and history.",
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "aura://operations/automation.starts.set/v1",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "automation or job id"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "expected version for optimistic locking"
+          },
+          "starts": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "time",
+                    "app",
+                    "ask"
+                  ]
+                },
+                "when": {
+                  "type": "object"
+                },
+                "timezone": {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                "trigger_id": {
+                  "type": "string",
+                  "maxLength": 128
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "starts"
+        ],
+        "additionalProperties": false
+      },
+      "required_capabilities": null,
+      "requires_approval": false,
+      "effectful": true,
+      "opt_in": true,
+      "owner_opt_in": true,
+      "external_sink": false,
+      "no_standing_grant": false,
+      "exact_display": true,
+      "orchestration": false,
+      "display": [
+        "id",
+        "version",
+        "starts"
+      ],
+      "has_validator": false,
+      "risk": "change",
+      "operation": "automation.starts.set",
+      "fresh_approval": false,
+      "owner_notice": false,
+      "untrusted_output": false
+    },
+    {
       "key": "aura_benchmarks_compare@v1",
       "name": "aura_benchmarks_compare",
       "version": "v1",
@@ -4810,7 +4894,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Create a new owner goal in draft state",
+      "description": "Create a new owner goal in draft state\n\nCreates a lasting owner goal that waits for an external condition or outcome until finished. Decision rule (stop at first yes): (1) told once at a time -\u003e reminder.add or cron.add with once; (2) repeats without end -\u003e cron.add; (3) can be finished now, including code or project work -\u003e do it now or plan_submit; (4) waits for something outside and has a point where it is finished -\u003e goals.create. Never classify code or project work as a goal.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/goals.create/v1",
@@ -4970,6 +5054,87 @@
             "type": "string",
             "pattern": "^\\+?(0|((\\d+(\\.\\d*)?|\\.\\d+)(ns|us|µs|μs|ms|s|m|h))+)$",
             "description": "updated minimum lead time"
+          },
+          "when": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "once",
+                  "daily",
+                  "weekly",
+                  "monthly",
+                  "interval"
+                ]
+              },
+              "date": {
+                "type": "string",
+                "maxLength": 10
+              },
+              "time": {
+                "type": "string",
+                "maxLength": 5
+              },
+              "fire_at_utc": {
+                "type": "string",
+                "maxLength": 40
+              },
+              "in_minutes": {
+                "type": "integer",
+                "minimum": 15,
+                "maximum": 525600
+              },
+              "times": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 5
+                },
+                "minItems": 1,
+                "maxItems": 12
+              },
+              "days": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 16
+                },
+                "minItems": 1,
+                "maxItems": 7
+              },
+              "day": {
+                "type": "string",
+                "maxLength": 8
+              },
+              "every_minutes": {
+                "type": "integer",
+                "enum": [
+                  15,
+                  30,
+                  60,
+                  120,
+                  180,
+                  240,
+                  360,
+                  480,
+                  720,
+                  1440
+                ]
+              },
+              "from": {
+                "type": "string",
+                "maxLength": 5
+              },
+              "to": {
+                "type": "string",
+                "maxLength": 5
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
@@ -4996,7 +5161,8 @@
         "constraints",
         "resource_keys",
         "dependencies",
-        "lead_time"
+        "lead_time",
+        "when"
       ],
       "has_validator": false,
       "risk": "change",
@@ -5024,6 +5190,7 @@
               "pending_approval",
               "active",
               "watching",
+              "waiting_answer",
               "paused",
               "paused_budget",
               "paused_dependency",
@@ -5137,12 +5304,21 @@
             "maxLength": 2000,
             "description": "concise plan summary"
           },
+          "deadline": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "RFC3339 end date (mandatory if goal has none; at most 1 year ahead)"
+          },
           "steps": {
             "type": "array",
             "description": "Ordered plan steps.",
             "items": {
               "type": "object",
               "properties": {
+                "id": {
+                  "type": "string",
+                  "maxLength": 64
+                },
                 "title": {
                   "type": "string",
                   "minLength": 1,
@@ -5155,6 +5331,19 @@
                 "slot": {
                   "type": "string",
                   "maxLength": 64
+                },
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "waiting",
+                    "active",
+                    "done",
+                    "skipped"
+                  ]
+                },
+                "result": {
+                  "type": "string",
+                  "maxLength": 160
                 }
               },
               "required": [
@@ -5230,6 +5419,9 @@
                 "schedule_expr": {
                   "type": "string",
                   "maxLength": 64
+                },
+                "when": {
+                  "type": "object"
                 },
                 "fire_at": {
                   "type": "string",
@@ -5311,6 +5503,7 @@
       "display": [
         "id",
         "summary",
+        "deadline",
         "steps",
         "workflows",
         "watchers",
@@ -13281,6 +13474,12 @@
                         "type": "string"
                       }
                     },
+                    "shows": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
                     "condition": {
                       "type": "string",
                       "minLength": 1,
@@ -16761,6 +16960,22 @@
     },
     {
       "tool_name": "aura_aura_version",
+      "tool_version": "v1",
+      "requires_approval": false,
+      "required_capabilities": null,
+      "allowed_trust": [
+        "owner_input",
+        "trusted_configuration",
+        "derived_untrusted"
+      ],
+      "constraints": {
+        "allow_network": false,
+        "max_output_bytes": 65536,
+        "timeout": 30000000000
+      }
+    },
+    {
+      "tool_name": "aura_automation_starts_set",
       "tool_version": "v1",
       "requires_approval": false,
       "required_capabilities": null,

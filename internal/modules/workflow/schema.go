@@ -217,6 +217,83 @@ const goalWorkflowStepVersion = 62
 
 const selfImproveWorkflowStepVersion = 74
 
+const routineMetaWorkflowStepVersion = 184
+
+const routineMetaWorkflowStepSQL = `
+CREATE TABLE workflow_approval_v184 (
+    definition_id TEXT NOT NULL,
+    definition_version INTEGER NOT NULL,
+    spec_sha256 TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('installed','proposal','routine','goal','self_improve','promoted_job')),
+    agent_id TEXT,
+    approver_id TEXT NOT NULL,
+    proposal_id TEXT REFERENCES workflow_proposal(id),
+    source_definition_id TEXT,
+    source_definition_version INTEGER,
+    goal_id TEXT,
+    self_improve_proposal_id TEXT NOT NULL DEFAULT '',
+    origin_job_id TEXT NOT NULL DEFAULT '',
+    tainted INTEGER NOT NULL DEFAULT 0 CHECK (tainted IN (0,1)),
+    persona_pins TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(persona_pins)),
+    approved_at TEXT NOT NULL,
+    PRIMARY KEY (definition_id, definition_version),
+    FOREIGN KEY (definition_id, definition_version) REFERENCES workflow_definition(id, version) ON DELETE RESTRICT,
+    CHECK (kind != 'proposal' OR (proposal_id IS NOT NULL AND source_definition_id IS NULL AND source_definition_version IS NULL AND origin_job_id = '')),
+    CHECK ((source_definition_id IS NULL) = (source_definition_version IS NULL)),
+    CHECK (proposal_id IS NULL OR source_definition_id IS NULL),
+    CHECK (kind != 'routine' OR ((proposal_id IS NOT NULL) != (source_definition_id IS NOT NULL AND source_definition_version IS NOT NULL))),
+    CHECK (kind != 'goal' OR (goal_id IS NOT NULL AND length(trim(goal_id)) > 0)),
+    CHECK (kind != 'self_improve' OR self_improve_proposal_id != ''),
+    CHECK ((kind = 'promoted_job') = (origin_job_id != '')),
+    CHECK (kind IN ('proposal', 'routine') OR proposal_id IS NULL),
+    CHECK (kind = 'routine' OR (source_definition_id IS NULL AND source_definition_version IS NULL)),
+    CHECK (kind = 'goal' OR goal_id IS NULL),
+    CHECK (kind = 'self_improve' OR self_improve_proposal_id = '')
+);
+
+INSERT INTO workflow_approval_v184 (
+    definition_id, definition_version, spec_sha256, kind, agent_id, approver_id,
+    proposal_id, source_definition_id, source_definition_version, goal_id,
+    self_improve_proposal_id, origin_job_id, tainted, persona_pins, approved_at
+)
+SELECT
+    definition_id, definition_version, spec_sha256, kind, agent_id, approver_id,
+    proposal_id, source_definition_id, source_definition_version, goal_id,
+    self_improve_proposal_id, '', tainted, persona_pins, approved_at
+FROM workflow_approval;
+
+DROP TABLE workflow_approval;
+ALTER TABLE workflow_approval_v184 RENAME TO workflow_approval;
+
+CREATE TRIGGER workflow_approval_persona_pins_immutable
+BEFORE UPDATE OF persona_pins ON workflow_approval
+BEGIN
+    SELECT RAISE(ABORT, 'workflow_approval.persona_pins is immutable');
+END;
+
+CREATE TABLE workflow_routine_meta (
+    definition_id TEXT PRIMARY KEY,
+    origin_job_id TEXT NOT NULL DEFAULT '',
+    access        TEXT NOT NULL DEFAULT 'look' CHECK (access IN ('look', 'ask')),
+    tell          TEXT NOT NULL DEFAULT 'matters' CHECK (tell IN ('always', 'matters')),
+    places_json   TEXT NOT NULL DEFAULT '["app"]' CHECK (json_valid(places_json)),
+    project_id    TEXT NOT NULL DEFAULT '',
+    context       TEXT NOT NULL DEFAULT 'full' CHECK (context IN ('full', 'web_only')),
+    tainted       INTEGER NOT NULL DEFAULT 0 CHECK (tainted IN (0, 1)),
+    taint_source  TEXT CHECK ((taint_source IS NOT NULL) = (tainted = 1) AND (taint_source IS NULL OR length(taint_source) BETWEEN 1 AND 120)),
+    needs_check   INTEGER NOT NULL DEFAULT 0 CHECK (needs_check IN (0, 1)),
+    version       INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+    created_at    TEXT NOT NULL CHECK (length(trim(created_at)) > 0),
+    updated_at    TEXT NOT NULL CHECK (length(trim(updated_at)) > 0)
+);
+CREATE UNIQUE INDEX workflow_routine_meta_origin_job_uidx
+    ON workflow_routine_meta(origin_job_id) WHERE origin_job_id != '';
+
+ALTER TABLE workflow_step_run ADD COLUMN acted INTEGER NOT NULL DEFAULT 0 CHECK (acted IN (0, 1));
+ALTER TABLE workflow_step_run ADD COLUMN redo_count INTEGER NOT NULL DEFAULT 0 CHECK (redo_count BETWEEN 0 AND 3);
+ALTER TABLE workflow_step_run ADD COLUMN comment TEXT NOT NULL DEFAULT '';
+`
+
 const selfImproveWorkflowStepSQL = `
 ALTER TABLE workflow_definition
     ADD COLUMN retired_at TEXT;
@@ -286,6 +363,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: goalWorkflowStepVersion, SQL: goalWorkflowStepSQL},
 			{Version: selfImproveWorkflowStepVersion, SQL: selfImproveWorkflowStepSQL, DisableForeignKeys: true},
 			{Version: botVersionOriginStepVersion, SQL: botVersionOriginStepSQL},
+			{Version: routineMetaWorkflowStepVersion, SQL: routineMetaWorkflowStepSQL, DisableForeignKeys: true},
 		},
 	}
 }

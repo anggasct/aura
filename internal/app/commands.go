@@ -794,6 +794,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		WorkflowChecker: func(ctx context.Context, id string) error {
 			return checkScheduledWorkflow(ctx, cfg, a.db, id)
 		},
+		Routines:   newCLIWorkflowRoutinePort(a.db, a.interpreter),
 		WebTools:   webToolsOfPersona(func() (*auraagent.Registry, error) { return buildAgentRegistry(cfg) }),
 		Owner:      &cfg.Broadcast,
 		TriggerPin: &skillsScriptSource{engine: a.skillsEngine, cfg: cfg, db: a.db, logger: a.logger},

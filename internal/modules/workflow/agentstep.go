@@ -137,7 +137,7 @@ func (r *AgentTurnRunner) admit(ctx context.Context, call *AgentStepCall) (*agen
 		pin:       pin,
 		sessionID: StepSessionID(call.RunID, call.StepID, call.Attempt),
 		approval:  approval,
-		tally:     &turnTally{},
+		tally:     &turnTally{tools: r.tools},
 		tainted:   call.Origin.Tainted || approval.Tainted,
 		private:   hasWorkspaceTool(step) || slices.ContainsFunc(call.Inputs, func(input AgentStepInput) bool { return input.Private }),
 		maxTokens: maxTokens,
@@ -261,45 +261,49 @@ func (r *AgentTurnRunner) drive(ctx context.Context, attempt *agentAttempt, text
 	if execErr != nil {
 		err := mapAgentTurnError(ctx, execErr)
 		r.finished(ctx, attempt, string(failureCode(err)))
-		return AgentStepResult{Tokens: tally.tokens}, err
+		return AgentStepResult{Tokens: tally.tokens, Acted: tally.acted}, err
 	}
 	tainted := attempt.outputTainted()
 	output, err := attempt.envelope()
 	if err != nil {
 		r.finished(ctx, attempt, string(ErrorCodeAgentOutputInvalid))
-		return AgentStepResult{Tokens: tally.tokens}, err
+		return AgentStepResult{Tokens: tally.tokens, Acted: tally.acted}, err
 	}
 	r.finished(ctx, attempt, "succeeded")
-	return AgentStepResult{Output: output, Tokens: tally.tokens, Tainted: tainted, Private: attempt.private}, nil
+	return AgentStepResult{Output: output, Tokens: tally.tokens, Tainted: tainted, Private: attempt.private, Acted: tally.acted}, nil
 }
 
 func agentJournalPrefix(call *AgentStepCall) string {
 	return "run/" + call.RunID + "/step/" + call.StepID + "/attempt/" + strconv.Itoa(call.Attempt) + "/agent/"
 }
 
-func mergeAgentToolRestriction(stepTools []string, constraints *turn.ToolRestriction) *turn.ToolRestriction {
-	allowed := append([]string{}, stepTools...)
+func mergeAgentToolRestriction(stepTools []string, constraints *turn.ToolRestriction, promotedFull bool) *turn.ToolRestriction {
 	if constraints == nil {
-		return &turn.ToolRestriction{Allowed: allowed}
+		return &turn.ToolRestriction{Allowed: append([]string{}, stepTools...)}
 	}
-	if len(constraints.Allowed) > 0 {
-		filtered := make([]string, 0, len(allowed))
-		for _, name := range allowed {
+	var allowed []string
+	switch {
+	case len(stepTools) > 0 && len(constraints.Allowed) > 0:
+		allowed = make([]string, 0, len(stepTools))
+		for _, name := range stepTools {
 			if slices.Contains(constraints.Allowed, name) {
-				filtered = append(filtered, name)
+				allowed = append(allowed, name)
 			}
 		}
-		allowed = filtered
-	} else {
+	case len(stepTools) > 0:
+		allowed = append([]string{}, stepTools...)
+	case len(constraints.Allowed) > 0:
+		allowed = slices.Clone(constraints.Allowed)
+	case promotedFull:
 		allowed = nil
+	default:
+		allowed = []string{}
 	}
-	return &turn.ToolRestriction{
-		Allowed:           allowed,
-		AllowedRecipients: slices.Clone(constraints.AllowedRecipients),
-		AllowedDomains:    slices.Clone(constraints.AllowedDomains),
-		DenyDestructive:   constraints.DenyDestructive,
-		DenyTrustGrant:    constraints.DenyTrustGrant,
-	}
+	cp := *constraints
+	cp.Allowed = allowed
+	cp.AllowedRecipients = slices.Clone(constraints.AllowedRecipients)
+	cp.AllowedDomains = slices.Clone(constraints.AllowedDomains)
+	return &cp
 }
 
 func agentTurnRequest(ctx context.Context, attempt *agentAttempt, text string) *turn.TurnRequest {
@@ -310,22 +314,26 @@ func agentTurnRequest(ctx context.Context, attempt *agentAttempt, text string) *
 		scopeKey = "wf:" + strings.TrimSpace(call.DefinitionID)
 	}
 	return &turn.TurnRequest{
-		TurnID:          attempt.sessionID,
-		SessionID:       attempt.sessionID,
-		IdempotencyKey:  attempt.sessionID,
-		PrincipalID:     call.Origin.PrincipalID,
-		PrincipalClass:  principal.ParseClass(call.Origin.PrincipalClass),
-		Origin:          turn.OriginWorkflow,
-		Parts:           []runtimeingress.InputPart{{Text: text}},
-		Deadline:        deadline,
-		Budget:          turn.Budget{MaxTokens: attempt.maxTokens},
-		BudgetPool:      call.Origin.BudgetPool,
-		BudgetScopeKey:  scopeKey,
-		AgentID:         attempt.persona,
-		BotVersionID:    call.Origin.BotVersionID,
-		Persona:         attempt.pin,
-		InputTainted:    attempt.tainted,
-		ToolRestriction: mergeAgentToolRestriction(call.Executor.Tools, call.Origin.ToolConstraints),
+		TurnID:         attempt.sessionID,
+		SessionID:      attempt.sessionID,
+		IdempotencyKey: attempt.sessionID,
+		PrincipalID:    call.Origin.PrincipalID,
+		PrincipalClass: principal.ParseClass(call.Origin.PrincipalClass),
+		Origin:         turn.OriginWorkflow,
+		Parts:          []runtimeingress.InputPart{{Text: text}},
+		Deadline:       deadline,
+		Budget:         turn.Budget{MaxTokens: attempt.maxTokens},
+		BudgetPool:     call.Origin.BudgetPool,
+		BudgetScopeKey: scopeKey,
+		AgentID:        attempt.persona,
+		BotVersionID:   call.Origin.BotVersionID,
+		Persona:        attempt.pin,
+		InputTainted:   attempt.tainted,
+		ToolRestriction: mergeAgentToolRestriction(
+			call.Executor.Tools,
+			call.Origin.ToolConstraints,
+			attempt.approval != nil && attempt.approval.Kind == ApprovalPromotedJob,
+		),
 	}
 }
 
@@ -404,6 +412,12 @@ func agentInputText(call *AgentStepCall) (string, error) {
 	for _, input := range call.Inputs {
 		block("[workflow step output "+input.StepID+"]", "[/workflow step output]", turn.QuoteUntrusted(string(input.Output)))
 	}
+	if len(call.RedoPreviousOutput) > 0 {
+		block("[workflow previous output]", "[/workflow previous output]", turn.QuoteUntrusted(string(call.RedoPreviousOutput)))
+	}
+	if strings.TrimSpace(call.RedoComment) != "" {
+		block("[workflow owner redo comment]", "[/workflow owner redo comment]", strings.TrimSpace(call.RedoComment))
+	}
 	if text.Len() > maxAgentInputBytes {
 		return "", codedError(ErrorCodeExecutorInvalid, "agent step input exceeds "+strconv.Itoa(maxAgentInputBytes)+" bytes")
 	}
@@ -411,10 +425,12 @@ func agentInputText(call *AgentStepCall) (string, error) {
 }
 
 type turnTally struct {
+	tools        StepToolCatalog
 	tokens       int64
 	toolCalls    int
 	refusedCalls int
 	webResult    bool
+	acted        bool
 	finalText    string
 	answered     bool
 }
@@ -459,11 +475,44 @@ func (t *turnTally) observeToolResult(response *llm.FunctionResponse) {
 	failure, failed := response.Response["error"].(string)
 	if !failed {
 		t.webResult = t.webResult || isWebTool(response.Name)
+		if t.tools == nil {
+			t.acted = true
+		} else if def, found := t.tools.Definition(response.Name, tools.Version); !found || tools.IsChangingTool(&def) {
+			t.acted = true
+		}
 		return
 	}
 	if strings.Contains(failure, string(toolbroker.ResultApprovalRequired)) || strings.Contains(failure, string(toolbroker.ResultUntrustedInputNoApprover)) {
 		t.refusedCalls++
 	}
+	if !isPreExecutionDenialMessage(failure) {
+		if t.tools == nil {
+			t.acted = true
+		} else if def, found := t.tools.Definition(response.Name, tools.Version); !found || tools.IsChangingTool(&def) {
+			t.acted = true
+		}
+	}
+}
+
+func isPreExecutionDenialMessage(msg string) bool {
+	for _, code := range []toolbroker.ResultClass{
+		toolbroker.ResultInvalidArgument,
+		toolbroker.ResultPolicyDenied,
+		toolbroker.ResultApprovalRequired,
+		toolbroker.ResultCapabilityUnavailable,
+		toolbroker.ResultToolTierDenied,
+		toolbroker.ResultApprovalDisplayTooLarge,
+		toolbroker.ResultUntrustedInputNoApprover,
+		toolbroker.ResultUntrustedInputTrustGrant,
+		toolbroker.ResultOwnerTurnRequired,
+		toolbroker.ResultFreshApprovalRequired,
+		toolbroker.ResultParkedLimitReached,
+	} {
+		if strings.Contains(msg, string(code)) {
+			return true
+		}
+	}
+	return false
 }
 
 type agentOutput struct {

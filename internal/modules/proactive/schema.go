@@ -181,6 +181,13 @@ WHERE id = 1
 
 const inheritedTimezoneStepVersion = 141
 
+const triggerWhenStepVersion = 183
+
+const schemaStep183SQL = `
+ALTER TABLE proactive_trigger
+    ADD COLUMN when_json TEXT NOT NULL DEFAULT '' CHECK (when_json = '' OR json_valid(when_json));
+`
+
 const schemaStep141SQL = `
 CREATE TABLE proactive_state_v141 (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -228,6 +235,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: smartHomeSourceStepVersion, SQL: schemaStep97SQL},
 			{Version: purchasesSourceStepVersion, SQL: schemaStep121SQL},
 			{Version: inheritedTimezoneStepVersion, SQL: schemaStep141SQL, DisableForeignKeys: true},
+			{Version: triggerWhenStepVersion, SQL: schemaStep183SQL},
 		},
 	}
 }

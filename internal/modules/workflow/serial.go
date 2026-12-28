@@ -24,6 +24,9 @@ type journaledAttempt struct {
 	Tokens         int64           `json:"tokens,omitempty"`
 	Tainted        bool            `json:"tainted,omitempty"`
 	Private        bool            `json:"private,omitempty"`
+	Acted          bool            `json:"acted,omitempty"`
+	RedoCount      int             `json:"redo_count,omitempty"`
+	Comment        string          `json:"comment,omitempty"`
 }
 
 func journaledFromUpdate(update *stepUpdate) journaledAttempt {
@@ -39,6 +42,9 @@ func journaledFromUpdate(update *stepUpdate) journaledAttempt {
 		Tokens:         update.Tokens,
 		Tainted:        update.Tainted,
 		Private:        update.Private,
+		Acted:          update.Acted,
+		RedoCount:      update.RedoCount,
+		Comment:        update.Comment,
 	}
 }
 
@@ -55,6 +61,9 @@ func updateFromJournaled(record *journaledAttempt) *stepUpdate {
 		Tokens:         record.Tokens,
 		Tainted:        record.Tainted,
 		Private:        record.Private,
+		Acted:          record.Acted,
+		RedoCount:      record.RedoCount,
+		Comment:        record.Comment,
 	}
 }
 
@@ -93,6 +102,18 @@ func (i *Interpreter) driveSerial(ctx context.Context, inv durable.Invocation, r
 	if err != nil {
 		return "", err
 	}
+	if summary.ParentRunID == "" && shouldSerializeDefinition(&summary.Origin) {
+		releaseGate, gerr := i.acquireDefGate(ctx, summary.DefinitionID)
+		if gerr != nil {
+			if durable.Preempted(ctx) {
+				return "", gerr
+			}
+			settled = true
+			_ = i.store.SetRunStatus(context.WithoutCancel(ctx), runID, RunCancelled)
+			return RunCancelled, gerr
+		}
+		defer releaseGate()
+	}
 	compiled, ok := i.compiledFor(ctx, summary.DefinitionID, summary.DefinitionVersion)
 	if !ok {
 		return "", codedError(ErrorCodeDefinitionNotFound, "definition "+summary.DefinitionID+" is not loaded")
@@ -119,13 +140,18 @@ func (i *Interpreter) driveSerial(ctx context.Context, inv durable.Invocation, r
 		input:            input,
 		outputs:          map[string]json.RawMessage{},
 		statuses:         map[string]string{},
+		stepAttempts:     map[string]int{},
+		stepRedoIter:     map[string]int{},
+		stepActed:        map[string]bool{},
+		redoComments:     map[string]string{},
+		redoPrevOutputs:  map[string]json.RawMessage{},
 		labels:           newLabelLedger(),
 		awaiting:         map[string]bool{},
 		budget:           i.budgetFor(compiled.spec, inherited),
 	}
 	for _, stepID := range compiled.graph.Order {
 		execution.driveStep(ctx, compiled.graph.ByStep[stepID])
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || execution.isStopped() {
 			break
 		}
 	}
@@ -139,6 +165,13 @@ func (i *Interpreter) driveSerial(ctx context.Context, inv durable.Invocation, r
 		}
 		settled = true
 		return "", err
+	}
+	if execution.isStopped() {
+		if setErr := i.store.SetRunStatus(persistCtx, runID, RunCancelled); setErr != nil {
+			return "", setErr
+		}
+		settled = true
+		return RunCancelled, nil
 	}
 	if execution.failedStep != "" {
 		if err := i.store.SetRunFailure(persistCtx, runID, execution.failedCode); err != nil {
@@ -155,26 +188,38 @@ func (i *Interpreter) driveSerial(ctx context.Context, inv durable.Invocation, r
 }
 
 func (e *stepExecution) driveStep(ctx context.Context, step *StepSpec) {
-	if e.isFailed() {
+	if e.isFailed() || e.isStopped() {
 		return
 	}
 	if !e.gate(ctx, step) {
 		return
 	}
+	e.driveStepAttemptsSerial(ctx, step, e.nextAttemptFor(step.ID))
+}
 
-	attempt := 0
+func (e *stepExecution) driveStepAttemptsSerial(ctx context.Context, step *StepSpec, baseAttempt int) bool {
+	attempt := baseAttempt
+	maxAttempt := baseAttempt + step.Retry.Attempts
 	for {
 		if !e.budget.admit() {
 			e.exhaustBudget(ctx, step, attempt, "max_steps")
-			return
+			return false
 		}
 		update, ended := e.executeSerial(ctx, step, attempt)
 		if ended || durable.Preempted(ctx) {
-			return
+			return false
+		}
+		e.recordAttemptUsed(step.ID, update.Attempt)
+		if update.Acted {
+			e.markStepActed(step.ID)
+		}
+		if e.isStopped() {
+			_ = e.terminal(ctx, step.ID, update)
+			return false
 		}
 		if !e.budget.spend(update.Tokens) {
 			e.exhaustBudget(ctx, step, update.Attempt, "max_tokens")
-			return
+			return false
 		}
 		if update.Status == StepSucceeded && update.ErrorCode == "" {
 			if err := e.sinkOutput(ctx, update); err != nil {
@@ -182,32 +227,32 @@ func (e *stepExecution) driveStep(ctx context.Context, step *StepSpec) {
 					err = errors.Join(err, terminalErr)
 				}
 				e.failRun(ctx, step.ID, err)
-				return
+				return false
 			}
 			if err := e.terminal(ctx, step.ID, update); err != nil {
 				e.failRun(ctx, step.ID, err)
-				return
+				return false
 			}
 			e.recordSuccess(step.ID, update)
-			return
+			return true
 		}
 		if update.ErrorCode == "" {
 			update.ErrorCode = string(ErrorCodeStepFailed)
 		}
-		if attempt >= step.Retry.Attempts || finalFailure(update.ErrorCode) {
+		if attempt >= maxAttempt || finalFailure(update.ErrorCode) {
 			if err := e.terminal(ctx, step.ID, update); err != nil {
 				e.failRun(ctx, step.ID, err)
-				return
+				return false
 			}
 			e.failRun(ctx, step.ID, finalStepError(step.ID, attempt, update.ErrorCode))
-			return
+			return false
 		}
-		if err := e.terminal(ctx, step.ID, &stepUpdate{Status: StepFailed, Attempt: attempt, ErrorCode: update.ErrorCode}); err != nil {
+		if err := e.terminal(ctx, step.ID, &stepUpdate{Status: StepFailed, Attempt: attempt, ErrorCode: update.ErrorCode, Acted: update.Acted}); err != nil {
 			e.failRun(ctx, step.ID, err)
-			return
+			return false
 		}
 		if err := e.invocation.Sleep(step.Retry.Backoff); err != nil {
-			return
+			return false
 		}
 		attempt++
 	}
@@ -325,37 +370,74 @@ func (e *stepExecution) runWaitStepSerial(ctx context.Context, step *StepSpec, a
 }
 
 func (e *stepExecution) runApprovalStepSerial(ctx context.Context, step *StepSpec, attempt int) *stepUpdate {
-	if requester := e.interpreter.options.Approvals; requester != nil {
-		if _, err := e.invocation.RunAction(ctx, "run/"+e.runID+"/step/"+step.ID+"/approval-request/attempt/"+strconv.Itoa(attempt), func(actionCtx context.Context) ([]byte, error) {
-			if err := requester.Request(actionCtx, e.runID, step.ID); err != nil {
-				return nil, err
+	redoCount := 0
+	for {
+		if requester := e.interpreter.options.Approvals; requester != nil {
+			if _, err := e.invocation.RunAction(ctx, "run/"+e.runID+"/step/"+step.ID+"/approval-request/attempt/"+strconv.Itoa(attempt+redoCount), func(actionCtx context.Context) ([]byte, error) {
+				if err := requester.Request(actionCtx, e.runID, step.ID); err != nil {
+					return nil, err
+				}
+				return []byte(`{}`), nil
+			}); err != nil {
+				return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, ErrorCode: string(ErrorCodeStepFailed), Detail: err.Error(), EndedAt: nowPtr(), RedoCount: redoCount}
 			}
-			return []byte(`{}`), nil
-		}); err != nil {
-			return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, ErrorCode: string(ErrorCodeStepFailed), Detail: err.Error(), EndedAt: nowPtr()}
+		}
+		e.suspendRun(ctx, step.ID)
+		payload, timedOut, ok := e.invocation.Wait(ctx, "approval."+step.ID, step.Timeout)
+		e.resumeRun(ctx, step.ID)
+		if !ok {
+			return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, ErrorCode: string(waitCancelErrorCode(ctx)), EndedAt: nowPtr(), Detail: errWaitCancelled.Error(), RedoCount: redoCount}
+		}
+		if timedOut {
+			return &stepUpdate{
+				Status:    StepFailed,
+				Attempt:   attempt + 1,
+				EndedAt:   nowPtr(),
+				ErrorCode: string(ErrorCodeStepTimeout),
+				RedoCount: redoCount,
+			}
+		}
+		parsed, err := parseApprovalSignal(payload)
+		if err != nil {
+			return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, ErrorCode: string(ErrorCodeStepFailed), Detail: "approval signal payload must carry a decision", EndedAt: nowPtr(), RedoCount: redoCount}
+		}
+		if parsed.stop {
+			e.markStopped()
+			return &stepUpdate{Status: StepSkipped, Attempt: attempt + 1, EndedAt: nowPtr(), Output: payload, RedoCount: redoCount, Comment: parsed.comment}
+		}
+		if parsed.redo {
+			subgraph := RedoSubgraph(e.graph, step)
+			if e.subgraphHasActed(subgraph) {
+				return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, ErrorCode: string(ErrorCodeStepAlreadyActed), Detail: "cannot redo because a step in the redo subgraph already acted", EndedAt: nowPtr(), RedoCount: redoCount, Comment: parsed.comment}
+			}
+			if redoCount >= MaxRedoCount {
+				return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, ErrorCode: string(ErrorCodeRedoLimit), Detail: "redo limit reached", EndedAt: nowPtr(), RedoCount: redoCount, Comment: parsed.comment}
+			}
+			redoCount++
+			_ = e.terminal(ctx, step.ID, &stepUpdate{Status: StepRunning, Attempt: attempt, RedoCount: redoCount, Comment: parsed.comment})
+			if !e.redoSubgraphSerial(ctx, subgraph, parsed.comment) {
+				return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, ErrorCode: string(ErrorCodeStepFailed), Detail: "redo subgraph failed", EndedAt: nowPtr(), RedoCount: redoCount, Comment: parsed.comment}
+			}
+			continue
+		}
+		if !parsed.approved {
+			return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, ErrorCode: string(ErrorCodeApprovalRejected), Detail: "approval was rejected", EndedAt: nowPtr(), RedoCount: redoCount, Comment: parsed.comment}
+		}
+		tainted, private := e.labels.outputOf(step, e.origin.Tainted, reportedLabels{tainted: parsed.tainted})
+		return &stepUpdate{Status: StepSucceeded, Attempt: attempt + 1, EndedAt: nowPtr(), Output: payload, Tainted: tainted, Private: private, RedoCount: redoCount, Comment: parsed.comment}
+	}
+}
+
+func (e *stepExecution) redoSubgraphSerial(ctx context.Context, subgraph []string, comment string) bool {
+	for _, sid := range subgraph {
+		e.setRedoContext(sid, comment)
+		subStep := e.graph.ByStep[sid]
+		if subStep == nil {
+			continue
+		}
+		if !e.driveStepAttemptsSerial(ctx, subStep, e.nextAttemptFor(sid)) {
+			return false
 		}
 	}
-	e.suspendRun(ctx, step.ID)
-	payload, timedOut, ok := e.invocation.Wait(ctx, "approval."+step.ID, step.Timeout)
-	e.resumeRun(ctx, step.ID)
-	if !ok {
-		return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, ErrorCode: string(waitCancelErrorCode(ctx)), EndedAt: nowPtr(), Detail: errWaitCancelled.Error()}
-	}
-	if timedOut {
-		return &stepUpdate{
-			Status:    StepFailed,
-			Attempt:   attempt + 1,
-			EndedAt:   nowPtr(),
-			ErrorCode: string(ErrorCodeStepTimeout),
-		}
-	}
-	parsed, err := parseApprovalSignal(payload)
-	if err != nil {
-		return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, ErrorCode: string(ErrorCodeStepFailed), Detail: "approval signal payload must carry a decision", EndedAt: nowPtr()}
-	}
-	if !parsed.approved {
-		return &stepUpdate{Status: StepFailed, Attempt: attempt + 1, ErrorCode: string(ErrorCodeApprovalRejected), Detail: "approval was rejected", EndedAt: nowPtr()}
-	}
-	tainted, private := e.labels.outputOf(step, e.origin.Tainted, reportedLabels{tainted: parsed.tainted})
-	return &stepUpdate{Status: StepSucceeded, Attempt: attempt + 1, EndedAt: nowPtr(), Output: payload, Tainted: tainted, Private: private}
+	return true
 }

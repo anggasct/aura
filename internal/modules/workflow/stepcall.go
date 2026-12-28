@@ -6,6 +6,7 @@ type StepCall struct {
 	RunID             string
 	StepID            string
 	Attempt           int
+	RedoIteration     int
 	Origin            RunOrigin
 	DefinitionDigest  string
 	DefinitionID      string
