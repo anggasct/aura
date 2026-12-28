@@ -197,6 +197,7 @@ func SafetyGroupFor(def *Definition) SafetyGroup {
 		strings.HasPrefix(op, "attachments.") ||
 		strings.HasPrefix(op, "images.") ||
 		strings.HasPrefix(op, "canvas.") ||
+		strings.HasPrefix(op, "views.") ||
 		strings.HasPrefix(op, "meetings.") ||
 		strings.HasPrefix(op, "sessions.") {
 		return SafetyGroupExternalFiles

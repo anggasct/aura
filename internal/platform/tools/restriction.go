@@ -48,7 +48,7 @@ func LookAllowed(def *Definition, allowReadOnlyExec bool) (allowed bool, reason 
 		return false, "tool definition is missing"
 	}
 	name := strings.ToLower(strings.TrimSpace(def.Name))
-	if name == AutomationResultToolName {
+	if name == AutomationResultToolName || name == "aura_views_commit_refresh" {
 		return true, ""
 	}
 	if strings.HasPrefix(name, "browser_") {

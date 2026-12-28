@@ -1402,6 +1402,29 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 			}); err != nil {
 				t.Fatalf("seed canvas panel: %v", err)
 			}
+			seededView, err := canvasMod.Service().KeepView(t.Context(), &canvas.KeepSavedViewInput{
+				OwnerID:   principal.OwnerID,
+				Title:     "Rules Seed View",
+				SessionID: operationtest.SessionID,
+				Blueprint: json.RawMessage(`{"schema_version":"a2ui.v1","root":{"type":"text","text":"Ready"}}`),
+			})
+			if err != nil {
+				t.Fatalf("seed saved view: %v", err)
+			}
+			if _, err := canvasMod.Service().TriggerManualRenewal(t.Context(), principal.OwnerID, seededView.View.ID); err != nil {
+				t.Fatalf("lock seeded saved view for commit-refresh: %v", err)
+			}
+			viewsBindings := canvasMod.ViewsBindings()
+			for i := range viewsBindings {
+				orig := viewsBindings[i].Handle
+				if orig != nil {
+					viewsBindings[i].Handle = func(ctx context.Context, call *operation.Call) (operation.Result, error) {
+						patched := *call
+						patched.Input = []byte(strings.ReplaceAll(string(call.Input), "sv_rules_1", seededView.View.ID))
+						return orig(ctx, &patched)
+					}
+				}
+			}
 			rulesArtifacts := storage.NewArtifactStore(db, filepath.Join(t.TempDir(), "artifacts"), storage.DefaultArtifactQuotaBytes)
 			attachmentsMod, err := attachments.New(&attachments.ModuleDeps{
 				DB:        db,
@@ -1497,6 +1520,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				broadcastOperations.Bindings(),
 				browserOperations.Bindings(),
 				canvasMod.Bindings(),
+				viewsBindings,
 				imagegenmod.UnavailableOperations().Bindings(),
 				commandcenter.UnavailableOperations().Bindings(),
 				staff.UnavailableOperations().Bindings(),
@@ -1849,6 +1873,10 @@ var registrySampleInput = map[string]string{
 	"aura_canvas_present_a2ui":           `{"panel_id":"pnl_rules_a2ui","title":"Interactive Controls","blueprint":{"schema_version":"a2ui.v1","root":{"type":"text","text":"Ready"}}}`,
 	"aura_canvas_present_mcp_app":        `{"panel_id":"pnl_rules_mcp","title":"MCP Widget","mcp_server":"demo","resource_uri":"ui://demo/widget"}`,
 	"aura_canvas_update":                 `{"panel_id":"pnl_rules_1","status":"success"}`,
+	"aura_views_commit_refresh":          `{"view_id":"sv_rules_1","blueprint":{"schema_version":"a2ui.v1","root":{"type":"text","text":"Updated"}},"summary":"Refreshed"}`,
+	"aura_views_get":                     `{"view_id":"sv_rules_1"}`,
+	"aura_views_list":                    `{}`,
+	"aura_views_propose_keep":            `{"panel_id":"pnl_rules_1","title":"Build Status"}`,
 	"aura_home_actuate":                  `{"entity_id":"light.living_room","service":"turn_on"}`,
 	"aura_home_list":                     `{}`,
 	"aura_home_rules_list":               `{}`,

@@ -9076,6 +9076,7 @@ func buildAppChannel(
 			OnPairingCancelled: onPairingCancelled,
 			Canvas:             newAppCanvasServiceAdapter(canvasSvc),
 			CanvasHandler:      newAppCanvasFrameHandler(canvasSvc),
+			Views:              newAppViewsServiceAdapter(canvasSvc),
 			Images:             imagesSvc,
 			Reviewer:           newAppReviewerControlAdapter(reviewerMod),
 			Nodes:              newAppNodeServiceAdapter(nodesSvc),
@@ -10151,16 +10152,22 @@ func (a *appTalkSinkAdapter) SendAudio(ctx context.Context, chunk talk.AudioChun
 }
 
 type canvasModuleWiring struct {
-	db        *sql.DB
-	cfg       *canvas.Config
-	hub       *turn.SessionHub
-	engine    *runtimeengine.Engine
-	registry  *auraagent.Registry
-	turnStore *turnstore.TurnStore
-	mcpMgr    func() *mcp.Manager
-	ops       func() *operation.Registry
-	now       func() time.Time
-	logger    *slog.Logger
+	db             *sql.DB
+	cfg            *canvas.Config
+	hub            *turn.SessionHub
+	engine         *runtimeengine.Engine
+	registry       *auraagent.Registry
+	turnStore      *turnstore.TurnStore
+	mcpMgr         func() *mcp.Manager
+	ops            func() *operation.Registry
+	schedules      canvas.ViewSchedulePort
+	renewalExec    canvas.ViewRenewalExecutor
+	notifier       canvas.ViewNotifier
+	appReadOnly    canvas.AppReadOnlyChecker
+	monthlyBudget  canvas.OwnerMonthlyBudgetReader
+	sessionCreator canvas.ViewSessionCreator
+	now            func() time.Time
+	logger         *slog.Logger
 }
 
 func RegisterCanvasSessionDeleteHook(ts *turnstore.TurnStore, store *canvas.SQLiteStore) {
@@ -10202,15 +10209,21 @@ func buildCanvasModule(w *canvasModuleWiring) (*canvas.Module, error) {
 		eventRecorder = &appCanvasEventRecorder{turns: w.turnStore, clock: w.now}
 	}
 	return canvas.New(&canvas.ModuleDeps{
-		DB:          w.db,
-		Config:      w.cfg,
-		Broadcaster: broadcaster,
-		Turns:       turnSubmitter,
-		MCPApps:     mcpProvider,
-		Operations:  opInspector,
-		Events:      eventRecorder,
-		Now:         w.now,
-		Logger:      w.logger,
+		DB:             w.db,
+		Config:         w.cfg,
+		Broadcaster:    broadcaster,
+		Turns:          turnSubmitter,
+		MCPApps:        mcpProvider,
+		Operations:     opInspector,
+		Events:         eventRecorder,
+		Schedules:      w.schedules,
+		RenewalExec:    w.renewalExec,
+		Notifier:       w.notifier,
+		AppReadOnly:    w.appReadOnly,
+		MonthlyBudget:  w.monthlyBudget,
+		SessionCreator: w.sessionCreator,
+		Now:            w.now,
+		Logger:         w.logger,
 	})
 }
 
@@ -10342,6 +10355,14 @@ func (a appImageSessionOwnership) SessionOwner(ctx context.Context, sessionID st
 	return sess.OwnerID, nil
 }
 
+func (a appImageSessionOwnership) SessionProjectID(ctx context.Context, sessionID string) (string, error) {
+	sess, err := a.sessions.Get(ctx, sessionID)
+	if err != nil {
+		return "", err
+	}
+	return sess.ProjectID, nil
+}
+
 func buildImageGenModule(w *imageGenModuleWiring) (*imagegenmod.Module, bool, error) {
 	if w == nil || w.db == nil || w.cfg == nil {
 		return nil, false, nil
@@ -10443,6 +10464,7 @@ func buildImageGenModule(w *imageGenModuleWiring) (*imagegenmod.Module, bool, er
 		Signer:      identity,
 		Sessions:    appImageSessionOwnership{sessions: turnstore.NewSessionService(w.db)},
 		Broadcaster: broadcaster,
+		StorageRoot: dataRoot,
 		Now:         w.now,
 		Logger:      w.logger,
 	})
@@ -43290,4 +43312,778 @@ func (s *appGoalsService) Get(ctx context.Context, ownerID, id string) (*appchan
 	}
 	view := s.buildGoalView(detail)
 	return &view, nil
+}
+
+type lateSavedViewRenewal struct {
+	mu  sync.RWMutex
+	svc *canvas.Service
+}
+
+func (l *lateSavedViewRenewal) set(svc *canvas.Service) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.svc = svc
+	l.mu.Unlock()
+}
+
+func (l *lateSavedViewRenewal) RunScheduledViewRenewal(ctx context.Context, savedViewID, occurrenceID string) (costMicros int64, safeErrCode string, err error) {
+	if l == nil {
+		return 0, "unavailable", fault.New(canvas.ErrorCodeUnavailable, "saved view renewal runner is unavailable")
+	}
+	l.mu.RLock()
+	svc := l.svc
+	l.mu.RUnlock()
+	if svc == nil {
+		return 0, "unavailable", fault.New(canvas.ErrorCodeUnavailable, "saved view service is unavailable")
+	}
+	return svc.RunScheduledViewRenewal(ctx, savedViewID, occurrenceID)
+}
+
+type appViewScheduleAdapter struct {
+	mod *schedule.Module
+	now func() time.Time
+}
+
+func (a *appViewScheduleAdapter) GetViewSchedule(ctx context.Context, viewID string) (*canvas.ViewScheduleInfo, error) {
+	if a == nil || a.mod == nil || a.mod.Store() == nil {
+		return nil, fault.New(canvas.ErrorCodeUnavailable, "schedule module is unavailable")
+	}
+	job, found, err := a.mod.Store().JobBySavedViewID(ctx, viewID)
+	if err != nil || !found {
+		return nil, err
+	}
+	interval := schedule.EstimatedJobInterval(&job)
+	return &canvas.ViewScheduleInfo{
+		JobID:           job.ID,
+		Enabled:         job.State == schedule.JobActive,
+		State:           job.State,
+		When:            json.RawMessage(job.WhenJSON),
+		IntervalSeconds: int64(interval.Seconds()),
+	}, nil
+}
+
+func (a *appViewScheduleAdapter) UpsertViewSchedule(ctx context.Context, view *canvas.SavedViewRecord, whenJSON json.RawMessage) (*canvas.ViewScheduleInfo, error) {
+	if a == nil || a.mod == nil || a.mod.Store() == nil {
+		return nil, fault.New(canvas.ErrorCodeUnavailable, "schedule module is unavailable")
+	}
+	if view == nil {
+		return nil, fault.New(canvas.ErrorCodeInvalidArgument, "saved view must not be nil")
+	}
+	w, err := schedule.ParseWhenJSON(string(whenJSON))
+	if err != nil {
+		return nil, fault.Wrap(canvas.ErrorCodeViewInvalidSpec, "parse view schedule", err)
+	}
+	if err := schedule.ValidateStoredWhen(&w); err != nil {
+		return nil, fault.Wrap(canvas.ErrorCodeViewInvalidSpec, "validate view schedule", err)
+	}
+	encodedWhen, err := schedule.EncodeWhenJSON(&w)
+	if err != nil {
+		return nil, fault.Wrap(canvas.ErrorCodeViewInvalidSpec, "encode view schedule", err)
+	}
+	cronExpr := schedule.DeriveCronExpression(&w)
+	now := time.Now().UTC()
+	if a.now != nil {
+		now = a.now().UTC()
+	}
+
+	targetState := schedule.JobActive
+	if view.State == canvas.SavedViewStateNeedsCheck {
+		targetState = schedule.JobNeedsCheck
+	}
+
+	store := a.mod.Store()
+	existing, found, err := store.JobBySavedViewID(ctx, view.ID)
+	if err != nil {
+		return nil, err
+	}
+	var saved schedule.Job
+	if found {
+		acc := schedule.AccessLook
+		updated, uErr := store.UpdateJob(ctx, existing.ID, &schedule.JobUpdate{
+			When:   &w,
+			Access: &acc,
+		}, existing.Version, view.Tainted, view.TaintSource, now)
+		if uErr != nil {
+			return nil, uErr
+		}
+		if updated.State != targetState {
+			if sErr := store.SetJobState(ctx, updated.ID, targetState, now); sErr != nil {
+				return nil, sErr
+			}
+			updated.State = targetState
+		}
+		saved = updated
+	} else {
+		var randBuf [6]byte
+		if _, rErr := rand.Read(randBuf[:]); rErr != nil {
+			return nil, rErr
+		}
+		job := schedule.Job{
+			ID:                  "job_sv_" + hex.EncodeToString(randBuf[:]),
+			Name:                "Refresh " + view.Title,
+			CronExpression:      cronExpr,
+			Prompt:              "Refresh saved view " + view.ID,
+			OriginChannel:       "app",
+			OriginDestination:   "app",
+			OverlapPolicy:       schedule.OverlapSkip,
+			CatchUpGraceSeconds: 0,
+			State:               targetState,
+			Version:             1,
+			CreatedAt:           now,
+			UpdatedAt:           now,
+			Context:             schedule.ContextFull,
+			Tainted:             view.Tainted,
+			TaintSource:         view.TaintSource,
+			WhenJSON:            encodedWhen,
+			Access:              schedule.AccessLook,
+			Tell:                schedule.TellMatters,
+			Places:              []string{"app"},
+			Mode:                schedule.JobModeRun,
+			SavedViewID:         view.ID,
+		}
+		if iErr := store.InsertJob(ctx, &job); iErr != nil {
+			return nil, iErr
+		}
+		saved = job
+	}
+	interval := schedule.EstimatedJobInterval(&saved)
+	return &canvas.ViewScheduleInfo{
+		JobID:           saved.ID,
+		Enabled:         saved.State == schedule.JobActive,
+		State:           saved.State,
+		When:            json.RawMessage(saved.WhenJSON),
+		IntervalSeconds: int64(interval.Seconds()),
+	}, nil
+}
+
+func (a *appViewScheduleAdapter) PauseViewSchedule(ctx context.Context, viewID string) error {
+	if a == nil || a.mod == nil || a.mod.Store() == nil {
+		return fault.New(canvas.ErrorCodeUnavailable, "schedule module is unavailable")
+	}
+	job, found, err := a.mod.Store().JobBySavedViewID(ctx, viewID)
+	if err != nil || !found {
+		return err
+	}
+	if job.State == schedule.JobPaused || job.State == schedule.JobDeleted {
+		return nil
+	}
+	now := time.Now().UTC()
+	if a.now != nil {
+		now = a.now().UTC()
+	}
+	return a.mod.Store().SetJobState(ctx, job.ID, string(schedule.JobPaused), now)
+}
+
+func (a *appViewScheduleAdapter) DeleteViewScheduleTx(ctx context.Context, viewID string) error {
+	if a == nil || a.mod == nil || a.mod.Store() == nil {
+		return fault.New(canvas.ErrorCodeUnavailable, "schedule module is unavailable")
+	}
+	return a.mod.Store().DeleteJobBySavedViewIDTx(ctx, viewID)
+}
+
+func (a *appViewScheduleAdapter) CountActiveSubdailyViews(ctx context.Context, excludeViewID string) (int, error) {
+	if a == nil || a.mod == nil || a.mod.Store() == nil {
+		return 0, fault.New(canvas.ErrorCodeUnavailable, "schedule module is unavailable")
+	}
+	return a.mod.Store().CountActiveSubdailySavedViewJobs(ctx, excludeViewID)
+}
+
+func (a *appViewScheduleAdapter) EstimateWhenInterval(whenJSON json.RawMessage) (time.Duration, error) {
+	w, err := schedule.ParseWhenJSON(string(whenJSON))
+	if err != nil {
+		return 0, err
+	}
+	if err := schedule.ValidateStoredWhen(&w); err != nil {
+		return 0, err
+	}
+	return schedule.EstimatedWhenInterval(&w), nil
+}
+
+func (a *appViewScheduleAdapter) SumViewFailedCostMicros(ctx context.Context, viewID string, monthStartUTC, monthEndUTC time.Time) (int64, error) {
+	if a == nil || a.mod == nil || a.mod.Store() == nil {
+		return 0, fault.New(canvas.ErrorCodeUnavailable, "schedule module is unavailable")
+	}
+	return a.mod.Store().SumSavedViewFailedCostMicros(ctx, viewID, monthStartUTC, monthEndUTC)
+}
+
+type appViewRenewalExecutor struct {
+	engine   *runtimeengine.Engine
+	sessions turnstore.SessionService
+	ledger   *usage.Ledger
+	logger   *slog.Logger
+}
+
+func (e *appViewRenewalExecutor) RunViewRenewalTurn(ctx context.Context, req *canvas.ViewRenewalTurnRequest) (canvas.ViewRenewalTurnResult, error) {
+	if e == nil || e.engine == nil {
+		return canvas.ViewRenewalTurnResult{}, fault.New(canvas.ErrorCodeUnavailable, "turn engine is unavailable for view renewal")
+	}
+	if req == nil {
+		return canvas.ViewRenewalTurnResult{}, fault.New(canvas.ErrorCodeInvalidArgument, "view renewal request is required")
+	}
+	sessionID := "cron:view:" + req.ViewID
+	if e.sessions != nil {
+		if err := ensureCronSession(ctx, e.sessions, sessionID); err != nil {
+			return canvas.ViewRenewalTurnResult{}, err
+		}
+	}
+
+	restriction := &turn.ToolRestriction{
+		AccessLook:                true,
+		DisableBoundedQueryRelief: true,
+		DenyAutomationMutations:   true,
+	}
+	if len(req.PinnedTools) > 0 {
+		allowed := make([]string, 0, len(req.PinnedTools)+1)
+		seen := make(map[string]struct{}, len(req.PinnedTools)+1)
+		for _, t := range req.PinnedTools {
+			trimmed := strings.TrimSpace(t)
+			if trimmed == "" {
+				continue
+			}
+			if _, ok := seen[trimmed]; !ok {
+				seen[trimmed] = struct{}{}
+				allowed = append(allowed, trimmed)
+			}
+		}
+		if _, ok := seen["aura_views_commit_refresh"]; !ok {
+			allowed = append(allowed, "aura_views_commit_refresh")
+		}
+		restriction.Allowed = allowed
+	}
+
+	scopeKey := "view:renew:" + req.ViewID + ":" + req.OccurrenceID
+	if e.ledger != nil && req.MaxCostMicros > 0 {
+		if capErr := e.ledger.SetScopeCap(ctx, scopeKey, req.MaxCostMicros); capErr != nil {
+			return canvas.ViewRenewalTurnResult{}, capErr
+		}
+	}
+
+	prompt := fmt.Sprintf(
+		"Refresh saved view %s for request: %s\nUse only read-only tools and call aura_views_commit_refresh with view_id=%q and either an updated a2ui.v1 blueprint or unchanged=true.",
+		req.ViewID, req.OriginRequest, req.ViewID,
+	)
+
+	turnReq := &turn.TurnRequest{
+		SessionID:            sessionID,
+		PrincipalID:          req.OwnerID,
+		PrincipalClass:       principal.ClassOwner,
+		Origin:               turn.OriginSchedule,
+		Parts:                []runtimeingress.InputPart{{Text: prompt}},
+		IdempotencyKey:       req.OccurrenceID,
+		BudgetScopeKey:       scopeKey,
+		BudgetScopeCapMicros: req.MaxCostMicros,
+		InputTainted:         req.Tainted,
+		InputTaintSource:     turn.TaintSource(req.TaintSource),
+		ToolRestriction:      restriction,
+	}
+
+	var (
+		completed bool
+		failCode  string
+		mergedTel turn.RunTelemetrySnapshot
+		streamErr error
+	)
+	for event, err := range e.engine.Run(ctx, turnReq) {
+		if err != nil {
+			streamErr = err
+			break
+		}
+		switch event.Kind {
+		case turn.EventKindAutomationTelemetry:
+			if len(event.Payload) > 0 {
+				var snap turn.RunTelemetrySnapshot
+				if json.Unmarshal(event.Payload, &snap) == nil {
+					mergedTel.Merge(&snap)
+				}
+			}
+		case turn.EventKindTurnCompleted:
+			completed = true
+		case turn.EventKindTurnFailed:
+			var payload struct {
+				Code string `json:"code"`
+			}
+			if json.Unmarshal(event.Payload, &payload) == nil && payload.Code != "" {
+				failCode = payload.Code
+			}
+		}
+	}
+
+	var costMicros int64
+	if e.ledger != nil && req.MaxCostMicros > 0 {
+		if st, sErr := e.ledger.ScopeStatus(ctx, scopeKey); sErr == nil && st != nil {
+			costMicros = st.UsedMicros()
+		}
+	}
+	if costMicros == 0 && mergedTel.CostMicros > 0 {
+		costMicros = mergedTel.CostMicros
+	}
+
+	if streamErr != nil {
+		if errors.Is(streamErr, context.Canceled) {
+			return canvas.ViewRenewalTurnResult{CostMicros: costMicros, SafeErrorCode: "cancelled"}, streamErr
+		}
+		code := "renewal_failed"
+		if fault.HasCode(streamErr, usage.ErrorCodeScopeBudgetExceeded) || fault.HasCode(streamErr, usage.ErrorCodeBudgetExceeded) || fault.HasCode(streamErr, turn.ErrorCodeBudgetExhausted) {
+			code = "budget_exhausted"
+		}
+		return canvas.ViewRenewalTurnResult{
+			CostMicros:    costMicros,
+			SafeErrorCode: code,
+			Succeeded:     false,
+		}, nil
+	}
+	if !completed {
+		return canvas.ViewRenewalTurnResult{
+			CostMicros:    costMicros,
+			SafeErrorCode: cmp.Or(failCode, "renewal_failed"),
+			Succeeded:     false,
+		}, nil
+	}
+	return canvas.ViewRenewalTurnResult{
+		CostMicros: costMicros,
+		Succeeded:  true,
+	}, nil
+}
+
+type appViewNotifier struct {
+	inboxUpdates *inbox.UpdateStore
+	hub          *turn.SessionHub
+	now          func() time.Time
+}
+
+func (n *appViewNotifier) NotifyViewEvent(ctx context.Context, ownerID, viewID, kind, title, message string) {
+	if n == nil || strings.TrimSpace(ownerID) == "" {
+		return
+	}
+	now := time.Now().UTC()
+	if n.now != nil {
+		now = n.now().UTC()
+	}
+	if n.inboxUpdates != nil {
+		_, _, _ = n.inboxUpdates.Record(ctx, &inbox.UpdateRecord{
+			OwnerID:   ownerID,
+			DedupeKey: fmt.Sprintf("saved_view:%s:%s:%s", viewID, kind, now.Format("2006-01-02")),
+			Kind:      kind,
+			Producer:  "views",
+			Title:     title,
+			Text:      message,
+			Ref:       viewID,
+			CreatedAt: now,
+		})
+	}
+	if n.hub != nil {
+		publishSystemChangedEvent(n.hub, ownerID, "inbox.changed", "updated")
+	}
+}
+
+type appViewReadOnlyChecker struct {
+	broker *toolbroker.Broker
+}
+
+func (c *appViewReadOnlyChecker) IsAppReadOnlyVerified(_ context.Context, appID string, pinnedTools []string) (verified bool, appName string) {
+	if c == nil || c.broker == nil {
+		return false, appID
+	}
+	lowerApp := strings.ToLower(strings.TrimSpace(appID))
+	if lowerApp == "" {
+		return false, appID
+	}
+	matched := 0
+	for _, rawTool := range pinnedTools {
+		toolName := strings.TrimSpace(rawTool)
+		if toolName == "" {
+			continue
+		}
+		lowerTool := strings.ToLower(toolName)
+		if !strings.HasPrefix(lowerTool, "plugin_"+lowerApp+"_") &&
+			!strings.HasPrefix(lowerTool, "mcp_"+lowerApp+"_") &&
+			!strings.HasPrefix(lowerTool, lowerApp+".") {
+			continue
+		}
+		matched++
+		def, ok := c.broker.Definition(toolName, tools.Version)
+		if !ok {
+			return false, appID
+		}
+		if def.Risk != tools.RiskRead || def.Effectful || def.StateChanging || def.RequiresApproval || def.IsExternalSink() {
+			return false, appID
+		}
+	}
+	return matched > 0, appID
+}
+
+type appOwnerMonthlyBudgetReader struct {
+	liveCfg *atomic.Pointer[appconfig.Config]
+	cfg     *appconfig.Config
+}
+
+func (r *appOwnerMonthlyBudgetReader) OwnerMonthlyBudgetMicros(_ context.Context) int64 {
+	if r == nil {
+		return 0
+	}
+	if r.liveCfg != nil {
+		if loaded := r.liveCfg.Load(); loaded != nil {
+			return loaded.Usage.MonthlyBudgetMicros
+		}
+	}
+	if r.cfg != nil {
+		return r.cfg.Usage.MonthlyBudgetMicros
+	}
+	return 0
+}
+
+type appViewSessionCreator struct {
+	sessions turnstore.SessionService
+	now      func() time.Time
+}
+
+func (c *appViewSessionCreator) SessionExists(ctx context.Context, ownerID, sessionID string) bool {
+	if c == nil || c.sessions == nil || strings.TrimSpace(sessionID) == "" {
+		return false
+	}
+	sess, err := c.sessions.Get(ctx, sessionID)
+	return err == nil && sess.OwnerID == ownerID
+}
+
+func (c *appViewSessionCreator) CreateSessionForProject(ctx context.Context, ownerID, projectID, agentID string) (string, error) {
+	if c == nil || c.sessions == nil {
+		return "", fault.New(canvas.ErrorCodeUnavailable, "session store is unavailable")
+	}
+	var randBuf [8]byte
+	if _, err := rand.Read(randBuf[:]); err != nil {
+		return "", err
+	}
+	now := time.Now().UTC()
+	if c.now != nil {
+		now = c.now().UTC()
+	}
+	resolvedAgent := cmp.Or(strings.TrimSpace(agentID), "main")
+	sessID := "app/" + resolvedAgent + "/view_" + hex.EncodeToString(randBuf[:])
+	sess := turn.Session{
+		ID:        sessID,
+		OwnerID:   ownerID,
+		AgentID:   resolvedAgent,
+		ProjectID: strings.TrimSpace(projectID),
+		Origin:    string(turn.OriginApp),
+		Metadata:  json.RawMessage(`{}`),
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := c.sessions.Create(ctx, &sess); err != nil {
+		return "", err
+	}
+	return sessID, nil
+}
+
+type appViewsServiceAdapter struct {
+	svc *canvas.Service
+}
+
+func newAppViewsServiceAdapter(svc *canvas.Service) appchannel.ViewsService {
+	if svc == nil {
+		return nil
+	}
+	return &appViewsServiceAdapter{svc: svc}
+}
+
+func (a *appViewsServiceAdapter) ListViews(ctx context.Context, filter appchannel.ViewsListFilter) (views []json.RawMessage, nextCursor, etag string, err error) {
+	if a == nil || a.svc == nil {
+		return nil, "", "", fault.New(canvas.ErrorCodeUnavailable, "saved views service is unavailable")
+	}
+	items, nextCursor, etag, err := a.svc.ListViews(ctx, canvas.SavedViewListFilter{
+		OwnerID:   filter.OwnerID,
+		ProjectID: filter.ProjectID,
+		Query:     filter.Query,
+		Cursor:    filter.Cursor,
+		Limit:     filter.Limit,
+	})
+	if err != nil {
+		return nil, "", "", err
+	}
+	out := make([]json.RawMessage, 0, len(items))
+	for i := range items {
+		raw, mErr := json.Marshal(&items[i])
+		if mErr != nil {
+			return nil, "", "", mErr
+		}
+		out = append(out, raw)
+	}
+	return out, nextCursor, etag, nil
+}
+
+func (a *appViewsServiceAdapter) CreateView(ctx context.Context, ownerID string, req *appchannel.CreateSavedViewRequest) (json.RawMessage, error) {
+	if a == nil || a.svc == nil {
+		return nil, fault.New(canvas.ErrorCodeUnavailable, "saved views service is unavailable")
+	}
+	if req == nil {
+		return nil, fault.New(canvas.ErrorCodeInvalidArgument, "create saved view request is required")
+	}
+	var schedIn *canvas.ConfigureViewScheduleInput
+	if req.Schedule != nil {
+		schedIn = &canvas.ConfigureViewScheduleInput{
+			Enabled:              req.Schedule.Enabled,
+			When:                 req.Schedule.When,
+			MaxMonthlyCostMicros: req.Schedule.MaxMonthlyCostMicros,
+			ConfirmHighCost:      req.Schedule.ConfirmHighCost,
+		}
+	}
+	detail, err := a.svc.KeepView(ctx, &canvas.KeepSavedViewInput{
+		OwnerID:        ownerID,
+		Title:          req.Title,
+		Subtitle:       req.Subtitle,
+		PanelID:        req.PanelID,
+		SessionID:      req.SessionID,
+		MessagePartID:  req.MessagePartID,
+		Markdown:       req.Markdown,
+		Blueprint:      req.Blueprint,
+		ProjectID:      req.ProjectID,
+		SourceLabel:    req.SourceLabel,
+		OriginRequest:  req.OriginRequest,
+		PinnedTools:    req.PinnedTools,
+		WorkspacePaths: req.WorkspacePaths,
+		AppIDs:         req.AppIDs,
+		Schedule:       schedIn,
+		IdempotencyKey: req.IdempotencyKey,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(&detail)
+}
+
+func (a *appViewsServiceAdapter) GetView(ctx context.Context, ownerID, viewID string) (json.RawMessage, error) {
+	if a == nil || a.svc == nil {
+		return nil, fault.New(canvas.ErrorCodeUnavailable, "saved views service is unavailable")
+	}
+	detail, err := a.svc.GetView(ctx, ownerID, viewID)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(&detail)
+}
+
+func (a *appViewsServiceAdapter) UpdateView(ctx context.Context, ownerID, viewID string, req *appchannel.UpdateSavedViewRequest) (json.RawMessage, error) {
+	if a == nil || a.svc == nil {
+		return nil, fault.New(canvas.ErrorCodeUnavailable, "saved views service is unavailable")
+	}
+	if req == nil {
+		return nil, fault.New(canvas.ErrorCodeInvalidArgument, "update saved view request is required")
+	}
+	sum, err := a.svc.UpdateView(ctx, &canvas.UpdateSavedViewInput{
+		OwnerID:              ownerID,
+		ViewID:               viewID,
+		Title:                req.Title,
+		ProjectID:            req.ProjectID,
+		MaxMonthlyCostMicros: req.MaxMonthlyCostMicros,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(&sum)
+}
+
+func (a *appViewsServiceAdapter) DeleteView(ctx context.Context, ownerID, viewID string) error {
+	if a == nil || a.svc == nil {
+		return fault.New(canvas.ErrorCodeUnavailable, "saved views service is unavailable")
+	}
+	return a.svc.DeleteView(ctx, ownerID, viewID)
+}
+
+func (a *appViewsServiceAdapter) RenewView(ctx context.Context, ownerID, viewID string) (json.RawMessage, error) {
+	if a == nil || a.svc == nil {
+		return nil, fault.New(canvas.ErrorCodeUnavailable, "saved views service is unavailable")
+	}
+	res, err := a.svc.TriggerManualRenewal(ctx, ownerID, viewID)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(&res)
+}
+
+func (a *appViewsServiceAdapter) StopRenewal(ctx context.Context, ownerID, viewID string) (json.RawMessage, error) {
+	if a == nil || a.svc == nil {
+		return nil, fault.New(canvas.ErrorCodeUnavailable, "saved views service is unavailable")
+	}
+	sum, err := a.svc.StopRenewal(ctx, ownerID, viewID)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(&sum)
+}
+
+func (a *appViewsServiceAdapter) ConfigureSchedule(ctx context.Context, ownerID, viewID string, req *appchannel.ConfigureViewScheduleBody) (json.RawMessage, error) {
+	if a == nil || a.svc == nil {
+		return nil, fault.New(canvas.ErrorCodeUnavailable, "saved views service is unavailable")
+	}
+	if req == nil {
+		return nil, fault.New(canvas.ErrorCodeInvalidArgument, "schedule request is required")
+	}
+	res, err := a.svc.ConfigureViewSchedule(ctx, ownerID, viewID, &canvas.ConfigureViewScheduleInput{
+		Enabled:              req.Enabled,
+		When:                 req.When,
+		MaxMonthlyCostMicros: req.MaxMonthlyCostMicros,
+		ConfirmHighCost:      req.ConfirmHighCost,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(&res)
+}
+
+func (a *appViewsServiceAdapter) ConfirmView(ctx context.Context, ownerID, viewID string) (json.RawMessage, error) {
+	if a == nil || a.svc == nil {
+		return nil, fault.New(canvas.ErrorCodeUnavailable, "saved views service is unavailable")
+	}
+	sum, err := a.svc.ConfirmView(ctx, ownerID, viewID)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(&sum)
+}
+
+func (a *appViewsServiceAdapter) AcceptProposal(ctx context.Context, ownerID, viewID string) (json.RawMessage, error) {
+	if a == nil || a.svc == nil {
+		return nil, fault.New(canvas.ErrorCodeUnavailable, "saved views service is unavailable")
+	}
+	detail, err := a.svc.AcceptProposal(ctx, ownerID, viewID)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(&detail)
+}
+
+func (a *appViewsServiceAdapter) RejectProposal(ctx context.Context, ownerID, viewID string) (json.RawMessage, error) {
+	if a == nil || a.svc == nil {
+		return nil, fault.New(canvas.ErrorCodeUnavailable, "saved views service is unavailable")
+	}
+	detail, err := a.svc.RejectProposal(ctx, ownerID, viewID)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(&detail)
+}
+
+func (a *appViewsServiceAdapter) SaveDraft(ctx context.Context, ownerID, viewID string, req *appchannel.SaveViewDraftRequest) (json.RawMessage, error) {
+	if a == nil || a.svc == nil {
+		return nil, fault.New(canvas.ErrorCodeUnavailable, "saved views service is unavailable")
+	}
+	if req == nil {
+		return nil, fault.New(canvas.ErrorCodeInvalidArgument, "draft request is required")
+	}
+	draft, err := a.svc.SaveFormDraft(ctx, ownerID, viewID, req.FormActionID, req.BaseVersion, req.Values)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(&draft)
+}
+
+func (a *appViewsServiceAdapter) SubmitAction(ctx context.Context, ownerID, viewID string, req *appchannel.SubmitViewActionRequest) (json.RawMessage, error) {
+	if a == nil || a.svc == nil {
+		return nil, fault.New(canvas.ErrorCodeUnavailable, "saved views service is unavailable")
+	}
+	if req == nil {
+		return nil, fault.New(canvas.ErrorCodeInvalidArgument, "submit action request is required")
+	}
+	res, err := a.svc.SubmitViewAction(ctx, ownerID, viewID, &canvas.SubmitViewActionInput{
+		Version:        req.Version,
+		ActionID:       req.ActionID,
+		Payload:        req.Payload,
+		BridgeNonce:    req.BridgeNonce,
+		IdempotencyKey: req.IdempotencyKey,
+	})
+	if err != nil {
+		var conflict *canvas.NewerVersionConflict
+		if errors.As(err, &conflict) {
+			dropped := make([]appchannel.ViewDroppedDraftField, 0, len(conflict.DroppedFields))
+			for _, f := range conflict.DroppedFields {
+				dropped = append(dropped, appchannel.ViewDroppedDraftField{
+					Name:   f.Name,
+					Label:  f.Label,
+					Reason: f.Reason,
+				})
+			}
+			return nil, &appchannel.ViewNewerVersionError{
+				CurrentVersion:   conflict.CurrentVersion,
+				ReconciledValues: conflict.ReconciledValues,
+				DroppedFields:    dropped,
+			}
+		}
+		return nil, err
+	}
+	return json.Marshal(&res)
+}
+
+func (a *appViewsServiceAdapter) ChangeView(ctx context.Context, ownerID, viewID string, req *appchannel.ChangeViewRequest) (json.RawMessage, error) {
+	if a == nil || a.svc == nil {
+		return nil, fault.New(canvas.ErrorCodeUnavailable, "saved views service is unavailable")
+	}
+	if req == nil {
+		return nil, fault.New(canvas.ErrorCodeInvalidArgument, "change view request is required")
+	}
+	res, err := a.svc.ChangeView(ctx, ownerID, viewID, &canvas.ChangeViewInput{
+		Instruction: req.Instruction,
+		SessionID:   req.SessionID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(&res)
+}
+
+func (a *appViewsServiceAdapter) ListVersions(ctx context.Context, ownerID, viewID string) ([]json.RawMessage, error) {
+	if a == nil || a.svc == nil {
+		return nil, fault.New(canvas.ErrorCodeUnavailable, "saved views service is unavailable")
+	}
+	vers, err := a.svc.ListViewVersions(ctx, ownerID, viewID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]json.RawMessage, 0, len(vers))
+	for i := range vers {
+		raw, mErr := json.Marshal(&vers[i])
+		if mErr != nil {
+			return nil, mErr
+		}
+		out = append(out, raw)
+	}
+	return out, nil
+}
+
+func (a *appViewsServiceAdapter) RestoreVersion(ctx context.Context, ownerID, viewID string, version int64) (json.RawMessage, error) {
+	if a == nil || a.svc == nil {
+		return nil, fault.New(canvas.ErrorCodeUnavailable, "saved views service is unavailable")
+	}
+	detail, err := a.svc.RestoreViewVersion(ctx, ownerID, viewID, version)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(&detail)
+}
+
+func (a *appViewsServiceAdapter) AcceptMCPAppConsent(ctx context.Context, ownerID, viewID string) (string, error) {
+	if a == nil || a.svc == nil {
+		return "", fault.New(canvas.ErrorCodeUnavailable, "saved views service is unavailable")
+	}
+	return a.svc.AcceptMCPAppConsent(ctx, ownerID, viewID)
+}
+
+func (a *appViewsServiceAdapter) ExportView(ctx context.Context, ownerID, viewID, format string) (appchannel.ViewExportResult, error) {
+	if a == nil || a.svc == nil {
+		return appchannel.ViewExportResult{}, fault.New(canvas.ErrorCodeUnavailable, "saved views service is unavailable")
+	}
+	detail, err := a.svc.GetView(ctx, ownerID, viewID)
+	if err != nil {
+		return appchannel.ViewExportResult{}, err
+	}
+	data, contentType, filename, err := canvas.ExportSavedView(&detail, format)
+	if err != nil {
+		return appchannel.ViewExportResult{}, err
+	}
+	return appchannel.ViewExportResult{
+		Data:        data,
+		ContentType: contentType,
+		Filename:    filename,
+	}, nil
 }

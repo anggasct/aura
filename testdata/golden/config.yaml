@@ -325,6 +325,12 @@ canvas:
   max_blueprint_bytes: 65536
   mcp_apps_enabled: false
   mcp_app_max_html_bytes: 262144
+  max_views_per_owner: 200
+  max_versions_per_view: 10
+  max_view_bytes: 1048576
+  max_table_rows: 2000
+  max_view_tree_depth: 8
+  max_view_nodes: 256
 goals:
   enabled: true
   check_interval: 2m0s

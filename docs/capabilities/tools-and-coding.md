@@ -44,7 +44,7 @@ Enable or customize coding tools under **Settings → Tools & Extensions**:
 Manage media features under **Settings → Voice & Media**:
 
 - **Image Inspection:** Attach screenshots, receipts, diagrams, or photos in chat (Web, Desktop, Mobile, Discord, Telegram, Email, or Terminal). Aura checks images safely before sending them to a vision-capable model and strips unnecessary file metadata.
-- **Image Generation & Editing:** Connect **Google Imagen**, **OpenAI Images**, an OpenAI-compatible image endpoint, or a self-hosted **ComfyUI** server to generate or edit images with its own separate budget limit.
+- **Image Generation & Editing:** Connect **Google Imagen**, **OpenAI Images**, an OpenAI-compatible image endpoint, or a self-hosted **ComfyUI** server to generate or edit images with its own separate budget limit, 384px thumbnails, FTS5 prompt search, cost/time estimates, cancellation, IPTC/C2PA AI provenance metadata, and gallery persistence across chat deletion. See [Saved Views & Pictures](/guides/saved-views).
 - **Animated Avatars:** Optionally enable smooth, audio-synced visual avatars for your personas under **Settings → Personas**.
 
 ## Voice, Live Talk Mode, Calls & Meetings
@@ -59,12 +59,12 @@ Configure speech and audio options under **Settings → Voice & Media**:
 | **Voice Calls (Telephony)** | Optional setup in **Settings → Voice & Media** | Make or receive calls with required AI disclosure, no silent recording, live listen-in or takeover, and a dedicated spending cap. |
 | **Meeting Companion** | Optional setup in **Settings → Voice & Media** | Consent-first meeting notes with local-priority transcription, private Q&A during or after a meeting, and approval-gated follow-up drafts. |
 
-## Interactive Canvas
+## Interactive Canvas & Saved Views
 
-When plain text is not enough, Aura can open interactive views in **Canvas** (`/canvas` on Web/Desktop, or **Hub → Live Canvas** on Mobile):
+When plain text is not enough, Aura can open interactive views in chat panels and let you keep them as **Saved Views** (see [Saved Views & Pictures](/guides/saved-views)):
 
-- **Interactive Panels & Forms:** Aura can display structured cards, tables, charts, KPIs, and forms directly inside the app so you can review information and click actions without typing long replies.
-- **Isolated External App Views:** External MCP integrations that include interactive web views run inside isolated frames with no access to your login session or approval permissions.
+- **Interactive Panels & Forms:** Aura can display structured cards, tables, charts, metrics, progress indicators, checklists, and forms inside a chat. Keeping a panel creates an owner-owned saved view with version history, cross-device form drafts, optional read-only (`access: look`) scheduled refresh, and pure-Go CSV/PNG/PDF export.
+- **Isolated External App Views:** External MCP integrations that include interactive web views run inside zero-network sandboxed frames (`connect-src 'none'`, AST-stripped HTML comments and inline handlers, private closure bridge nonces, user-activation checks, and rate limiting) with scriptless static snapshots if the app disconnects.
 
 ## Skills, External Tools (MCP) & Connector Plugins
 

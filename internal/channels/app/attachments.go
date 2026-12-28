@@ -506,10 +506,21 @@ func (h *Handler) handleAttachmentDownload(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer func() { _ = reader.Close() }()
-	sess, err := h.sessions.Get(r.Context(), meta.SessionID)
-	if err != nil || sess.OwnerID != dev.OwnerID {
-		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "attachment access denied")
-		return
+	if strings.TrimSpace(meta.SessionID) == "" {
+		if h.images == nil {
+			writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "attachment access denied")
+			return
+		}
+		if _, imgErr := h.images.GetByArtifactID(r.Context(), dev.OwnerID, artifactID); imgErr != nil {
+			writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "attachment access denied")
+			return
+		}
+	} else {
+		sess, err := h.sessions.Get(r.Context(), meta.SessionID)
+		if err != nil || sess.OwnerID != dev.OwnerID {
+			writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "attachment access denied")
+			return
+		}
 	}
 	ct := strings.TrimSpace(meta.MediaType)
 	if ct == "" {

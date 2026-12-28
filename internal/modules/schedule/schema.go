@@ -250,6 +250,78 @@ CREATE INDEX idx_automation_test_owner_created ON automation_test (owner_id, cre
 CREATE UNIQUE INDEX idx_automation_test_running_owner ON automation_test (owner_id) WHERE state = 'running';
 `
 
+const savedViewLinkStepVersion = 186
+
+const savedViewLinkStepSQL = `
+CREATE TABLE scheduled_job_new (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    cron_expression TEXT NOT NULL,
+    timezone TEXT NOT NULL DEFAULT '',
+    prompt TEXT NOT NULL DEFAULT '',
+    origin_channel TEXT NOT NULL,
+    origin_destination TEXT NOT NULL,
+    overlap_policy TEXT NOT NULL CHECK (overlap_policy IN ('skip', 'queue_one')),
+    catch_up_grace_seconds INTEGER NOT NULL CHECK (catch_up_grace_seconds >= 0),
+    state TEXT NOT NULL CHECK (state IN ('active', 'paused', 'deleted', 'needs_check', 'done')),
+    version INTEGER NOT NULL CHECK (version > 0),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    workflow_id TEXT,
+    workflow_input_json TEXT CHECK (workflow_input_json IS NULL OR json_valid(workflow_input_json)),
+    context TEXT NOT NULL DEFAULT 'full' CHECK (context IN ('full', 'web_only') AND (context = 'full' OR workflow_id IS NULL)),
+    tainted INTEGER NOT NULL DEFAULT 0 CHECK (tainted IN (0, 1)),
+    taint_source TEXT CHECK ((taint_source IS NOT NULL) = (tainted = 1) AND (taint_source IS NULL OR length(taint_source) BETWEEN 1 AND 120)),
+    trigger_skill_id TEXT NOT NULL DEFAULT '',
+    trigger_script TEXT NOT NULL DEFAULT '',
+    trigger_script_sha256 TEXT NOT NULL DEFAULT '' CHECK (trigger_script_sha256 = '' OR length(trigger_script_sha256) = 64),
+    trigger_mode TEXT NOT NULL DEFAULT '' CHECK (trigger_mode IN ('', 'llm_turn', 'direct_broadcast')),
+    trigger_timeout_seconds INTEGER NOT NULL DEFAULT 0 CHECK (trigger_timeout_seconds >= 0 AND trigger_timeout_seconds <= 60),
+    trigger_alert_on_failure INTEGER NOT NULL DEFAULT 1 CHECK (trigger_alert_on_failure IN (0, 1)),
+    when_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(when_json)),
+    access TEXT NOT NULL DEFAULT 'look' CHECK (access IN ('look', 'ask')),
+    tell TEXT NOT NULL DEFAULT 'matters' CHECK (tell IN ('always', 'matters')),
+    places_json TEXT NOT NULL DEFAULT '["app"]' CHECK (json_valid(places_json)),
+    max_cost_micros INTEGER CHECK (max_cost_micros IS NULL OR max_cost_micros > 0),
+    mode TEXT NOT NULL DEFAULT 'run' CHECK (mode IN ('run', 'remind')),
+    ring INTEGER NOT NULL DEFAULT 0 CHECK (ring IN (0, 1)),
+    private INTEGER NOT NULL DEFAULT 0 CHECK (private IN (0, 1)),
+    saved_view_id TEXT,
+    CHECK (saved_view_id IS NULL OR access = 'look'),
+    CHECK (mode = 'run' OR (
+        workflow_id IS NULL
+        AND trigger_skill_id = ''
+        AND trigger_script = ''
+        AND length(trim(prompt)) > 0
+        AND length(prompt) <= 300
+    ))
+);
+
+INSERT INTO scheduled_job_new (
+    id, name, cron_expression, timezone, prompt, origin_channel, origin_destination,
+    overlap_policy, catch_up_grace_seconds, state, version, created_at, updated_at,
+    workflow_id, workflow_input_json, context, tainted, taint_source,
+    trigger_skill_id, trigger_script, trigger_script_sha256, trigger_mode,
+    trigger_timeout_seconds, trigger_alert_on_failure,
+    when_json, access, tell, places_json, max_cost_micros, mode, ring, private, saved_view_id
+)
+SELECT
+    id, name, cron_expression, timezone, prompt, origin_channel, origin_destination,
+    overlap_policy, catch_up_grace_seconds, state, version, created_at, updated_at,
+    workflow_id, workflow_input_json, context, tainted, taint_source,
+    trigger_skill_id, trigger_script, trigger_script_sha256, trigger_mode,
+    trigger_timeout_seconds, trigger_alert_on_failure,
+    when_json, access, tell, places_json, max_cost_micros, mode, ring, private, NULL
+FROM scheduled_job;
+
+DROP TABLE scheduled_job;
+ALTER TABLE scheduled_job_new RENAME TO scheduled_job;
+
+CREATE UNIQUE INDEX idx_scheduled_job_saved_view_active
+    ON scheduled_job(saved_view_id)
+    WHERE saved_view_id IS NOT NULL AND state <> 'deleted';
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "schedule",
@@ -258,6 +330,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: taintStepVersion, SQL: taintStepSQL},
 			{Version: triggerStepVersion, SQL: triggerStepSQL},
 			{Version: automationsStepVersion, SQL: automationsStepSQL, DisableForeignKeys: true},
+			{Version: savedViewLinkStepVersion, SQL: savedViewLinkStepSQL, DisableForeignKeys: true},
 		},
 	}
 }

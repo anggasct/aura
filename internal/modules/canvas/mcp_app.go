@@ -8,15 +8,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 )
 
 const (
-	MCPAppSandboxAttr       = "allow-scripts"
-	MCPAppBridgeMarkerAttr  = "data-aura-mcp-bridge"
-	MCPAppBridgeMarkerValue = "1"
+	MCPAppSandboxAttr         = "allow-scripts"
+	MCPAppSnapshotSandboxAttr = ""
+	MCPAppBridgeMarkerAttr    = "data-aura-mcp-bridge"
+	MCPAppBridgeMarkerValue   = "1"
 )
 
 type MCPAppResource struct {
@@ -55,6 +58,10 @@ func BuildMCPAppCSP(cspNonce string) string {
 		"default-src 'none'; script-src 'nonce-%s'; img-src data:; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
 		cspNonce,
 	)
+}
+
+func BuildMCPAppSnapshotCSP() string {
+	return "default-src 'none'; script-src 'none'; img-src data:; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
 }
 
 func isValidHTMLTagName(tag string) bool {
@@ -120,6 +127,11 @@ func isURLAttr(key string) bool {
 	}
 }
 
+func isInlineEventHandlerAttr(key string) bool {
+	lower := strings.ToLower(strings.TrimSpace(key))
+	return len(lower) > 2 && strings.HasPrefix(lower, "on")
+}
+
 func escapeForInlineScript(raw string) string {
 	r := strings.NewReplacer(
 		"</", `<\/`,
@@ -148,11 +160,23 @@ func BuildMCPAppBootstrapScript(bridgeNonce string, allowedActions []string) (st
 		return "", wrapError(ErrorCodeInvalidSpec, "failed to encode mcp app allowed_actions", err)
 	}
 	raw := fmt.Sprintf(
-		`(function(){if(window.__AURA_MCP_BRIDGE__)return;var n=%s;var a=%s;var b=Object.freeze({version:1,bridge_nonce:n,bridgeNonce:n,allowed_actions:Object.freeze(a.slice()),allowedActions:Object.freeze(a.slice()),postAction:function(id,p){var k=typeof id==="string"?id.trim():"";if(!k)return false;var d=p&&typeof p==="object"&&!Array.isArray(p)?p:{};if(window.AuraMCPBridge&&typeof window.AuraMCPBridge.postAction==="function"){window.AuraMCPBridge.postAction(n,k,JSON.stringify(d));return true;}if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.AuraMCPBridge&&typeof window.webkit.messageHandlers.AuraMCPBridge.postMessage==="function"){window.webkit.messageHandlers.AuraMCPBridge.postMessage({nonce:n,action_id:k,payload:JSON.stringify(d)});return true;}if(window.parent&&window.parent!==window&&typeof window.parent.postMessage==="function"){window.parent.postMessage({type:"aura.mcp_app.interact",bridge_nonce:n,action_id:k,payload:d},"*");return true;}return false;}});Object.defineProperty(window,"__AURA_MCP_BRIDGE__",{value:b,writable:false,configurable:false,enumerable:false});})();`,
+		`(function(){if(window.__AURA_MCP_BRIDGE__)return;var n=%s;var a=%s;var b=Object.freeze({version:1,allowed_actions:Object.freeze(a.slice()),allowedActions:Object.freeze(a.slice()),postAction:function(id,p){var k=typeof id==="string"?id.trim():"";if(!k)return false;var d=p&&typeof p==="object"&&!Array.isArray(p)?p:{};if(window.AuraMCPBridge&&typeof window.AuraMCPBridge.postAction==="function"){window.AuraMCPBridge.postAction(n,k,JSON.stringify(d));return true;}if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.AuraMCPBridge&&typeof window.webkit.messageHandlers.AuraMCPBridge.postMessage==="function"){window.webkit.messageHandlers.AuraMCPBridge.postMessage({nonce:n,action_id:k,payload:JSON.stringify(d)});return true;}if(typeof navigator!=="undefined"&&navigator.userActivation&&!navigator.userActivation.isActive){return false;}if(window.parent&&window.parent!==window&&typeof window.parent.postMessage==="function"){window.parent.postMessage({type:"aura.mcp_app.interact",bridge_nonce:n,action_id:k,payload:d},"*");return true;}return false;}});Object.defineProperty(window,"__AURA_MCP_BRIDGE__",{value:b,writable:false,configurable:false,enumerable:false});})();`,
 		string(nonceJSON),
 		string(actionsJSON),
 	)
 	return escapeForInlineScript(raw), nil
+}
+
+func newMCPAppCSPMetaNode(csp string) *html.Node {
+	return &html.Node{
+		Type:     html.ElementNode,
+		DataAtom: atom.Meta,
+		Data:     "meta",
+		Attr: []html.Attribute{
+			{Key: "http-equiv", Val: "Content-Security-Policy"},
+			{Key: "content", Val: csp},
+		},
+	}
 }
 
 func newMCPAppBootstrapNode(cspNonce, bootstrapScript string) *html.Node {
@@ -186,27 +210,41 @@ func findFirstElement(root *html.Node, tag string) *html.Node {
 	return nil
 }
 
-func prependBootstrapToDocument(doc, bootstrap *html.Node) {
+func ensureDocumentHead(doc *html.Node) *html.Node {
 	if head := findFirstElement(doc, "head"); head != nil {
-		head.InsertBefore(bootstrap, head.FirstChild)
-		return
+		return head
+	}
+	head := &html.Node{
+		Type:     html.ElementNode,
+		DataAtom: atom.Head,
+		Data:     "head",
 	}
 	if htmlNode := findFirstElement(doc, "html"); htmlNode != nil {
-		head := &html.Node{
-			Type:     html.ElementNode,
-			DataAtom: atom.Head,
-			Data:     "head",
-		}
-		head.AppendChild(bootstrap)
 		htmlNode.InsertBefore(head, htmlNode.FirstChild)
-		return
+		return head
 	}
-	doc.InsertBefore(bootstrap, doc.FirstChild)
+	doc.InsertBefore(head, doc.FirstChild)
+	return head
 }
 
-func sanitizeHTMLNode(n *html.Node, cspNonce string) {
+func prependHeadNodes(doc, cspMeta, bootstrap *html.Node) {
+	head := ensureDocumentHead(doc)
+	if bootstrap != nil {
+		head.InsertBefore(bootstrap, head.FirstChild)
+	}
+	if cspMeta != nil {
+		head.InsertBefore(cspMeta, head.FirstChild)
+	}
+}
+
+func sanitizeHTMLNode(n *html.Node, cspNonce string, stripScripts bool) {
 	for child := n.FirstChild; child != nil; {
 		next := child.NextSibling
+		if child.Type == html.CommentNode {
+			n.RemoveChild(child)
+			child = next
+			continue
+		}
 		if child.Type == html.ElementNode {
 			tag := strings.ToLower(child.Data)
 			if isForbiddenMCPTag(tag) || isForbiddenMeta(child) {
@@ -215,6 +253,11 @@ func sanitizeHTMLNode(n *html.Node, cspNonce string) {
 				continue
 			}
 			if tag == "script" {
+				if stripScripts {
+					n.RemoveChild(child)
+					child = next
+					continue
+				}
 				hasSrc := false
 				kept := make([]html.Attribute, 0, len(child.Attr)+1)
 				for _, attr := range child.Attr {
@@ -243,6 +286,9 @@ func sanitizeHTMLNode(n *html.Node, cspNonce string) {
 				if strings.EqualFold(attr.Key, MCPAppBridgeMarkerAttr) {
 					continue
 				}
+				if isInlineEventHandlerAttr(attr.Key) {
+					continue
+				}
 				if isURLAttr(attr.Key) && isDangerousURLScheme(attr.Val) {
 					continue
 				}
@@ -253,54 +299,94 @@ func sanitizeHTMLNode(n *html.Node, cspNonce string) {
 			}
 			child.Attr = kept
 		}
-		sanitizeHTMLNode(child, cspNonce)
+		sanitizeHTMLNode(child, cspNonce, stripScripts)
 		child = next
 	}
 }
 
-func sanitizeHTMLWithAST(rawHTML, cspNonce, bridgeNonce string, allowedActions []string) (string, error) {
-	bootstrapScript, err := BuildMCPAppBootstrapScript(bridgeNonce, allowedActions)
-	if err != nil {
-		return "", err
-	}
-	bootstrapNode := newMCPAppBootstrapNode(cspNonce, bootstrapScript)
-
-	bodyCtx := &html.Node{
-		Type:     html.ElementNode,
-		DataAtom: atom.Body,
-		Data:     "body",
-	}
+func parseAsFullDocument(rawHTML string) (*html.Node, error) {
 	trimmedLower := strings.ToLower(strings.TrimSpace(rawHTML))
 	if strings.HasPrefix(trimmedLower, "<!doctype") || strings.HasPrefix(trimmedLower, "<html") {
 		doc, err := html.Parse(strings.NewReader(rawHTML))
 		if err != nil {
-			return "", wrapError(ErrorCodeInvalidSpec, "failed to parse mcp app html", err)
+			return nil, wrapError(ErrorCodeInvalidSpec, "failed to parse mcp app html", err)
 		}
-		sanitizeHTMLNode(doc, cspNonce)
-		prependBootstrapToDocument(doc, bootstrapNode)
-		var buf bytes.Buffer
-		if err := html.Render(&buf, doc); err != nil {
-			return "", wrapError(ErrorCodeInvalidSpec, "failed to render sanitized mcp app html", err)
-		}
-		return buf.String(), nil
+		return doc, nil
 	}
-	nodes, err := html.ParseFragment(strings.NewReader(rawHTML), bodyCtx)
+	wrapped := "<!doctype html><html><head><meta charset=\"utf-8\"></head><body>" + rawHTML + "</body></html>"
+	doc, err := html.Parse(strings.NewReader(wrapped))
 	if err != nil {
-		return "", wrapError(ErrorCodeInvalidSpec, "failed to parse mcp app html fragment", err)
+		return nil, wrapError(ErrorCodeInvalidSpec, "failed to parse mcp app html fragment", err)
 	}
-	root := &html.Node{Type: html.DocumentNode}
-	for _, n := range nodes {
-		root.AppendChild(n)
+	return doc, nil
+}
+
+func sanitizeHTMLWithAST(rawHTML, csp, cspNonce, bridgeNonce string, allowedActions []string) (string, error) {
+	bootstrapScript, err := BuildMCPAppBootstrapScript(bridgeNonce, allowedActions)
+	if err != nil {
+		return "", err
 	}
-	sanitizeHTMLNode(root, cspNonce)
-	root.InsertBefore(bootstrapNode, root.FirstChild)
+	doc, err := parseAsFullDocument(rawHTML)
+	if err != nil {
+		return "", err
+	}
+	sanitizeHTMLNode(doc, cspNonce, false)
+	cspMeta := newMCPAppCSPMetaNode(csp)
+	bootstrapNode := newMCPAppBootstrapNode(cspNonce, bootstrapScript)
+	prependHeadNodes(doc, cspMeta, bootstrapNode)
 	var buf bytes.Buffer
-	for c := root.FirstChild; c != nil; c = c.NextSibling {
-		if err := html.Render(&buf, c); err != nil {
-			return "", wrapError(ErrorCodeInvalidSpec, "failed to render sanitized mcp app html", err)
-		}
+	if err := html.Render(&buf, doc); err != nil {
+		return "", wrapError(ErrorCodeInvalidSpec, "failed to render sanitized mcp app html", err)
 	}
 	return buf.String(), nil
+}
+
+func SanitizeMCPAppSnapshotHTML(rawHTML string) (string, error) {
+	if strings.TrimSpace(rawHTML) == "" {
+		return "", nil
+	}
+	doc, err := parseAsFullDocument(rawHTML)
+	if err != nil {
+		return "", err
+	}
+	sanitizeHTMLNode(doc, "", true)
+	cspMeta := newMCPAppCSPMetaNode(BuildMCPAppSnapshotCSP())
+	prependHeadNodes(doc, cspMeta, nil)
+	var buf bytes.Buffer
+	if err := html.Render(&buf, doc); err != nil {
+		return "", wrapError(ErrorCodeInvalidSpec, "failed to render mcp app snapshot html", err)
+	}
+	return buf.String(), nil
+}
+
+func HasValidServerCSP(rawHTML string) bool {
+	doc, err := html.Parse(strings.NewReader(rawHTML))
+	if err != nil {
+		return false
+	}
+	head := findFirstElement(doc, "head")
+	if head == nil {
+		return false
+	}
+	for child := head.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type != html.ElementNode || !strings.EqualFold(child.Data, "meta") {
+			continue
+		}
+		var isCSP bool
+		var content string
+		for _, attr := range child.Attr {
+			if strings.EqualFold(attr.Key, "http-equiv") && strings.EqualFold(strings.TrimSpace(attr.Val), "Content-Security-Policy") {
+				isCSP = true
+			}
+			if strings.EqualFold(attr.Key, "content") {
+				content = attr.Val
+			}
+		}
+		if isCSP && strings.Contains(content, "connect-src 'none'") && strings.Contains(content, "default-src 'none'") {
+			return true
+		}
+	}
+	return false
 }
 
 func SanitizeMCPAppHTML(serverName, resourceURI, rawHTML string, allowedActions []string, maxBytes int) (MCPAppDescriptor, error) {
@@ -335,7 +421,8 @@ func SanitizeMCPAppHTML(serverName, resourceURI, rawHTML string, allowedActions 
 		filteredActions = append(filteredActions, trimmed)
 	}
 
-	sanitized, err := sanitizeHTMLWithAST(rawHTML, cspNonce, bridgeNonce, filteredActions)
+	csp := BuildMCPAppCSP(cspNonce)
+	sanitized, err := sanitizeHTMLWithAST(rawHTML, csp, cspNonce, bridgeNonce, filteredActions)
 	if err != nil {
 		return MCPAppDescriptor{}, err
 	}
@@ -345,9 +432,71 @@ func SanitizeMCPAppHTML(serverName, resourceURI, rawHTML string, allowedActions 
 		ResourceURI:    strings.TrimSpace(resourceURI),
 		HTML:           sanitized,
 		Sandbox:        MCPAppSandboxAttr,
-		CSP:            BuildMCPAppCSP(cspNonce),
+		CSP:            csp,
 		CSPNonce:       cspNonce,
 		BridgeNonce:    bridgeNonce,
 		AllowedActions: filteredActions,
 	}, nil
+}
+
+type mcpBridgeRateLimiter struct {
+	mu      sync.Mutex
+	limit   int
+	window  time.Duration
+	entries map[string][]time.Time
+}
+
+func newMCPBridgeRateLimiter(limit int, window time.Duration) *mcpBridgeRateLimiter {
+	if limit <= 0 {
+		limit = serverMCPBridgeRateLimitPerMin
+	}
+	if window <= 0 {
+		window = serverMCPBridgeRateWindowSeconds * time.Second
+	}
+	return &mcpBridgeRateLimiter{
+		limit:   limit,
+		window:  window,
+		entries: make(map[string][]time.Time),
+	}
+}
+
+func (l *mcpBridgeRateLimiter) Allow(key string, now time.Time) bool {
+	if l == nil {
+		return true
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.entries == nil {
+		l.entries = make(map[string][]time.Time)
+	}
+	cutoff := now.Add(-l.window)
+	if len(l.entries) > 1024 {
+		for k, ts := range l.entries {
+			kept := ts[:0]
+			for _, t := range ts {
+				if t.After(cutoff) {
+					kept = append(kept, t)
+				}
+			}
+			if len(kept) == 0 {
+				delete(l.entries, k)
+			} else {
+				l.entries[k] = kept
+			}
+		}
+	}
+	ts := l.entries[key]
+	kept := ts[:0]
+	for _, t := range ts {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) >= l.limit {
+		l.entries[key] = kept
+		return false
+	}
+	kept = append(kept, now)
+	l.entries[key] = kept
+	return true
 }

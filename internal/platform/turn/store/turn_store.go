@@ -19,13 +19,37 @@ import (
 type SessionDeleteHook func(ctx context.Context, ownerID string, deletedSessionIDs []string) error
 
 type TurnStore struct {
-	db          *sql.DB
-	hooksMu     sync.RWMutex
-	deleteHooks []SessionDeleteHook
+	db             *sql.DB
+	hooksMu        sync.RWMutex
+	preDeleteHooks []SessionDeleteHook
+	deleteHooks    []SessionDeleteHook
 }
 
 func NewTurnStore(db *sql.DB) *TurnStore {
 	return &TurnStore{db: db}
+}
+
+func (s *TurnStore) RegisterPreSessionDeleteHook(hook SessionDeleteHook) {
+	if s == nil || hook == nil {
+		return
+	}
+	s.hooksMu.Lock()
+	s.preDeleteHooks = append(s.preDeleteHooks, hook)
+	s.hooksMu.Unlock()
+}
+
+func (s *TurnStore) snapshotPreSessionDeleteHooks() []SessionDeleteHook {
+	if s == nil {
+		return nil
+	}
+	s.hooksMu.RLock()
+	defer s.hooksMu.RUnlock()
+	if len(s.preDeleteHooks) == 0 {
+		return nil
+	}
+	hooks := make([]SessionDeleteHook, len(s.preDeleteHooks))
+	copy(hooks, s.preDeleteHooks)
+	return hooks
 }
 
 func (s *TurnStore) RegisterSessionDeleteHook(hook SessionDeleteHook) {

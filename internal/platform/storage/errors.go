@@ -52,7 +52,7 @@ func classifyArtifactFK(ctx context.Context, q sqlite.Querier, digest, sessionID
 	if !blobExists(ctx, q, digest) {
 		return fault.New(ErrorCodeArtifactBlobMissing, fmt.Sprintf("blob %s does not exist", digest))
 	}
-	if !turnstore.SessionExists(ctx, q, sessionID) {
+	if sessionID != "" && !turnstore.SessionExists(ctx, q, sessionID) {
 		return fault.New(ErrorCodeSessionNotFound, fmt.Sprintf("session %s does not exist", sessionID))
 	}
 	if eventID != "" && !turnstore.EventExists(ctx, q, eventID) {

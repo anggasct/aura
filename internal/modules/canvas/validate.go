@@ -99,10 +99,11 @@ func ValidSchemaVersion(v SchemaVersion) bool {
 }
 
 func ValidatePanel(panel *Panel) ([]byte, error) {
-	return ValidatePanelWithConfig(panel, DefaultConfig())
+	cfg := DefaultConfig()
+	return ValidatePanelWithConfig(panel, &cfg)
 }
 
-func ValidatePanelWithConfig(panel *Panel, cfg Config) ([]byte, error) {
+func ValidatePanelWithConfig(panel *Panel, cfg *Config) ([]byte, error) {
 	if panel == nil {
 		return nil, errorf(ErrorCodeInvalidArgument, "panel must not be nil")
 	}

@@ -52,10 +52,11 @@ func boolToInt(v bool) int {
 }
 
 func (s *SQLiteStore) Upsert(ctx context.Context, panel *Panel) (Panel, error) {
-	return s.UpsertWithConfig(ctx, panel, DefaultConfig())
+	cfg := DefaultConfig()
+	return s.UpsertWithConfig(ctx, panel, &cfg)
 }
 
-func (s *SQLiteStore) UpsertWithConfig(ctx context.Context, panel *Panel, cfg Config) (Panel, error) {
+func (s *SQLiteStore) UpsertWithConfig(ctx context.Context, panel *Panel, cfg *Config) (Panel, error) {
 	if s == nil || s.db == nil {
 		return Panel{}, errorf(ErrorCodeUnavailable, "canvas store is unavailable")
 	}
@@ -355,10 +356,11 @@ func (s *SQLiteStore) List(ctx context.Context, filter ListFilter) ([]Panel, err
 }
 
 func (s *SQLiteStore) Update(ctx context.Context, panel *Panel, expectedVersion int64) (Panel, error) {
-	return s.UpdateWithConfig(ctx, panel, expectedVersion, DefaultConfig())
+	cfg := DefaultConfig()
+	return s.UpdateWithConfig(ctx, panel, expectedVersion, &cfg)
 }
 
-func (s *SQLiteStore) UpdateWithConfig(ctx context.Context, panel *Panel, expectedVersion int64, cfg Config) (Panel, error) {
+func (s *SQLiteStore) UpdateWithConfig(ctx context.Context, panel *Panel, expectedVersion int64, cfg *Config) (Panel, error) {
 	if s == nil || s.db == nil {
 		return Panel{}, errorf(ErrorCodeUnavailable, "canvas store is unavailable")
 	}

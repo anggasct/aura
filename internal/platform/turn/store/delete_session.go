@@ -103,6 +103,14 @@ func (s *TurnStore) DeleteOwnerSession(ctx context.Context, req *DeleteSessionRe
 		}
 
 		ordered := make([]string, 0, len(txDescendants)+1)
+		ordered = append(ordered, txDescendants...)
+		ordered = append(ordered, sessionID)
+		for _, hook := range s.snapshotPreSessionDeleteHooks() {
+			if hookErr := hook(txCtx, ownerID, ordered); hookErr != nil {
+				return hookErr
+			}
+		}
+
 		for _, childID := range txDescendants {
 			res, execErr := txConn.ExecContext(txCtx, `DELETE FROM session WHERE id = ? AND owner_id = ?`, childID, ownerID)
 			if execErr != nil {
@@ -115,7 +123,6 @@ func (s *TurnStore) DeleteOwnerSession(ctx context.Context, req *DeleteSessionRe
 			if affected == 0 {
 				return errorf(ErrorCodePolicyDenied, "forked session access denied")
 			}
-			ordered = append(ordered, childID)
 		}
 
 		res, execErr := txConn.ExecContext(txCtx, `DELETE FROM session WHERE id = ? AND owner_id = ?`, sessionID, ownerID)
@@ -129,7 +136,6 @@ func (s *TurnStore) DeleteOwnerSession(ctx context.Context, req *DeleteSessionRe
 		if affected == 0 {
 			return errorf(ErrorCodeSessionNotFound, "session not found")
 		}
-		ordered = append(ordered, sessionID)
 		for _, hook := range s.snapshotSessionDeleteHooks() {
 			if hookErr := hook(txCtx, ownerID, ordered); hookErr != nil {
 				return hookErr

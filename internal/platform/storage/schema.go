@@ -6,6 +6,7 @@ import (
 
 const (
 	schemaStep161Ver = 161
+	schemaStep187Ver = 187
 	schemaSQL        = `
 CREATE TABLE blob (
     digest TEXT PRIMARY KEY,
@@ -65,6 +66,22 @@ CREATE TABLE backup_place (
     CHECK ((kind = 'device' AND device_id <> '' AND folder_path = '') OR (kind = 'folder' AND folder_path <> '' AND device_id = ''))
 );
 `
+	schemaStep187SQL = `
+CREATE TABLE artifact_ref_new (
+    id TEXT PRIMARY KEY,
+    blob_digest TEXT NOT NULL REFERENCES blob(digest) ON DELETE RESTRICT,
+    session_id TEXT REFERENCES session(id) ON DELETE SET NULL,
+    event_id TEXT REFERENCES runtime_event(id) ON DELETE SET NULL,
+    filename TEXT NOT NULL,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+INSERT INTO artifact_ref_new (id, blob_digest, session_id, event_id, filename, metadata_json, created_at)
+SELECT id, blob_digest, NULLIF(session_id, ''), event_id, filename, metadata_json, created_at FROM artifact_ref;
+DROP TABLE artifact_ref;
+ALTER TABLE artifact_ref_new RENAME TO artifact_ref;
+CREATE INDEX artifact_ref_session_idx ON artifact_ref(session_id, created_at, id);
+`
 )
 
 func Schema() sqlite.SchemaOwner {
@@ -73,6 +90,7 @@ func Schema() sqlite.SchemaOwner {
 		SQL:  schemaSQL,
 		Steps: []sqlite.Step{
 			{Version: schemaStep161Ver, SQL: schemaStep161SQL},
+			{Version: schemaStep187Ver, SQL: schemaStep187SQL, DisableForeignKeys: true},
 		},
 	}
 }

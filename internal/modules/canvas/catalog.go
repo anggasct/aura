@@ -80,11 +80,7 @@ func Catalog() operation.Catalog {
 						{Value: string(PanelStatusError)},
 					}},
 					{Name: "pinned", Kind: operation.KindBoolean, Summary: "pin panel to top of canvas"},
-					{Name: "scope", Kind: operation.KindEnum, Summary: "session or global visibility", Default: json.RawMessage(`"session"`), Enum: []operation.EnumValue{
-						{Value: "session"},
-						{Value: "global"},
-					}},
-					{Name: "session_id", Kind: operation.KindString, Summary: "optional target session id", MaxLength: 128},
+					{Name: "session_id", Kind: operation.KindString, Summary: "target session id", MaxLength: 128},
 				},
 				Output: operation.Output{
 					Kind: operation.OutputRecord,
@@ -127,11 +123,7 @@ func Catalog() operation.Catalog {
 						{Value: string(PanelStatusError)},
 					}},
 					{Name: "pinned", Kind: operation.KindBoolean, Summary: "pin panel to top of canvas"},
-					{Name: "scope", Kind: operation.KindEnum, Summary: "session or global visibility", Default: json.RawMessage(`"session"`), Enum: []operation.EnumValue{
-						{Value: "session"},
-						{Value: "global"},
-					}},
-					{Name: "session_id", Kind: operation.KindString, Summary: "optional target session id", MaxLength: 128},
+					{Name: "session_id", Kind: operation.KindString, Summary: "target session id", MaxLength: 128},
 				},
 				Output: operation.Output{
 					Kind: operation.OutputRecord,
@@ -164,11 +156,7 @@ func Catalog() operation.Catalog {
 					{Name: "panel_id", Kind: operation.KindString, Summary: "optional stable panel id", MinLength: 1, MaxLength: MaxPanelIDBytes},
 					{Name: "subtitle", Kind: operation.KindString, Summary: "optional panel subtitle", MaxLength: MaxSubtitleRunes},
 					{Name: "pinned", Kind: operation.KindBoolean, Summary: "pin panel to top of canvas"},
-					{Name: "scope", Kind: operation.KindEnum, Summary: "session or global visibility", Default: json.RawMessage(`"session"`), Enum: []operation.EnumValue{
-						{Value: "session"},
-						{Value: "global"},
-					}},
-					{Name: "session_id", Kind: operation.KindString, Summary: "optional target session id", MaxLength: 128},
+					{Name: "session_id", Kind: operation.KindString, Summary: "target session id", MaxLength: 128},
 				},
 				Output: operation.Output{
 					Kind: operation.OutputRecord,

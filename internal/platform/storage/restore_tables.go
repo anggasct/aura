@@ -123,6 +123,9 @@ var restoreTableRegistry = []RestoreTableRule{
 	{Table: "self_improve_cycle_log", Owner: "selfimprove", Group: GroupContent, OrphanPolicy: OrphanNone},
 	{Table: "canvas_panel", Owner: "canvas", Group: GroupContent, OrphanPolicy: OrphanNone},
 	{Table: "canvas_interaction", Owner: "canvas", Group: GroupContent, OrphanPolicy: OrphanNone},
+	{Table: "saved_view", Owner: "canvas", Group: GroupContent, OrphanPolicy: OrphanNullColumn},
+	{Table: "saved_view_version", Owner: "canvas", Group: GroupContent, OrphanPolicy: OrphanNone},
+	{Table: "saved_view_form_draft", Owner: "canvas", Group: GroupContent, OrphanPolicy: OrphanNone},
 	{Table: "talk_preference", Owner: "talk", Group: GroupContent, OrphanPolicy: OrphanNone},
 	{Table: "benchmark_fixture", Owner: "benchmark", Group: GroupContent, OrphanPolicy: OrphanNone},
 	{Table: "benchmark_fixture_audit", Owner: "benchmark", Group: GroupContent, OrphanPolicy: OrphanNone},
@@ -310,6 +313,7 @@ var restoreTableRegistry = []RestoreTableRule{
 	{Table: "profile_fact_fts", Owner: "profile", Group: GroupComputed, OrphanPolicy: OrphanRebuildOnBoot},
 	{Table: "profile_entity_fts", Owner: "profile", Group: GroupComputed, OrphanPolicy: OrphanRebuildOnBoot},
 	{Table: "meeting_segment_fts", Owner: "meetings", Group: GroupComputed, OrphanPolicy: OrphanRebuildOnBoot},
+	{Table: "generated_image_fts", Owner: "platformimagegen", Group: GroupComputed, OrphanPolicy: OrphanRebuildOnBoot},
 	{Table: "model_circuit_checkpoint", Owner: "model", Group: GroupComputed, OrphanPolicy: OrphanRebuildOnBoot},
 }
 
@@ -319,6 +323,7 @@ var externalContentFTSTables = []string{
 	"profile_fact_fts",
 	"profile_entity_fts",
 	"meeting_segment_fts",
+	"generated_image_fts",
 }
 
 var ftsVirtualBaseTables = []string{
@@ -328,6 +333,7 @@ var ftsVirtualBaseTables = []string{
 	"profile_fact_fts",
 	"profile_entity_fts",
 	"meeting_segment_fts",
+	"generated_image_fts",
 }
 
 func isExternalContentFTSTable(name string) bool {

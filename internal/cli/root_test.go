@@ -14,7 +14,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"agents", "ambient", "apikey", "approvals", "archive", "attachments", "automation", "avatar", "backup", "benchmarks", "bindings", "bot", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "constitution", "cron", "delegation", "desktop", "devices", "diagnostics", "doctor",
 		"effects", "evals", "exec", "federation", "goals", "grants", "handoff", "home", "hooks", "images", "improve", "interpreter", "kb", "limitations", "limits", "mcp", "meetings", "memory", "mesh",
 		"models", "node", "nodes", "owner", "pairing", "persona", "plan", "plugin", "principal", "privacy", "proactive", "profile", "projects", "purchases", "reminder", "resume", "reviewer", "safety",
-		"secrets", "security", "server", "sessions", "setup", "skills", "staff", "status", "stop", "storage", "sync", "talk", "telephony", "todo", "update", "usage", "version", "voice", "web", "workflow", "workspace",
+		"secrets", "security", "server", "sessions", "setup", "skills", "staff", "status", "stop", "storage", "sync", "talk", "telephony", "todo", "update", "usage", "version", "views", "voice", "web", "workflow", "workspace",
 	}
 
 	gotByName := map[string]*cobra.Command{}
@@ -100,6 +100,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"telephony":    {"call-outbound", "call-owner", "calls", "configure", "hangup", "status", "takeover", "transcript"},
 		"todo":         {"clear", "show"},
 		"usage":        {"entries", "prices", "reconcile", "status", "summary"},
+		"views":        {"confirm", "delete", "get", "keep", "list", "renew", "update"},
 		"voice":        {"configure", "join", "leave", "speak", "status", "transcribe"},
 		"web":          {"login"},
 		"workflow":     {"approve", "cancel", "definitions", "inspect", "proposal", "proposals", "runs", "save-proposal", "save-routine", "signal", "start", "validate"},

@@ -58,7 +58,7 @@ const jobColumns = `id, name, cron_expression, timezone, prompt, origin_channel,
 		trigger_skill_id, trigger_script, trigger_script_sha256, trigger_mode,
 		trigger_timeout_seconds, trigger_alert_on_failure,
 		when_json, access, tell, places_json, COALESCE(max_cost_micros, 0),
-		mode, ring, private`
+		mode, ring, private, COALESCE(saved_view_id, '')`
 
 const occColumns = `id, job_id, job_version, scheduled_for_utc, state, turn_id,
 		result_event_id, safe_error_code, told, summary, tainted,
@@ -99,7 +99,7 @@ func prepareStoredJobDefaults(job *Job) {
 		}
 	}
 	if job.Access == "" {
-		if job.Mode == JobModeRemind {
+		if job.Mode == JobModeRemind || job.SavedViewID != "" {
 			job.Access = AccessLook
 		} else {
 			job.Access = AccessAsk
@@ -141,6 +141,9 @@ func validateStoredJob(job *Job) error {
 	}
 	if !validAccess(job.Access) {
 		return fault.New(ErrorCodeInvalidArgument, "schedule job access is not valid")
+	}
+	if strings.TrimSpace(job.SavedViewID) != "" && job.Access != AccessLook {
+		return fault.New(ErrorCodeViewScheduleAccessLocked, "saved view schedules are locked to look access")
 	}
 	if !validTell(job.Tell) {
 		return fault.New(ErrorCodeInvalidArgument, "schedule job tell policy is not valid")
@@ -267,8 +270,8 @@ func (s *SQLiteStore) InsertJob(ctx context.Context, job *Job) error {
 			workflow_id, workflow_input_json, context, tainted, taint_source,
 			trigger_skill_id, trigger_script, trigger_script_sha256, trigger_mode,
 			trigger_timeout_seconds, trigger_alert_on_failure,
-			when_json, access, tell, places_json, max_cost_micros, mode, ring, private
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			when_json, access, tell, places_json, max_cost_micros, mode, ring, private, saved_view_id
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		job.ID, job.Name, job.CronExpression, job.Timezone, job.Prompt,
 		job.OriginChannel, job.OriginDestination, job.OverlapPolicy, job.CatchUpGraceSeconds,
 		job.State, job.Version, sqlite.FormatTime(job.CreatedAt.UTC()), sqlite.FormatTime(job.UpdatedAt.UTC()),
@@ -278,6 +281,7 @@ func (s *SQLiteStore) InsertJob(ctx context.Context, job *Job) error {
 		job.TriggerTimeoutSeconds, boolInt(job.TriggerAlertOnFailure),
 		job.WhenJSON, job.Access, job.Tell, encodePlacesJSON(job.Places),
 		nullablePositiveInt64(job.MaxCostMicros), job.Mode, boolInt(job.Ring), boolInt(job.Private),
+		nullableText(job.SavedViewID),
 	)
 	if err != nil {
 		classified := sqlite.Classify(err)
@@ -435,6 +439,9 @@ func (s *SQLiteStore) UpdateJob(ctx context.Context, id string, upd *JobUpdate, 
 			next.CronExpression = expr
 		}
 		if upd.Access != nil {
+			if current.SavedViewID != "" && *upd.Access != AccessLook {
+				return fault.New(ErrorCodeViewScheduleAccessLocked, "saved view schedules are locked to look access")
+			}
 			if current.IsRemind() && *upd.Access != AccessLook {
 				return fault.New(ErrorCodeInvalidArgument, "reminders always use look access")
 			}
@@ -1286,7 +1293,7 @@ func scanOneScheduledJob(row rowScanner) (Job, bool, error) {
 		&job.TriggerSkillID, &job.TriggerScript, &job.TriggerScriptSHA256, &job.TriggerMode,
 		&job.TriggerTimeoutSeconds, &alertOnFailure,
 		&job.WhenJSON, &job.Access, &job.Tell, &placesRaw, &job.MaxCostMicros,
-		&job.Mode, &ring, &private,
+		&job.Mode, &ring, &private, &job.SavedViewID,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Job{}, false, nil
@@ -1734,7 +1741,7 @@ func (s *SQLiteStore) ListFailingActiveJobs(ctx context.Context) ([]FailingJob, 
 			&job.TriggerSkillID, &job.TriggerScript, &job.TriggerScriptSHA256, &job.TriggerMode,
 			&job.TriggerTimeoutSeconds, &alertOnFailure,
 			&job.WhenJSON, &job.Access, &job.Tell, &placesRaw, &job.MaxCostMicros,
-			&job.Mode, &ring, &private,
+			&job.Mode, &ring, &private, &job.SavedViewID,
 			&fail1, &fail2, &fail3, &latestAtRaw, &latestErr,
 		); err != nil {
 			return nil, fault.Wrap(ErrorCodeUnavailable, "scan failing active job", sqlite.Classify(err))

@@ -49,6 +49,7 @@ type TurnRequest struct {
 	MaxCostMicros    int64
 	NextFireUTC      time.Time
 	DryRun           bool
+	SavedViewID      string
 }
 
 type TurnResult struct {
@@ -169,6 +170,10 @@ type HaltGate interface {
 	IsHalted(ctx context.Context, ownerID string) (bool, error)
 }
 
+type SavedViewRenewalRunner interface {
+	RunScheduledViewRenewal(ctx context.Context, savedViewID, occurrenceID string) (costMicros int64, safeErrCode string, err error)
+}
+
 type RunnerDeps struct {
 	Jobs                RunStore
 	Turns               TurnRunner
@@ -183,6 +188,7 @@ type RunnerDeps struct {
 	QuietHours          QuietHoursPolicy
 	Reminders           ReminderDeliverer
 	Changes             AutomationsChangeNotifier
+	SavedViewRenewal    SavedViewRenewalRunner
 	Timezone            TimezoneResolver
 	DefaultTimezone     string
 	MaxCostPerRunMicros int64
@@ -207,6 +213,7 @@ type Runner struct {
 	quietHours          QuietHoursPolicy
 	reminders           ReminderDeliverer
 	changes             AutomationsChangeNotifier
+	savedViewRenewal    SavedViewRenewalRunner
 	tzResolver          TimezoneResolver
 	defaultTimezone     string
 	maxCostPerRunMicros int64
@@ -249,6 +256,7 @@ func NewRunner(deps *RunnerDeps) (*Runner, error) {
 		quietHours:          deps.QuietHours,
 		reminders:           deps.Reminders,
 		changes:             deps.Changes,
+		savedViewRenewal:    deps.SavedViewRenewal,
 		tzResolver:          deps.Timezone,
 		defaultTimezone:     deps.DefaultTimezone,
 		maxCostPerRunMicros: maxCost,
@@ -807,6 +815,9 @@ func (r *Runner) drive(ctx context.Context, inv durable.Invocation, occurrence *
 	if job.IsRemind() {
 		return r.driveReminder(ctx, inv, &job, occurrence)
 	}
+	if job.SavedViewID != "" && r.savedViewRenewal != nil {
+		return r.driveSavedView(ctx, inv, &job, occurrence)
+	}
 	if job.State == JobNeedsCheck || job.Tainted {
 		return r.settle(ctx, occurrence, &settlement{
 			state:         OccurrenceCancelled,
@@ -997,6 +1008,7 @@ func (r *Runner) decideTurn(ctx context.Context, sub *submission) ([]byte, error
 		Tell:             job.EffectiveTell(),
 		MaxCostMicros:    maxCost,
 		NextFireUTC:      nextFire,
+		SavedViewID:      job.SavedViewID,
 	})
 	if durable.Preempted(ctx) {
 		return nil, context.Cause(ctx)

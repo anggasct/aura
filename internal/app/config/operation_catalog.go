@@ -61,6 +61,7 @@ func OperationDescriptors() map[string]operation.Descriptor {
 		broadcast.Catalog(),
 		browser.Catalog(),
 		canvas.Catalog(),
+		canvas.ViewsCatalog(),
 		commandcenter.Catalog(),
 		child.Catalog(),
 		delegation.Catalog(),

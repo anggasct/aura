@@ -22,7 +22,22 @@ const (
 	A2UINodeForm         A2UINodeType = "form"
 	A2UINodeInput        A2UINodeType = "input"
 	A2UINodeActionButton A2UINodeType = "action_button"
+	A2UINodeMetricRow    A2UINodeType = "metric_row"
+	A2UINodeProgress     A2UINodeType = "progress"
+	A2UINodeChecklist    A2UINodeType = "checklist"
+	A2UINodeDivider      A2UINodeType = "divider"
 )
+
+type A2UINodeItem struct {
+	ID      string              `json:"id,omitempty"`
+	Label   string              `json:"label"`
+	Value   string              `json:"value,omitempty"`
+	Delta   string              `json:"delta,omitempty"`
+	Checked bool                `json:"checked,omitempty"`
+	Status  ChecklistItemStatus `json:"status,omitempty"`
+	Detail  string              `json:"detail,omitempty"`
+	Tone    Tone                `json:"tone,omitempty"`
+}
 
 type A2UIInputKind string
 
@@ -76,39 +91,47 @@ type CallbackSchema struct {
 }
 
 type A2UINode struct {
-	Type           A2UINodeType       `json:"type"`
-	ID             string             `json:"id,omitempty"`
-	Title          string             `json:"title,omitempty"`
-	Direction      string             `json:"direction,omitempty"`
-	Text           string             `json:"text,omitempty"`
-	Markdown       string             `json:"markdown,omitempty"`
-	Label          string             `json:"label,omitempty"`
-	Tone           Tone               `json:"tone,omitempty"`
-	Caption        string             `json:"caption,omitempty"`
-	Headers        []string           `json:"headers,omitempty"`
-	Rows           [][]string         `json:"rows,omitempty"`
-	Sortable       bool               `json:"sortable,omitempty"`
-	Filterable     bool               `json:"filterable,omitempty"`
-	SortColumns    []string           `json:"sort_columns,omitempty"`
-	FilterColumns  []string           `json:"filter_columns,omitempty"`
-	ChartType      A2UIChartType      `json:"chart_type,omitempty"`
-	Series         []A2UIChartSeries  `json:"series,omitempty"`
-	ActionID       string             `json:"action_id,omitempty"`
-	SubmitLabel    string             `json:"submit_label,omitempty"`
-	CallbackSchema *CallbackSchema    `json:"callback_schema,omitempty"`
-	OperationID    string             `json:"operation_id,omitempty"`
-	Name           string             `json:"name,omitempty"`
-	InputKind      A2UIInputKind      `json:"input_kind,omitempty"`
-	Placeholder    string             `json:"placeholder,omitempty"`
-	DefaultValue   any                `json:"default_value,omitempty"`
-	Required       bool               `json:"required,omitempty"`
-	Min            *float64           `json:"min,omitempty"`
-	Max            *float64           `json:"max,omitempty"`
-	Step           *float64           `json:"step,omitempty"`
-	Options        []A2UISelectOption `json:"options,omitempty"`
-	Style          ButtonStyle        `json:"style,omitempty"`
-	Prompt         string             `json:"prompt,omitempty"`
-	Children       []A2UINode         `json:"children,omitempty"`
+	Type               A2UINodeType       `json:"type"`
+	ID                 string             `json:"id,omitempty"`
+	Title              string             `json:"title,omitempty"`
+	Direction          string             `json:"direction,omitempty"`
+	Text               string             `json:"text,omitempty"`
+	Markdown           string             `json:"markdown,omitempty"`
+	Label              string             `json:"label,omitempty"`
+	Tone               Tone               `json:"tone,omitempty"`
+	Caption            string             `json:"caption,omitempty"`
+	Headers            []string           `json:"headers,omitempty"`
+	Rows               [][]string         `json:"rows,omitempty"`
+	TruncatedTotalRows int                `json:"truncated_total_rows,omitempty"`
+	Sortable           bool               `json:"sortable,omitempty"`
+	Filterable         bool               `json:"filterable,omitempty"`
+	SortColumns        []string           `json:"sort_columns,omitempty"`
+	FilterColumns      []string           `json:"filter_columns,omitempty"`
+	ChartType          A2UIChartType      `json:"chart_type,omitempty"`
+	Series             []A2UIChartSeries  `json:"series,omitempty"`
+	Items              []A2UINodeItem     `json:"items,omitempty"`
+	Current            *float64           `json:"current,omitempty"`
+	Total              *float64           `json:"total,omitempty"`
+	Percent            *int               `json:"percent,omitempty"`
+	Indeterminate      bool               `json:"indeterminate,omitempty"`
+	Detail             string             `json:"detail,omitempty"`
+	Interactive        bool               `json:"interactive,omitempty"`
+	ActionID           string             `json:"action_id,omitempty"`
+	SubmitLabel        string             `json:"submit_label,omitempty"`
+	CallbackSchema     *CallbackSchema    `json:"callback_schema,omitempty"`
+	OperationID        string             `json:"operation_id,omitempty"`
+	Name               string             `json:"name,omitempty"`
+	InputKind          A2UIInputKind      `json:"input_kind,omitempty"`
+	Placeholder        string             `json:"placeholder,omitempty"`
+	DefaultValue       any                `json:"default_value,omitempty"`
+	Required           bool               `json:"required,omitempty"`
+	Min                *float64           `json:"min,omitempty"`
+	Max                *float64           `json:"max,omitempty"`
+	Step               *float64           `json:"step,omitempty"`
+	Options            []A2UISelectOption `json:"options,omitempty"`
+	Style              ButtonStyle        `json:"style,omitempty"`
+	Prompt             string             `json:"prompt,omitempty"`
+	Children           []A2UINode         `json:"children,omitempty"`
 }
 
 type A2UIBlueprint struct {
@@ -240,8 +263,13 @@ func ParseA2UIBlueprint(raw []byte) (A2UIBlueprint, error) {
 	return bp, nil
 }
 
-func ValidateA2UIBlueprint(raw []byte, cfg Config) ([]byte, A2UIBlueprint, error) {
-	effective := cfg.WithDefaults()
+func ValidateA2UIBlueprint(raw []byte, cfg *Config) ([]byte, A2UIBlueprint, error) {
+	var effective Config
+	if cfg != nil {
+		effective = cfg.WithDefaults()
+	} else {
+		effective = DefaultConfig()
+	}
 	if len(raw) > effective.MaxBlueprintBytes {
 		return nil, A2UIBlueprint{}, errorf(ErrorCodeInvalidSpec, "a2ui blueprint size %d exceeds limit %d bytes", len(raw), effective.MaxBlueprintBytes)
 	}
@@ -263,10 +291,12 @@ func ValidateA2UIBlueprint(raw []byte, cfg Config) ([]byte, A2UIBlueprint, error
 	}
 
 	state := &a2uiWalkState{
-		maxDepth:    effective.MaxTreeDepth,
-		maxNodes:    effective.MaxNodes,
-		seenActions: make(map[string]struct{}),
-		seenNodeIDs: make(map[string]struct{}),
+		maxDepth:     effective.MaxTreeDepth,
+		maxNodes:     effective.MaxNodes,
+		maxTableRows: MaxTableRows,
+		errCode:      ErrorCodeInvalidSpec,
+		seenActions:  make(map[string]struct{}),
+		seenNodeIDs:  make(map[string]struct{}),
 	}
 	for i := range roots {
 		if err := validateA2UINode(roots[i], 1, state); err != nil {
@@ -298,30 +328,45 @@ func (bp *A2UIBlueprint) effectiveRoots() []*A2UINode {
 }
 
 type a2uiWalkState struct {
-	maxDepth    int
-	maxNodes    int
-	nodeCount   int
-	seenActions map[string]struct{}
-	seenNodeIDs map[string]struct{}
+	maxDepth          int
+	maxNodes          int
+	maxTableRows      int
+	truncateTableRows bool
+	forbidOperationID bool
+	errCode           ErrorCode
+	nodeCount         int
+	seenActions       map[string]struct{}
+	seenNodeIDs       map[string]struct{}
+}
+
+func (st *a2uiWalkState) code() ErrorCode {
+	if st != nil && st.errCode != "" {
+		return st.errCode
+	}
+	return ErrorCodeInvalidSpec
 }
 
 func validateA2UINode(node *A2UINode, depth int, st *a2uiWalkState) error {
+	ec := st.code()
 	if node == nil {
-		return errorf(ErrorCodeInvalidSpec, "a2ui node must not be nil")
+		return errorf(ec, "a2ui node must not be nil")
 	}
 	if depth > st.maxDepth {
-		return errorf(ErrorCodeInvalidSpec, "a2ui tree depth %d exceeds maximum %d", depth, st.maxDepth)
+		return errorf(ec, "a2ui tree depth %d exceeds maximum %d", depth, st.maxDepth)
 	}
 	st.nodeCount++
 	if st.nodeCount > st.maxNodes {
-		return errorf(ErrorCodeInvalidSpec, "a2ui node count exceeds maximum %d", st.maxNodes)
+		return errorf(ec, "a2ui node count exceeds maximum %d", st.maxNodes)
+	}
+	if st.forbidOperationID && strings.TrimSpace(node.OperationID) != "" {
+		return errorf(ec, "operation_id is forbidden in saved views")
 	}
 	if id := strings.TrimSpace(node.ID); id != "" {
 		if isReservedActionID(id) {
-			return errorf(ErrorCodeInvalidSpec, "a2ui node id %q uses a reserved system identifier", id)
+			return errorf(ec, "a2ui node id %q uses a reserved system identifier", id)
 		}
 		if _, dup := st.seenNodeIDs[id]; dup {
-			return errorf(ErrorCodeInvalidSpec, "duplicate a2ui node id %q", id)
+			return errorf(ec, "duplicate a2ui node id %q", id)
 		}
 		st.seenNodeIDs[id] = struct{}{}
 		node.ID = id
@@ -331,17 +376,18 @@ func validateA2UINode(node *A2UINode, depth int, st *a2uiWalkState) error {
 		containsSpoofingPhrase(node.SubmitLabel) ||
 		containsSpoofingPhrase(node.Text) ||
 		containsSpoofingPhrase(node.Markdown) ||
-		containsSpoofingPhrase(node.Placeholder) {
-		return errorf(ErrorCodeInvalidSpec, "a2ui node contains reserved security-surface phrase")
+		containsSpoofingPhrase(node.Placeholder) ||
+		containsSpoofingPhrase(node.Detail) {
+		return errorf(ec, "a2ui node contains reserved security-surface phrase")
 	}
 
 	switch node.Type {
 	case A2UINodeContainer:
 		if node.Direction != "" && node.Direction != "vertical" && node.Direction != "horizontal" {
-			return errorf(ErrorCodeInvalidSpec, "invalid container direction %q", node.Direction)
+			return errorf(ec, "invalid container direction %q", node.Direction)
 		}
 		if len(node.Children) == 0 {
-			return errorf(ErrorCodeInvalidSpec, "container node must have at least 1 child")
+			return errorf(ec, "container node must have at least 1 child")
 		}
 		for i := range node.Children {
 			if err := validateA2UINode(&node.Children[i], depth+1, st); err != nil {
@@ -352,50 +398,144 @@ func validateA2UINode(node *A2UINode, depth int, st *a2uiWalkState) error {
 
 	case A2UINodeText:
 		if strings.TrimSpace(node.Text) == "" && strings.TrimSpace(node.Markdown) == "" {
-			return errorf(ErrorCodeInvalidSpec, "text node requires text or markdown")
+			return errorf(ec, "text node requires text or markdown")
 		}
 		if !ValidTone(node.Tone) {
-			return errorf(ErrorCodeInvalidSpec, "invalid text tone %q", node.Tone)
+			return errorf(ec, "invalid text tone %q", node.Tone)
 		}
 		return nil
 
 	case A2UINodeBadge:
 		if strings.TrimSpace(node.Label) == "" {
-			return errorf(ErrorCodeInvalidSpec, "badge node requires label")
+			return errorf(ec, "badge node requires label")
 		}
 		if !ValidTone(node.Tone) {
-			return errorf(ErrorCodeInvalidSpec, "invalid badge tone %q", node.Tone)
+			return errorf(ec, "invalid badge tone %q", node.Tone)
+		}
+		return nil
+
+	case A2UINodeDivider:
+		return nil
+
+	case A2UINodeMetricRow:
+		if len(node.Items) == 0 || len(node.Items) > MaxMetricItems {
+			return errorf(ec, "metric_row must contain 1..%d items", MaxMetricItems)
+		}
+		for i := range node.Items {
+			item := &node.Items[i]
+			if strings.TrimSpace(item.Label) == "" {
+				return errorf(ec, "metric_row item label must not be empty")
+			}
+			if strings.TrimSpace(item.Value) == "" {
+				return errorf(ec, "metric_row item value must not be empty")
+			}
+			if !ValidTone(item.Tone) {
+				return errorf(ec, "invalid metric_row tone %q", item.Tone)
+			}
+			if containsSpoofingPhrase(item.Label) || containsSpoofingPhrase(item.Value) {
+				return errorf(ec, "metric_row item contains reserved security-surface phrase")
+			}
+		}
+		return nil
+
+	case A2UINodeProgress:
+		if strings.TrimSpace(node.Label) == "" {
+			return errorf(ec, "progress label must not be empty")
+		}
+		if !ValidTone(node.Tone) {
+			return errorf(ec, "invalid progress tone %q", node.Tone)
+		}
+		if node.Current != nil && (math.IsNaN(*node.Current) || math.IsInf(*node.Current, 0) || *node.Current < 0) {
+			return errorf(ec, "progress current must be a finite non-negative number")
+		}
+		if node.Total != nil && (math.IsNaN(*node.Total) || math.IsInf(*node.Total, 0) || *node.Total < 0) {
+			return errorf(ec, "progress total must be a finite non-negative number")
+		}
+		if node.Percent != nil {
+			if *node.Percent < 0 || *node.Percent > 100 {
+				return errorf(ec, "progress percent must be between 0 and 100")
+			}
+			return nil
+		}
+		if node.Current != nil && node.Total != nil && *node.Total > 0 {
+			derived := int(math.Round((*node.Current / *node.Total) * 100))
+			derived = max(0, min(100, derived))
+			node.Percent = &derived
+		}
+		return nil
+
+	case A2UINodeChecklist:
+		if strings.TrimSpace(node.ID) == "" {
+			return errorf(ec, "checklist node requires id")
+		}
+		if len(node.Items) == 0 || len(node.Items) > MaxChecklistItems {
+			return errorf(ec, "checklist must contain 1..%d items", MaxChecklistItems)
+		}
+		seenItems := make(map[string]struct{}, len(node.Items))
+		for i := range node.Items {
+			item := &node.Items[i]
+			itemID := strings.TrimSpace(item.ID)
+			if itemID == "" {
+				return errorf(ec, "checklist item id must not be empty")
+			}
+			if _, dup := seenItems[itemID]; dup {
+				return errorf(ec, "duplicate checklist item id %q", itemID)
+			}
+			seenItems[itemID] = struct{}{}
+			item.ID = itemID
+			if strings.TrimSpace(item.Label) == "" {
+				return errorf(ec, "checklist item label must not be empty")
+			}
+			if !ValidChecklistItemStatus(item.Status) {
+				return errorf(ec, "invalid checklist item status %q", item.Status)
+			}
+			if containsSpoofingPhrase(item.Label) || containsSpoofingPhrase(item.Detail) {
+				return errorf(ec, "checklist item contains reserved security-surface phrase")
+			}
 		}
 		return nil
 
 	case A2UINodeTable:
 		if len(node.Headers) == 0 || len(node.Headers) > MaxTableHeaders {
-			return errorf(ErrorCodeInvalidSpec, "table must contain 1..%d headers", MaxTableHeaders)
+			return errorf(ec, "table must contain 1..%d headers", MaxTableHeaders)
 		}
 		headerSet := make(map[string]struct{}, len(node.Headers))
 		for _, h := range node.Headers {
 			trimmed := strings.TrimSpace(h)
 			if trimmed == "" {
-				return errorf(ErrorCodeInvalidSpec, "table header must not be empty")
+				return errorf(ec, "table header must not be empty")
 			}
 			headerSet[trimmed] = struct{}{}
 		}
-		if len(node.Rows) > MaxTableRows {
-			return errorf(ErrorCodeInvalidSpec, "table rows count %d exceeds maximum %d", len(node.Rows), MaxTableRows)
+		maxRows := st.maxTableRows
+		if maxRows <= 0 {
+			maxRows = MaxTableRows
+		}
+		if len(node.Rows) > maxRows {
+			if st.truncateTableRows {
+				totalRows := len(node.Rows)
+				if node.TruncatedTotalRows > totalRows {
+					totalRows = node.TruncatedTotalRows
+				}
+				node.Rows = node.Rows[:maxRows]
+				node.TruncatedTotalRows = totalRows
+			} else {
+				return errorf(ec, "table rows count %d exceeds maximum %d", len(node.Rows), maxRows)
+			}
 		}
 		for _, row := range node.Rows {
 			if len(row) > len(node.Headers) {
-				return errorf(ErrorCodeInvalidSpec, "table row column count %d exceeds headers %d", len(row), len(node.Headers))
+				return errorf(ec, "table row column count %d exceeds headers %d", len(row), len(node.Headers))
 			}
 		}
 		for _, col := range node.SortColumns {
 			if _, ok := headerSet[strings.TrimSpace(col)]; !ok {
-				return errorf(ErrorCodeInvalidSpec, "table sort_columns references unknown header %q", col)
+				return errorf(ec, "table sort_columns references unknown header %q", col)
 			}
 		}
 		for _, col := range node.FilterColumns {
 			if _, ok := headerSet[strings.TrimSpace(col)]; !ok {
-				return errorf(ErrorCodeInvalidSpec, "table filter_columns references unknown header %q", col)
+				return errorf(ec, "table filter_columns references unknown header %q", col)
 			}
 		}
 		return nil
@@ -404,22 +544,22 @@ func validateA2UINode(node *A2UINode, depth int, st *a2uiWalkState) error {
 		switch node.ChartType {
 		case A2UIChartBar, A2UIChartLine, A2UIChartPie:
 		default:
-			return errorf(ErrorCodeInvalidSpec, "invalid chart_type %q", node.ChartType)
+			return errorf(ec, "invalid chart_type %q", node.ChartType)
 		}
 		if len(node.Series) == 0 {
-			return errorf(ErrorCodeInvalidSpec, "chart must contain at least 1 series")
+			return errorf(ec, "chart must contain at least 1 series")
 		}
 		for i := range node.Series {
 			s := &node.Series[i]
 			if len(s.Points) == 0 {
-				return errorf(ErrorCodeInvalidSpec, "chart series must contain at least 1 point")
+				return errorf(ec, "chart series must contain at least 1 point")
 			}
 			for _, pt := range s.Points {
 				if strings.TrimSpace(pt.Label) == "" {
-					return errorf(ErrorCodeInvalidSpec, "chart point label must not be empty")
+					return errorf(ec, "chart point label must not be empty")
 				}
 				if math.IsNaN(pt.Value) || math.IsInf(pt.Value, 0) {
-					return errorf(ErrorCodeInvalidSpec, "chart point value must be finite")
+					return errorf(ec, "chart point value must be finite")
 				}
 			}
 		}
@@ -428,24 +568,24 @@ func validateA2UINode(node *A2UINode, depth int, st *a2uiWalkState) error {
 	case A2UINodeForm:
 		actionID := strings.TrimSpace(node.ActionID)
 		if actionID == "" {
-			return errorf(ErrorCodeInvalidSpec, "form node requires action_id")
+			return errorf(ec, "form node requires action_id")
 		}
 		if isReservedActionID(actionID) {
-			return errorf(ErrorCodeInvalidSpec, "form action_id %q is reserved for system chrome", actionID)
+			return errorf(ec, "form action_id %q is reserved for system chrome", actionID)
 		}
 		if _, dup := st.seenActions[actionID]; dup {
-			return errorf(ErrorCodeInvalidSpec, "duplicate a2ui action_id %q", actionID)
+			return errorf(ec, "duplicate a2ui action_id %q", actionID)
 		}
 		st.seenActions[actionID] = struct{}{}
 		node.ActionID = actionID
 		if node.CallbackSchema == nil {
-			return errorf(ErrorCodeInvalidSpec, "form %q requires callback_schema", actionID)
+			return errorf(ec, "form %q requires callback_schema", actionID)
 		}
-		if err := validateCallbackSchema(node.CallbackSchema); err != nil {
+		if err := validateCallbackSchemaWithCode(node.CallbackSchema, ec); err != nil {
 			return err
 		}
 		if len(node.Children) == 0 {
-			return errorf(ErrorCodeInvalidSpec, "form %q must contain at least 1 child", actionID)
+			return errorf(ec, "form %q must contain at least 1 child", actionID)
 		}
 		for i := range node.Children {
 			if err := validateA2UINode(&node.Children[i], depth+1, st); err != nil {
@@ -457,41 +597,41 @@ func validateA2UINode(node *A2UINode, depth int, st *a2uiWalkState) error {
 	case A2UINodeInput:
 		name := strings.TrimSpace(node.Name)
 		if name == "" {
-			return errorf(ErrorCodeInvalidSpec, "input node requires name")
+			return errorf(ec, "input node requires name")
 		}
 		normName := normalizeToken(name)
 		for _, forbidden := range forbiddenInputNames {
 			if strings.Contains(normName, forbidden) {
-				return errorf(ErrorCodeInvalidSpec, "input name %q is forbidden for anti-spoofing isolation", name)
+				return errorf(ec, "input name %q is forbidden for anti-spoofing isolation", name)
 			}
 		}
 		kindNorm := normalizeToken(string(node.InputKind))
 		if _, forbidden := forbiddenInputKinds[kindNorm]; forbidden {
-			return errorf(ErrorCodeInvalidSpec, "input kind %q is forbidden", node.InputKind)
+			return errorf(ec, "input kind %q is forbidden", node.InputKind)
 		}
 		switch node.InputKind {
 		case A2UIInputText, A2UIInputNumber, A2UIInputDate, A2UIInputToggle:
 		case A2UIInputSelect:
 			if len(node.Options) == 0 {
-				return errorf(ErrorCodeInvalidSpec, "select input %q requires non-empty options", name)
+				return errorf(ec, "select input %q requires non-empty options", name)
 			}
 			for _, opt := range node.Options {
 				if strings.TrimSpace(opt.Value) == "" || strings.TrimSpace(opt.Label) == "" {
-					return errorf(ErrorCodeInvalidSpec, "select option requires non-empty value and label")
+					return errorf(ec, "select option requires non-empty value and label")
 				}
 			}
 		case A2UIInputSlider:
 			if node.Min == nil || node.Max == nil || *node.Min >= *node.Max {
-				return errorf(ErrorCodeInvalidSpec, "slider input %q requires min < max", name)
+				return errorf(ec, "slider input %q requires min < max", name)
 			}
 			if node.Step != nil && (*node.Step <= 0 || math.IsNaN(*node.Step) || math.IsInf(*node.Step, 0)) {
-				return errorf(ErrorCodeInvalidSpec, "slider input %q step must be positive", name)
+				return errorf(ec, "slider input %q step must be positive", name)
 			}
 		default:
-			return errorf(ErrorCodeInvalidSpec, "unsupported input_kind %q", node.InputKind)
+			return errorf(ec, "unsupported input_kind %q", node.InputKind)
 		}
 		if strings.TrimSpace(node.Label) == "" {
-			return errorf(ErrorCodeInvalidSpec, "input %q requires label", name)
+			return errorf(ec, "input %q requires label", name)
 		}
 		node.Name = name
 		return nil
@@ -499,57 +639,57 @@ func validateA2UINode(node *A2UINode, depth int, st *a2uiWalkState) error {
 	case A2UINodeActionButton:
 		actionID := strings.TrimSpace(node.ActionID)
 		if actionID == "" {
-			return errorf(ErrorCodeInvalidSpec, "action_button requires action_id")
+			return errorf(ec, "action_button requires action_id")
 		}
 		if isReservedActionID(actionID) {
-			return errorf(ErrorCodeInvalidSpec, "action_button action_id %q is reserved for system chrome", actionID)
+			return errorf(ec, "action_button action_id %q is reserved for system chrome", actionID)
 		}
 		if _, dup := st.seenActions[actionID]; dup {
-			return errorf(ErrorCodeInvalidSpec, "duplicate a2ui action_id %q", actionID)
+			return errorf(ec, "duplicate a2ui action_id %q", actionID)
 		}
 		st.seenActions[actionID] = struct{}{}
 		node.ActionID = actionID
 		if strings.TrimSpace(node.Label) == "" {
-			return errorf(ErrorCodeInvalidSpec, "action_button %q requires label", actionID)
+			return errorf(ec, "action_button %q requires label", actionID)
 		}
 		if !ValidButtonStyle(node.Style) {
-			return errorf(ErrorCodeInvalidSpec, "invalid action_button style %q", node.Style)
+			return errorf(ec, "invalid action_button style %q", node.Style)
 		}
 		if node.CallbackSchema == nil {
-			return errorf(ErrorCodeInvalidSpec, "action_button %q requires callback_schema", actionID)
+			return errorf(ec, "action_button %q requires callback_schema", actionID)
 		}
-		return validateCallbackSchema(node.CallbackSchema)
+		return validateCallbackSchemaWithCode(node.CallbackSchema, ec)
 
 	default:
-		return errorf(ErrorCodeInvalidSpec, "unknown a2ui node type %q", node.Type)
+		return errorf(ec, "unknown a2ui node type %q", node.Type)
 	}
 }
 
-func validateCallbackSchema(schema *CallbackSchema) error {
+func validateCallbackSchemaWithCode(schema *CallbackSchema, ec ErrorCode) error {
 	if schema == nil {
-		return errorf(ErrorCodeInvalidSpec, "callback_schema is required")
+		return errorf(ec, "callback_schema is required")
 	}
 	if schema.Type != "" && schema.Type != "object" {
-		return errorf(ErrorCodeInvalidSpec, "callback_schema.type must be \"object\"")
+		return errorf(ec, "callback_schema.type must be \"object\"")
 	}
 	for name, prop := range schema.Properties {
 		if strings.TrimSpace(name) == "" {
-			return errorf(ErrorCodeInvalidSpec, "callback_schema property name must not be empty")
+			return errorf(ec, "callback_schema property name must not be empty")
 		}
 		switch prop.Type {
 		case "string", "number", "integer", "boolean", "array":
 		default:
-			return errorf(ErrorCodeInvalidSpec, "unsupported callback_schema property type %q for %q", prop.Type, name)
+			return errorf(ec, "unsupported callback_schema property type %q for %q", prop.Type, name)
 		}
 		if prop.Pattern != "" {
 			if _, err := regexp.Compile(prop.Pattern); err != nil {
-				return wrapError(ErrorCodeInvalidSpec, "invalid callback_schema regex pattern", err)
+				return wrapError(ec, "invalid callback_schema regex pattern", err)
 			}
 		}
 	}
 	for _, req := range schema.Required {
 		if _, ok := schema.Properties[req]; !ok {
-			return errorf(ErrorCodeInvalidSpec, "callback_schema required field %q is not defined in properties", req)
+			return errorf(ec, "callback_schema required field %q is not defined in properties", req)
 		}
 	}
 	return nil

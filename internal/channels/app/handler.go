@@ -150,6 +150,7 @@ type HandlerOptions struct {
 	OnPairingCancelled    func(ctx context.Context, card *durable.ApprovalCard)
 	Canvas                CanvasService
 	CanvasHandler         StreamFrameHandler
+	Views                 ViewsService
 	Images                imagegen.Service
 	Nodes                 NodeService
 	NodeHandler           StreamFrameHandler
@@ -247,6 +248,7 @@ type Handler struct {
 	onPairingCancelled    func(ctx context.Context, card *durable.ApprovalCard)
 	canvas                CanvasService
 	canvasHandler         StreamFrameHandler
+	views                 ViewsService
 	images                imagegen.Service
 	nodes                 NodeService
 	nodeHandler           StreamFrameHandler
@@ -385,6 +387,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		onPairingCancelled:       opts.OnPairingCancelled,
 		canvas:                   opts.Canvas,
 		canvasHandler:            opts.CanvasHandler,
+		views:                    opts.Views,
 		images:                   opts.Images,
 		nodes:                    opts.Nodes,
 		nodeHandler:              opts.NodeHandler,
@@ -1042,14 +1045,32 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		h.routeCanvasPanels(w, r, dev, strings.TrimPrefix(path, "/v1/app/canvas/panels/"))
 		return
+	case path == "/v1/app/views" && r.Method == http.MethodGet:
+		if !requireOwnerDevice(w, dev) || !requireCap(w, dev, appdevice.CapabilityCanvas) {
+			return
+		}
+		h.handleListViews(w, r, dev.OwnerID)
+		return
+	case path == "/v1/app/views" && r.Method == http.MethodPost:
+		if !requireOwnerDevice(w, dev) || !requireCap(w, dev, appdevice.CapabilityCanvas) {
+			return
+		}
+		h.handleCreateView(w, r, dev.OwnerID)
+		return
+	case strings.HasPrefix(path, "/v1/app/views/"):
+		if !requireOwnerDevice(w, dev) || !requireCap(w, dev, appdevice.CapabilityCanvas) {
+			return
+		}
+		h.routeViews(w, r, dev, strings.TrimPrefix(path, "/v1/app/views/"))
+		return
 	case path == "/v1/app/images" && r.Method == http.MethodGet:
-		if !requireCap(w, dev, appdevice.CapabilityChat) {
+		if !requireOwnerDevice(w, dev) || !requireCap(w, dev, appdevice.CapabilityChat) {
 			return
 		}
 		h.handleListImages(w, r, dev)
 		return
 	case strings.HasPrefix(path, "/v1/app/images/"):
-		if !requireCap(w, dev, appdevice.CapabilityChat) {
+		if !requireOwnerDevice(w, dev) || !requireCap(w, dev, appdevice.CapabilityChat) {
 			return
 		}
 		h.routeImages(w, r, dev, strings.TrimPrefix(path, "/v1/app/images/"))
@@ -4149,9 +4170,9 @@ func writeFaultError(w http.ResponseWriter, err error) {
 			status = http.StatusBadRequest
 		case string(ErrorCodeUnauthorized), string(appdevice.ErrorCodeDeviceUnauthorized), string(appdevice.ErrorCodeDeviceRevoked), string(appdevice.ErrorCodeDeviceIdleExpired), string(appdevice.ErrorCodeCLILoginInvalid), string(appdevice.ErrorCodeCLILoginExpired):
 			status = http.StatusUnauthorized
-		case string(ErrorCodeForbidden), string(ErrorCodeCapabilityDenied), string(ErrorCodeUnlockProofRequired), string(appdevice.ErrorCodeUnlockProofInvalid), string(appdevice.ErrorCodeRoleEscalationDenied), string(appdevice.ErrorCodeMeshDisabled), string(appdevice.ErrorCodeQRLoginCodeMismatch), string(appdevice.ErrorCodeBrowserLoginForbidden), string(durablesqlite.ErrorCodeApprovalDenied), string(durablesqlite.ErrorCodePurchaseBiometricRequired), canvasErrForbidden, canvasErrTaintedOpDenied, "staff_permission_denied", string(ErrorCodeReviewerRuleIneligible), string(ErrorCodeScopeDenied), string(ErrorCodePeerNotApproved):
+		case string(ErrorCodeForbidden), string(ErrorCodeCapabilityDenied), string(ErrorCodeUnlockProofRequired), string(appdevice.ErrorCodeUnlockProofInvalid), string(appdevice.ErrorCodeRoleEscalationDenied), string(appdevice.ErrorCodeMeshDisabled), string(appdevice.ErrorCodeQRLoginCodeMismatch), string(appdevice.ErrorCodeBrowserLoginForbidden), string(durablesqlite.ErrorCodeApprovalDenied), string(durablesqlite.ErrorCodePurchaseBiometricRequired), canvasErrForbidden, canvasErrTaintedOpDenied, "staff_permission_denied", string(ErrorCodeReviewerRuleIneligible), string(ErrorCodeScopeDenied), string(ErrorCodePeerNotApproved), string(ErrorCodeViewScheduleAccessLocked):
 			status = http.StatusForbidden
-		case string(ErrorCodeNotFound), string(appdevice.ErrorCodeNotFound), string(appdevice.ErrorCodeDeliveryNotFound), string(appdevice.ErrorCodeWebSessionNotFound), string(durablesqlite.ErrorCodeApprovalNotFound), string(durablesqlite.ErrorCodeClarificationNotFound), string(turnstore.ErrorCodeSessionNotFound), canvasErrNotFound, "staff_not_found", "purchase_order_not_found", "reviewer_not_found":
+		case string(ErrorCodeNotFound), string(appdevice.ErrorCodeNotFound), string(appdevice.ErrorCodeDeliveryNotFound), string(appdevice.ErrorCodeWebSessionNotFound), string(durablesqlite.ErrorCodeApprovalNotFound), string(durablesqlite.ErrorCodeClarificationNotFound), string(turnstore.ErrorCodeSessionNotFound), canvasErrNotFound, string(ErrorCodeViewNotFound), "staff_not_found", "purchase_order_not_found", "reviewer_not_found":
 			status = http.StatusNotFound
 		case string(ErrorCodeUnavailable), canvasErrUnavailable, "staff_unavailable":
 			status = http.StatusServiceUnavailable
@@ -4161,9 +4182,11 @@ func writeFaultError(w http.ResponseWriter, err error) {
 			status = http.StatusGone
 		case string(appdevice.ErrorCodePairingInvalid), string(ErrorCodeReviewerRuleTooBroad):
 			status = http.StatusBadRequest
-		case string(appdevice.ErrorCodePairingLocked), string(appdevice.ErrorCodeCLILoginLocked), string(appdevice.ErrorCodeQRLoginLocked), string(ErrorCodeRateLimited):
+		case string(ErrorCodeViewInvalidSpec), string(ErrorCodeAppReadOnlyUnverified), string(ErrorCodeExportUnsupported):
+			status = http.StatusUnprocessableEntity
+		case string(appdevice.ErrorCodePairingLocked), string(appdevice.ErrorCodeCLILoginLocked), string(appdevice.ErrorCodeQRLoginLocked), string(ErrorCodeRateLimited), string(ErrorCodeMCPBridgeRateLimited):
 			status = http.StatusTooManyRequests
-		case string(ErrorCodeConflict), string(ErrorCodeConfigLocked), string(ErrorCodeFieldChanged), string(ErrorCodeLastSignInMethod), string(ErrorCodeUndoConflict), string(ErrorCodeUndoNotAllowed), string(ErrorCodeModelUnavailable), string(ErrorCodeSettingLocked), string(ErrorCodePhoneUnreachable), string(ErrorCodePushNotAvailable), string(ErrorCodeScheduleChanged), string(ErrorCodeAutomationNeedsCheck), string(ErrorCodeAutomationTestRunning), string(ErrorCodeReminderAnswered), string(ErrorCodeSnoozeLimitReached), string(ErrorCodeReminderExpired), string(ErrorCodeReminderAlreadyFired), string(ErrorCodeParkedLimitReached), string(ErrorCodeCostLimitReached), string(ErrorCodeLimitReached), string(appdevice.ErrorCodePushNotConfigured), string(appdevice.ErrorCodePairingUsed), string(appdevice.ErrorCodeDeviceLimit), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(appdevice.ErrorCodeQRLoginNotPending), string(appdevice.ErrorCodeQRLoginAlreadyClaimed), string(appdevice.ErrorCodeWrongChoice), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks), string(effect.ErrorCodeTransitionInvalid), canvasErrVersionConflict, canvasErrIdempotencyConflict, "staff_conflict", string(ErrorCodeMixedChangeSplitRequired), string(ErrorCodeLocalOnlyNoModel), string(ErrorCodeConstitutionCeilingExceeded), string(ErrorCodeConstitutionRollback):
+		case string(ErrorCodeConflict), string(ErrorCodeConfigLocked), string(ErrorCodeFieldChanged), string(ErrorCodeLastSignInMethod), string(ErrorCodeUndoConflict), string(ErrorCodeUndoNotAllowed), string(ErrorCodeModelUnavailable), string(ErrorCodeSettingLocked), string(ErrorCodePhoneUnreachable), string(ErrorCodePushNotAvailable), string(ErrorCodeScheduleChanged), string(ErrorCodeAutomationNeedsCheck), string(ErrorCodeAutomationTestRunning), string(ErrorCodeReminderAnswered), string(ErrorCodeSnoozeLimitReached), string(ErrorCodeReminderExpired), string(ErrorCodeReminderAlreadyFired), string(ErrorCodeParkedLimitReached), string(ErrorCodeCostLimitReached), string(ErrorCodeLimitReached), string(appdevice.ErrorCodePushNotConfigured), string(appdevice.ErrorCodePairingUsed), string(appdevice.ErrorCodeDeviceLimit), string(appdevice.ErrorCodeUploadKeyConflict), string(appdevice.ErrorCodeDeviceLimitReached), string(appdevice.ErrorCodeQRLoginNotPending), string(appdevice.ErrorCodeQRLoginAlreadyClaimed), string(appdevice.ErrorCodeWrongChoice), string(durablesqlite.ErrorCodeApprovalConsumed), string(durablesqlite.ErrorCodeClarificationConsumed), string(durablesqlite.ErrorCodeApprovalDigestMismatch), string(durablesqlite.ErrorCodeRunTerminal), string(turnstore.ErrorCodeSessionBusy), string(turnstore.ErrorCodeSessionHasForks), string(effect.ErrorCodeTransitionInvalid), canvasErrVersionConflict, canvasErrIdempotencyConflict, string(ErrorCodeViewLimitReached), string(ErrorCodeViewUpdating), string(ErrorCodeViewNeedsCheck), string(ErrorCodeViewPausedBudget), string(ErrorCodeNewerVersion), string(ErrorCodeSubdailyLimitReached), string(ErrorCodeHighCostConfirmReq), "staff_conflict", string(ErrorCodeMixedChangeSplitRequired), string(ErrorCodeLocalOnlyNoModel), string(ErrorCodeConstitutionCeilingExceeded), string(ErrorCodeConstitutionRollback):
 			status = http.StatusConflict
 		case string(ErrorCodeAuraStopped):
 			status = http.StatusLocked

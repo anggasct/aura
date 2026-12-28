@@ -192,7 +192,7 @@ func (o *Operations) list(ctx context.Context, call *operation.Call) (operation.
 	if err != nil {
 		return operation.Result{}, err
 	}
-	items, nextCursor, err := o.service.List(ctx, platformimagegen.ListFilter{
+	items, nextCursor, err := o.service.List(ctx, &platformimagegen.ListFilter{
 		OwnerID:          ownerID,
 		SessionID:        strings.TrimSpace(in.SessionID),
 		ParentArtifactID: strings.TrimSpace(in.ParentArtifactID),

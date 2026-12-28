@@ -58,7 +58,7 @@ func TestValidateA2UIBlueprint(t *testing.T) {
 		}
 	}`)
 
-	canonical, bp, err := canvas.ValidateA2UIBlueprint(validJSON, canvas.DefaultConfig())
+	canonical, bp, err := canvas.ValidateA2UIBlueprint(validJSON, nil)
 	if err != nil {
 		t.Fatalf("ValidateA2UIBlueprint valid: %v", err)
 	}
@@ -74,7 +74,7 @@ func TestValidateA2UIBlueprint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal deep blueprint: %v", err)
 	}
-	if _, _, err := canvas.ValidateA2UIBlueprint(deepRaw, canvas.DefaultConfig()); !fault.HasCode(err, canvas.ErrorCodeInvalidSpec) {
+	if _, _, err := canvas.ValidateA2UIBlueprint(deepRaw, func() *canvas.Config { c := canvas.DefaultConfig(); return &c }()); !fault.HasCode(err, canvas.ErrorCodeInvalidSpec) {
 		t.Fatalf("expected depth > 6 rejection, got %v", err)
 	}
 
@@ -86,7 +86,7 @@ func TestValidateA2UIBlueprint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal many nodes blueprint: %v", err)
 	}
-	if _, _, err := canvas.ValidateA2UIBlueprint(manyRaw, canvas.DefaultConfig()); !fault.HasCode(err, canvas.ErrorCodeInvalidSpec) {
+	if _, _, err := canvas.ValidateA2UIBlueprint(manyRaw, func() *canvas.Config { c := canvas.DefaultConfig(); return &c }()); !fault.HasCode(err, canvas.ErrorCodeInvalidSpec) {
 		t.Fatalf("expected nodes > 128 rejection, got %v", err)
 	}
 
@@ -98,7 +98,7 @@ func TestValidateA2UIBlueprint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal huge blueprint: %v", err)
 	}
-	if _, _, err := canvas.ValidateA2UIBlueprint(hugeRaw, canvas.DefaultConfig()); !fault.HasCode(err, canvas.ErrorCodeInvalidSpec) {
+	if _, _, err := canvas.ValidateA2UIBlueprint(hugeRaw, func() *canvas.Config { c := canvas.DefaultConfig(); return &c }()); !fault.HasCode(err, canvas.ErrorCodeInvalidSpec) {
 		t.Fatalf("expected payload > 64KiB rejection, got %v", err)
 	}
 }
@@ -140,7 +140,7 @@ func TestValidateA2UIAntiSpoofing(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, err := canvas.ValidateA2UIBlueprint([]byte(tc.raw), canvas.DefaultConfig())
+			_, _, err := canvas.ValidateA2UIBlueprint([]byte(tc.raw), func() *canvas.Config { c := canvas.DefaultConfig(); return &c }())
 			if !fault.HasCode(err, canvas.ErrorCodeInvalidSpec) {
 				t.Fatalf("%s: expected canvas_invalid_spec, got %v", tc.name, err)
 			}
@@ -183,7 +183,7 @@ func TestValidateA2UIContainerDirectionAndActionButtonCallback(t *testing.T) {
 			]
 		}
 	}`)
-	_, bp, err := canvas.ValidateA2UIBlueprint(horizontalBP, canvas.DefaultConfig())
+	_, bp, err := canvas.ValidateA2UIBlueprint(horizontalBP, func() *canvas.Config { c := canvas.DefaultConfig(); return &c }())
 	if err != nil {
 		t.Fatalf("ValidateA2UIBlueprint horizontal + action_button: %v", err)
 	}
@@ -206,7 +206,7 @@ func TestValidateA2UIContainerDirectionAndActionButtonCallback(t *testing.T) {
 			"children": [{"type": "text", "text": "invalid direction"}]
 		}
 	}`)
-	if _, _, err := canvas.ValidateA2UIBlueprint(invalidDirBP, canvas.DefaultConfig()); !fault.HasCode(err, canvas.ErrorCodeInvalidSpec) {
+	if _, _, err := canvas.ValidateA2UIBlueprint(invalidDirBP, func() *canvas.Config { c := canvas.DefaultConfig(); return &c }()); !fault.HasCode(err, canvas.ErrorCodeInvalidSpec) {
 		t.Fatalf("expected direction 'row' rejection, got %v", err)
 	}
 }

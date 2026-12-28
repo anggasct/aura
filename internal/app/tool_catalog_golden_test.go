@@ -531,6 +531,7 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		broadcastOps.Bindings(),
 		browser.UnavailableOperations(nil).Bindings(),
 		canvasMod.Bindings(),
+		canvasMod.ViewsBindings(),
 		imagegenmod.UnavailableOperations().Bindings(),
 		commandcenter.UnavailableOperations().Bindings(),
 		child.UnavailableOperations().Bindings(),
