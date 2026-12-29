@@ -19,6 +19,7 @@ const (
 	ErrorCodeFanOutExceeded     ErrorCode = "staff_fan_out_exceeded"
 	ErrorCodeClarificationLimit ErrorCode = "staff_clarification_limit"
 	ErrorCodeSpecialistDenied   ErrorCode = "staff_specialist_denied"
+	ErrorCodeGeneralDisabled    ErrorCode = "staff_general_disabled"
 	ErrorCodeBudgetExceeded     ErrorCode = "staff_budget_exceeded"
 	ErrorCodeTaskNotMessageable ErrorCode = "staff_task_not_messageable"
 	ErrorCodeGroupNotFound      ErrorCode = "staff_group_not_found"

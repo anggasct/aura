@@ -133,7 +133,7 @@ func TestRouterRejectsUnregisteredPersonas(t *testing.T) {
 func TestRouterListsRegisteredPersonasAndAccounts(t *testing.T) {
 	router := routerFixture(t, nil)
 	personas := router.Personas()
-	if len(personas) != 4 || personas[0] != DefaultID {
+	if len(personas) != 2 || personas[0] != DefaultID || personas[1] != GeneralID {
 		t.Errorf("personas = %v", personas)
 	}
 	if !router.HasAccount(BindingChannelDiscord, "kuma") || router.HasAccount(BindingChannelDiscord, "work") {

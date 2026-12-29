@@ -335,6 +335,9 @@ func (a *Adapter) admit(ctx context.Context, item *update) (*runtimeingress.Ingr
 		return nil, nil, false
 	}
 	if !a.personaAdmits(ctx, persona, class) {
+		if a.switchedOffForOwner(persona, class) {
+			a.postNotice(ctx, msg.destination(), auraagent.DefaultMessage(auraagent.MessageUnavailable))
+		}
 		if !ownerPreview && a.tryPairing(ctx, msg, reach) {
 			a.drop(ctx, scope, dropPairing, true)
 			return nil, nil, false

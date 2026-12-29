@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/anggasct/aura/internal/modules/memory/consolidation"
+	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/textsearch"
@@ -203,6 +204,10 @@ func (p *Provider) sessionAlreadyTainted(ctx context.Context, req *turn.TurnRequ
 
 func (p *Provider) recall(ctx context.Context, req *turn.TurnRequest) (*turn.UntrustedRecall, *Observation, error) {
 	observation := &Observation{}
+	if req != nil && req.AgentID == auraagent.GeneralID {
+		observation.Outcome = OutcomeEmpty
+		return nil, observation, nil
+	}
 	if req == nil {
 		observation.Outcome = string(ErrorCodeInvalidArgument)
 		return nil, observation, fault.New(ErrorCodeInvalidArgument, "turn request must not be nil")

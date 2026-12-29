@@ -90,7 +90,11 @@ func newRouter(registry *Registry, directory *ServingDirectory, accounts []Chann
 		if account.Persona == "" {
 			continue
 		}
-		if _, ok := registry.Lookup(account.Persona); !ok {
+		if account.Persona == GeneralID {
+			problems = append(problems, fmt.Errorf("%s.persona: General cannot answer on a channel", account.Field))
+			continue
+		}
+		if _, ok := registry.Lookup(account.Persona); !ok && !IsRetiredBuiltinID(account.Persona) {
 			problems = append(problems, fmt.Errorf("%s.persona %q is not a registered persona", account.Field, account.Persona))
 			continue
 		}
@@ -98,7 +102,11 @@ func newRouter(registry *Registry, directory *ServingDirectory, accounts []Chann
 	}
 	for i := range bindings {
 		binding := &bindings[i]
-		if _, ok := registry.Lookup(binding.Persona); !ok {
+		if binding.Persona == GeneralID {
+			problems = append(problems, fmt.Errorf("bindings[%d].persona: General cannot answer on a channel", i))
+			continue
+		}
+		if _, ok := registry.Lookup(binding.Persona); !ok && !IsRetiredBuiltinID(binding.Persona) {
 			problems = append(problems, fmt.Errorf("bindings[%d].persona %q is not a registered persona", i, binding.Persona))
 		}
 	}
@@ -117,6 +125,16 @@ func (r *Router) Personas() []string {
 		return nil
 	}
 	return append([]string(nil), r.personas...)
+}
+
+// SwitchedOff reports a binding to a persona that no longer ships. It stays in
+// place, so its messages are refused instead of reaching another persona.
+func (r *Router) SwitchedOff(id string) bool {
+	if r == nil || !IsRetiredBuiltinID(id) {
+		return false
+	}
+	_, exists := r.registry.Lookup(id)
+	return !exists
 }
 
 func (r *Router) Persona(id string) (Definition, bool) {

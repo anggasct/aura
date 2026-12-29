@@ -85,6 +85,9 @@ type PersonaSummary struct {
 	Name           string         `json:"name"`
 	Description    string         `json:"description,omitempty"`
 	Instructions   string         `json:"instructions,omitempty"`
+	BuiltInRules   string         `json:"built_in_rules,omitempty"`
+	UseWhen        string         `json:"use_when,omitempty"`
+	LastUsedAt     string         `json:"last_used_at,omitempty"`
 	IsDefault      bool           `json:"is_default"`
 	IsBuiltin      bool           `json:"is_builtin"`
 	IsCustomized   bool           `json:"is_customized"`

@@ -683,6 +683,9 @@ func (a *Adapter) admit(ctx context.Context, msg *messagePayload) (bool, error) 
 		return a.drop(ctx, msg, scope, dropBlocked)
 	}
 	if !a.personaAdmits(ctx, persona, class) {
+		if a.switchedOffForOwner(persona, class) {
+			a.sayUnavailable(ctx, msg.ChannelID)
+		}
 		if !ownerPreview && a.tryPairing(ctx, msg) {
 			return a.drop(ctx, msg, scope, dropPairing)
 		}
@@ -769,6 +772,9 @@ func (a *Adapter) admitThreadMessage(ctx context.Context, msg *messagePayload, t
 		return a.drop(ctx, msg, dropScopeThread, dropBlocked)
 	}
 	if !a.personaAdmits(ctx, persona, class) {
+		if a.switchedOffForOwner(persona, class) {
+			a.sayUnavailable(ctx, msg.ChannelID)
+		}
 		return a.drop(ctx, msg, dropScopeThread, dropAudience)
 	}
 	if a.botDisabled(ctx, msg, persona, principalID, class) {
@@ -1217,4 +1223,10 @@ func (a *Adapter) sendVoiceStateUpdate(payload voiceStateUpdateSend) error {
 		return err
 	}
 	return websocket.Message.Send(a.activeWS, raw)
+}
+
+func (a *Adapter) sayUnavailable(ctx context.Context, channelID string) {
+	if token, err := a.tokenRef.Resolve(); err == nil {
+		a.postNotice(ctx, token, channelID, auraagent.DefaultMessage(auraagent.MessageUnavailable))
+	}
 }

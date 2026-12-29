@@ -569,7 +569,7 @@ func detectMissingToolsPolicy(before, after *Config) []ValidationFieldError {
 		path := fmt.Sprintf("agents.definitions[%d].tools_policy", i)
 		b, existed := beforeByID[d.ID]
 		if !existed {
-			if !auraagent.IsBuiltinID(d.ID) {
+			if !auraagent.IsBuiltinID(d.ID) && !auraagent.IsRetiredBuiltinID(d.ID) {
 				errs = append(errs, ValidationFieldError{
 					Path:    path,
 					Message: "tools_policy is required when adding a persona with an empty tools list",
@@ -676,9 +676,13 @@ func detectSensitiveAgentChanges(before, after *Config) []string {
 			return out
 		}
 		for i := range cfg.Agents.Definitions {
-			d := &cfg.Agents.Definitions[i]
+			adopted, keep := auraagent.AdoptRetired(&cfg.Agents.Definitions[i], builtinNames)
+			if !keep {
+				continue
+			}
+			d := &adopted
 			isBuiltin := auraagent.IsBuiltinID(d.ID)
-			effPolicy := d.EffectiveToolsPolicy(isBuiltin)
+			effPolicy := d.EffectiveToolsPolicy(isBuiltin && d.ID != auraagent.GeneralID)
 			effTools := slices.Clone(d.Tools)
 			if isBuiltin && d.ToolsPolicy == "" && len(effTools) == 0 {
 				if bt, ok := auraagent.BuiltinToolsFor(d.ID, cmp.Or(d.Audience, auraagent.AudienceOwner), builtinNames, builtinDefs); ok {
@@ -753,6 +757,13 @@ func detectSensitiveAgentChanges(before, after *Config) []string {
 		}
 		return out
 	}
+	builtinSnap := func(id, audience string) (agentSnap, bool) {
+		if id == auraagent.GeneralID {
+			return agentSnap{effPolicy: auraagent.ToolsPolicyAll, audience: auraagent.AudienceOwner}, true
+		}
+		bt, ok := auraagent.BuiltinToolsFor(id, audience, builtinNames, builtinDefs)
+		return agentSnap{effPolicy: auraagent.ToolsPolicyListed, tools: bt, audience: auraagent.AudienceOwner}, ok
+	}
 	bMap := indexAgents(before)
 	aMap := indexAgents(after)
 	var reasons []string
@@ -760,14 +771,7 @@ func detectSensitiveAgentChanges(before, after *Config) []string {
 		a := aMap[id]
 		b, existed := bMap[id]
 		if !existed {
-			if bt, isBuiltin := auraagent.BuiltinToolsFor(id, cmp.Or(a.audience, auraagent.AudienceOwner), builtinNames, builtinDefs); isBuiltin {
-				b = agentSnap{
-					effPolicy: auraagent.ToolsPolicyListed,
-					tools:     bt,
-					audience:  auraagent.AudienceOwner,
-				}
-				existed = true
-			}
+			b, existed = builtinSnap(id, cmp.Or(a.audience, auraagent.AudienceOwner))
 		}
 		if !existed {
 			if a.effPolicy == auraagent.ToolsPolicyAll {
@@ -806,16 +810,11 @@ func detectSensitiveAgentChanges(before, after *Config) []string {
 		if _, stillPresent := aMap[id]; stillPresent {
 			continue
 		}
-		bt, isBuiltin := auraagent.BuiltinToolsFor(id, auraagent.AudienceOwner, builtinNames, builtinDefs)
+		a, isBuiltin := builtinSnap(id, auraagent.AudienceOwner)
 		if !isBuiltin {
 			continue
 		}
 		b := bMap[id]
-		a := agentSnap{
-			effPolicy: auraagent.ToolsPolicyListed,
-			tools:     bt,
-			audience:  auraagent.AudienceOwner,
-		}
 		reasons = append(reasons, compareAgentActingRights(id, &b, &a)...)
 	}
 	slices.Sort(reasons)

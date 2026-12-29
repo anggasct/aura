@@ -45,6 +45,7 @@ const (
 const (
 	MaxSoulBytes            = 32 << 10
 	MaxPersonaNameRunes     = 64
+	MaxUseWhenRunes         = 200
 	MaxPersonaMessageRunes  = 500
 	PairingCodePlaceholder  = "{code}"
 	WorkflowGoalPlaceholder = "{goal}"
@@ -93,6 +94,7 @@ type Persona struct {
 	Enabled         *bool                   `json:"enabled,omitempty"`
 	ShowInChat      *bool                   `json:"show_in_chat,omitempty"`
 	Description     string                  `json:"description"`
+	UseWhen         string                  `json:"use_when,omitempty"`
 	Instructions    string                  `json:"instructions"`
 	SoulFile        string                  `json:"soul_file"`
 	Soul            string                  `json:"soul,omitempty"`

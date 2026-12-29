@@ -58,8 +58,8 @@ func TestAgentsListAndShow(t *testing.T) {
 	if err := json.Unmarshal(res.Data, &listed); err != nil {
 		t.Fatalf("decode agents.list: %v", err)
 	}
-	if len(listed.Rows) < 4 {
-		t.Fatalf("agents.list rows = %d, want at least 4 builtins", len(listed.Rows))
+	if len(listed.Rows) < 2 {
+		t.Fatalf("agents.list rows = %d, want at least main and general", len(listed.Rows))
 	}
 	for _, row := range listed.Rows {
 		if _, ok := row["routing_tags"]; !ok {

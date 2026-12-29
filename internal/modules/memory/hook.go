@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -52,7 +53,15 @@ func isOwnerTurn(req *turn.TurnRequest) bool {
 	return req.PrincipalClass == principal.ClassOwner && principal.ClassForPrincipal(req.PrincipalID) == principal.ClassOwner
 }
 
+// isGeneralTurn reports a turn of the built-in worker, which keeps no memory.
+func isGeneralTurn(req *turn.TurnRequest) bool {
+	return req != nil && req.AgentID == auraagent.GeneralID
+}
+
 func runAfterTurn(ctx context.Context, service *Service, summaryModel *SummaryModel, summarizer Summarizer, logger *slog.Logger, req *turn.TurnRequest, events []turn.Event) error {
+	if isGeneralTurn(req) {
+		return nil
+	}
 	err := runAfterTurnProjection(ctx, service, logger, req, events)
 	if isOwnerTurn(req) && summaryModel != nil && summarizer != nil {
 		summaryCtx := model.EnsureSessionID(ctx, cmp.Or(req.SessionID, "bg:memory-summary"))
@@ -64,6 +73,9 @@ func runAfterTurn(ctx context.Context, service *Service, summaryModel *SummaryMo
 }
 
 func runAfterTurnAsync(ctx context.Context, service *Service, enqueuer SummaryEnqueuer, logger *slog.Logger, req *turn.TurnRequest, events []turn.Event) error {
+	if isGeneralTurn(req) {
+		return nil
+	}
 	if req != nil && !service.isSessionLearnEnabled(ctx, req.SessionID) {
 		return nil
 	}
@@ -93,6 +105,9 @@ func projectTurn(ctx context.Context, p *turnProjection) (BatchResult, error) {
 func (m *Module) AfterTurn(ctx context.Context, req *turn.TurnRequest, events []turn.Event) error {
 	if m == nil {
 		return fault.New(ErrorCodeInvalidArgument, "memory module must not be nil")
+	}
+	if isGeneralTurn(req) {
+		return nil
 	}
 	if m.messageIndex != nil && req != nil && len(events) > 0 {
 		if err := m.messageIndex.IndexTurnEvents(ctx, req.PrincipalID, req.SessionID, events); err != nil && m.logger != nil {

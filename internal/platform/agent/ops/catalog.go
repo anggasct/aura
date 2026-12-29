@@ -61,7 +61,7 @@ func AgentsCatalog() operation.Catalog {
 						Summary:   "agent definition id",
 					},
 				},
-				Output: fieldsOutput(operation.OutputRecord, "id", "description", "instructions", "model_route", "tools", "unavailable_tools", "routing_tags", "plugins", "turn_timeout"),
+				Output: fieldsOutput(operation.OutputRecord, "id", "description", "instructions", "built_in_rules", "use_when", "model_route", "tools", "unavailable_tools", "routing_tags", "plugins", "turn_timeout"),
 			},
 		},
 	}

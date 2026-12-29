@@ -20,6 +20,7 @@ const (
 	operationExtend      = "staff.extend"
 	operationAnswer      = "staff.answer"
 
+	specialistPageSize    = 20
 	maxCoordinatorIDBytes = 64
 	maxSessionIDBytes     = 256
 	maxChildIDBytes       = 128
@@ -93,8 +94,10 @@ func Catalog() operation.Catalog {
 				Commit:      operation.CommitNone,
 				Params: []operation.Param{
 					{Name: "coordinator", Kind: operation.KindString, Summary: "coordinator agent id", MaxLength: maxCoordinatorIDBytes},
+					{Name: "limit", Kind: operation.KindInteger, Summary: "rows per page", Minimum: int64Ptr(1), Maximum: int64Ptr(specialistPageSize)},
+					{Name: "cursor", Kind: operation.KindString, Summary: "next_cursor of the page before", MaxLength: maxCoordinatorIDBytes},
 				},
-				Output: fieldsOutput(operation.OutputTable, "id", "name", "description", "routing_tags", "memory_scope", "tools"),
+				Output: fieldsOutput(operation.OutputTable, "id", "name", "description", "use_when", "routing_tags", "memory_scope", "tools"),
 			},
 			{
 				ID:              operationDelegate,

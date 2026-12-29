@@ -1040,6 +1040,7 @@ func (c staffSpecialistCatalog) toInfo(def *auraagent.Definition) staff.Speciali
 		ID:                  def.ID,
 		Name:                def.Name,
 		Description:         def.Description,
+		UseWhen:             def.UseWhen,
 		RoutingTags:         slices.Clone(def.RoutingTags),
 		MemoryScope:         def.MemoryScope,
 		Tools:               toolNames,
@@ -1064,6 +1065,9 @@ func (c staffSpecialistCatalog) ResolveSpecialist(coordinatorID string, required
 		return staff.SpecialistInfo{}, staff.Errorf(staff.ErrorCodeUnavailable, "agent registry is unavailable")
 	}
 	def, err := c.registry.ResolveSpecialist(coordinatorID, requiredTags, preferID)
+	if fault.HasCode(err, auraagent.ErrorCodeGeneralDisabled) {
+		return staff.SpecialistInfo{}, staff.Wrapf(staff.ErrorCodeGeneralDisabled, err, "General is switched off and no persona of your own was named; do the work yourself")
+	}
 	if err != nil {
 		return staff.SpecialistInfo{}, err
 	}
@@ -2610,14 +2614,14 @@ func (r childAgentToolResolver) EffectiveDelegatedTools(parentAgentID, targetAge
 	if !ok || targetDef.Audience != auraagent.AudienceOwner {
 		return nil, false
 	}
-	if parentDef.HasExplicitDelegation() && targetDef.ID != parentDef.ID && !parentDef.MayDelegateTo(targetDef.ID) {
+	if parentDef.HasExplicitDelegation() && targetDef.ID != parentDef.ID && targetDef.ID != auraagent.GeneralID && !parentDef.MayDelegateTo(targetDef.ID) {
 		return nil, false
 	}
 	parentTools, ok := r.EffectiveOwnerTools(parentDef.ID)
 	if !ok {
 		return nil, false
 	}
-	if targetDef.ID == "general" && targetDef.EffectiveToolsPolicy() == auraagent.ToolsPolicyAll {
+	if targetDef.ID == auraagent.GeneralID && targetDef.EffectiveToolsPolicy() == auraagent.ToolsPolicyAll {
 		out := slices.Clone(parentTools)
 		slices.Sort(out)
 		return slices.Compact(out), true
@@ -6950,6 +6954,21 @@ func (a *appSessionStoreAdapter) ForkSession(ctx context.Context, req *turnstore
 
 type appPersonaLookup struct {
 	registry *auraagent.Registry
+	lastUsed func(context.Context) (map[string]string, error)
+}
+
+// lastUsedByPersona is shown in the persona list. A failed read leaves it empty.
+func (p *appPersonaLookup) lastUsedByPersona() map[string]string {
+	if p.lastUsed == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	used, err := p.lastUsed(ctx)
+	if err != nil {
+		return nil
+	}
+	return used
 }
 
 func (p *appPersonaLookup) HasAgent(agentID string) bool {
@@ -6977,6 +6996,7 @@ func (p *appPersonaLookup) ListPersonas() []appchannel.PersonaSummary {
 		}}
 	}
 	defs := p.registry.List()
+	lastUsed := p.lastUsedByPersona()
 	out := make([]appchannel.PersonaSummary, 0, len(defs))
 	for i := range defs {
 		def := &defs[i]
@@ -6993,7 +7013,10 @@ func (p *appPersonaLookup) ListPersonas() []appchannel.PersonaSummary {
 			ID:             def.ID,
 			Name:           name,
 			Description:    strings.TrimSpace(def.Description),
-			Instructions:   strings.TrimSpace(baseInstructions),
+			Instructions:   def.OwnInstructions(baseInstructions),
+			BuiltInRules:   def.BuiltInRules,
+			UseWhen:        def.UseWhen,
+			LastUsedAt:     lastUsed[def.ID],
 			IsDefault:      def.ID == auraagent.DefaultID,
 			IsBuiltin:      def.IsBuiltin,
 			IsCustomized:   def.IsCustomized,
@@ -9044,10 +9067,12 @@ func buildAppChannel(
 			OnPhoneBackgrounded: onPhoneBackgrounded,
 			Sessions:            &appSessionStoreAdapter{db: db, ss: turnstore.NewSessionService(db), ts: appTurns},
 			Turns:               &appTurnSubmitter{engine: engine, hub: hub, logger: logger},
-			Personas:            &appPersonaLookup{registry: registry},
-			PersonaCatalog:      personaCatalog,
-			PluginsHub:          pluginsHub,
-			Apps:                appsProvider,
+			Personas: &appPersonaLookup{registry: registry, lastUsed: func(ctx context.Context) (map[string]string, error) {
+				return turnstore.LastActivityByAgent(ctx, db)
+			}},
+			PersonaCatalog: personaCatalog,
+			PluginsHub:     pluginsHub,
+			Apps:           appsProvider,
 			OwnerHaltGate: func() appchannel.OwnerHaltGate {
 				if wsWiring != nil {
 					return wsWiring.ownerHaltGate

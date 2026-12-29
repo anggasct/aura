@@ -185,13 +185,13 @@ func TestBuildAgentCarriesDefinitionSurface(t *testing.T) {
 }
 
 func TestRegistryBuiltinsResolvePerCapability(t *testing.T) {
-	registry, err := auraagent.Build(nil, []string{"read_file", "write_file", "list_dir", "exec", "web_fetch", "web_search"}, nil, []string{"primary"}, "en")
+	registry, err := auraagent.Build([]auraagent.Persona{{ID: "engineer", Name: "Engineer"}}, []string{"read_file", "write_file", "list_dir", "exec", "web_fetch", "web_search"}, nil, []string{"primary"}, "en")
 	if err != nil {
 		t.Fatalf("agent.Build: %v", err)
 	}
 	definitions := registry.Definitions()
-	if len(definitions) != 4 {
-		t.Fatalf("definitions = %d, want the four builtins", len(definitions))
+	if len(definitions) != 3 {
+		t.Fatalf("definitions = %d, want main, general and the own persona", len(definitions))
 	}
 	definition, err := registry.Resolve([]string{auraagent.RoutingTagRepositoryWrite}, nil)
 	if err != nil {

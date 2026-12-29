@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/platform/tools"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -291,6 +293,8 @@ func (r *Registry) Resolve(required []string, preferID *string) (Definition, err
 	return r.definitions[best].clone(), nil
 }
 
+// SpecialistsFor lists who the coordinator may hand work to: General first, then
+// the owner's own personas by id. delegates_to narrows only the own personas.
 func (r *Registry) SpecialistsFor(coordinatorID string) []Definition {
 	if r == nil {
 		return nil
@@ -307,56 +311,88 @@ func (r *Registry) SpecialistsFor(coordinatorID string) []Definition {
 	out := make([]Definition, 0, len(r.definitions))
 	for i := range r.definitions {
 		def := &r.definitions[i]
-		if def.ID == coord.ID || def.Audience != AudienceOwner || !def.Enabled {
+		if def.ID == coord.ID || def.ID == DefaultID || def.Audience != AudienceOwner || !def.Enabled {
 			continue
 		}
-		if explicit && !coord.MayDelegateTo(def.ID) {
+		if explicit && def.ID != GeneralID && !coord.MayDelegateTo(def.ID) {
 			continue
 		}
 		out = append(out, def.clone())
 	}
 	slices.SortFunc(out, func(a, b Definition) int {
-		return strings.Compare(a.ID, b.ID)
+		return cmp.Or(cmp.Compare(generalRank(a.ID), generalRank(b.ID)), strings.Compare(a.ID, b.ID))
 	})
 	return out
 }
 
+func generalRank(id string) int {
+	if id == GeneralID {
+		return 0
+	}
+	return 1
+}
+
+// ResolveSpecialist picks the worker of one task. A named persona is used or
+// refused, never replaced. Tags pick the closest own persona, and everything else
+// goes to General.
 func (r *Registry) ResolveSpecialist(coordinatorID string, required []string, preferID *string) (Definition, error) {
 	if r == nil {
 		return Definition{}, codedError(ErrorCodeResolutionFailed, "agent registry is nil")
 	}
 	coordID := cmp.Or(strings.TrimSpace(coordinatorID), DefaultID)
 	specialists := r.SpecialistsFor(coordID)
-	if preferID != nil && strings.TrimSpace(*preferID) != "" {
-		target := strings.TrimSpace(*preferID)
+	target := ""
+	if preferID != nil {
+		target = strings.TrimSpace(*preferID)
+	}
+	if target != "" {
 		for i := range specialists {
 			if specialists[i].ID == target {
-				return specialists[i].clone(), nil
+				return specialists[i], nil
 			}
 		}
-		if def, exists := r.Lookup(target); !exists {
+		def, exists := r.Lookup(target)
+		switch {
+		case !exists:
 			return Definition{}, codedError(ErrorCodeNotFound, fmt.Sprintf("agent %q is not registered", target))
-		} else if !def.Enabled {
+		case !def.Enabled && target == GeneralID:
+			return Definition{}, errGeneralDisabled()
+		case !def.Enabled:
 			return Definition{}, codedError(ErrorCodePersonaInvalid, fmt.Sprintf("agent %q is disabled", target))
 		}
 		return Definition{}, codedError(ErrorCodePersonaInvalid, fmt.Sprintf("agent %q is not an eligible specialist for %q", target, coordID))
 	}
+	general := -1
 	best := -1
 	bestUnused := 0
 	for index := range specialists {
 		definition := &specialists[index]
-		if !definition.supports(required) {
+		if definition.ID == GeneralID {
+			general = index
+			continue
+		}
+		if len(required) == 0 || !definition.supports(required) {
 			continue
 		}
 		unused := definition.unusedRoutingTagCount(required)
-		if best < 0 || unused < bestUnused || (unused == bestUnused && definition.ID < specialists[best].ID) {
+		if best < 0 || unused < bestUnused {
 			best, bestUnused = index, unused
 		}
 	}
-	if best < 0 {
-		return Definition{}, codedError(ErrorCodeResolutionFailed, fmt.Sprintf("no eligible specialist covers required routing tags [%s]", strings.Join(required, ", ")))
+	switch {
+	case best >= 0:
+		return specialists[best], nil
+	case general >= 0:
+		return specialists[general], nil
 	}
-	return specialists[best].clone(), nil
+	if def, exists := r.Lookup(GeneralID); exists && !def.Enabled {
+		return Definition{}, errGeneralDisabled()
+	}
+	return Definition{}, codedError(ErrorCodeResolutionFailed, fmt.Sprintf("agent %q cannot hand work over", coordID))
+}
+
+func errGeneralDisabled() error {
+	return codedError(ErrorCodeGeneralDisabled, "General is switched off and no persona of your own was named; do the work yourself")
 }
 
 func Build(overrides []Persona, knownTools []string, catalog []tools.Definition, modelRoutes []string, deploymentLanguage string) (*Registry, error) {
@@ -374,7 +410,13 @@ func BuildWithMCP(overrides []Persona, knownTools []string, catalog []tools.Defi
 		definition.Name = cmp.Or(definition.Name, definition.ID)
 		definition.Audience = AudienceOwner
 		definition.GroupContext = GroupContextPerPrincipal
-		definition.ToolsInherited = true
+		definition.ToolsInherited = definition.ID != GeneralID
+		switch definition.ID {
+		case GeneralID:
+			definition.BuiltInRules = GeneralRules
+		case DefaultID:
+			definition.BuiltInRules = CoreRules(definition.Name, true)
+		}
 		if definition.ID == DefaultID {
 			definition.Tools = defaultMainTools(knownTools, catalog, AudienceOwner)
 		}
@@ -383,7 +425,11 @@ func BuildWithMCP(overrides []Persona, knownTools []string, catalog []tools.Defi
 	}
 	seen := make(map[string]struct{}, len(overrides))
 	for index := range overrides {
-		definition, err := buildOverride(&overrides[index], index, knownTools, catalog, mcpServers, modelRoutes)
+		override, keep := AdoptRetired(&overrides[index], knownTools)
+		if !keep {
+			continue
+		}
+		definition, err := buildOverride(&override, index, knownTools, catalog, mcpServers, modelRoutes)
 		if err != nil {
 			return nil, err
 		}
@@ -394,10 +440,29 @@ func BuildWithMCP(overrides []Persona, knownTools []string, catalog []tools.Defi
 		definition.bundle = bundle
 		registry.upsert(definition)
 	}
+	replaceRetiredDelegates(registry)
 	if err := validateDelegationReferences(registry, overrides); err != nil {
 		return nil, err
 	}
 	return registry, nil
+}
+
+// replaceRetiredDelegates points a delegates_to entry for a persona that no
+// longer exists at General, so a list never becomes empty, which would mean everybody.
+func replaceRetiredDelegates(registry *Registry) {
+	for i := range registry.definitions {
+		definition := &registry.definitions[i]
+		var next []string
+		for _, target := range definition.DelegatesTo {
+			if _, exists := registry.byID[target]; !exists && IsRetiredBuiltinID(target) {
+				target = GeneralID
+			}
+			if !slices.Contains(next, target) {
+				next = append(next, target)
+			}
+		}
+		definition.DelegatesTo = next
+	}
 }
 
 func validateDelegationReferences(registry *Registry, overrides []Persona) error {
@@ -441,6 +506,7 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 	definition := Definition{
 		ID:              override.ID,
 		Description:     override.Description,
+		UseWhen:         strings.TrimSpace(override.UseWhen),
 		ModelRoute:      override.ModelRoute,
 		ReasoningEffort: override.ReasoningEffort,
 		PrivacyMode:     override.PrivacyMode,
@@ -492,6 +558,14 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 	if definition.PrivacyMode != "" && !validPrivacyMode(definition.PrivacyMode) {
 		return nil, codedError(ErrorCodePersonaInvalid, field+`.privacy_mode must be "hybrid", "scrub_cloud" or "local_only"`)
 	}
+	if utf8.RuneCountInString(definition.UseWhen) > MaxUseWhenRunes || strings.ContainsFunc(definition.UseWhen, unicode.IsControl) {
+		return nil, codedError(ErrorCodePersonaInvalid, fmt.Sprintf("%s.use_when must be one line of at most %d characters", field, MaxUseWhenRunes))
+	}
+	if override.ID == GeneralID {
+		if err := validateGeneral(override, field); err != nil {
+			return nil, err
+		}
+	}
 	builtin, isBuiltin := builtinByID(override.ID)
 	definition.IsBuiltin = isBuiltin
 	definition.IsCustomized = isBuiltin
@@ -505,11 +579,7 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 	if isBuiltin {
 		definition.Name = builtin.Name
 		definition.Description = cmp.Or(strings.TrimSpace(override.Description), builtin.Description)
-		if override.ID == DefaultID {
-			definition.Tools = defaultMainTools(knownTools, catalog, definition.Audience)
-		} else {
-			definition.Tools = inheritedTools(builtin.Tools, definition.Audience)
-		}
+		definition.Tools, _ = BuiltinToolsFor(override.ID, definition.Audience, knownTools, catalog)
 		definition.Instructions = builtin.Instructions
 		definition.ShowInChat = builtin.ShowInChat
 	} else {
@@ -532,7 +602,12 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 		definition.Instructions = override.Soul
 		definition.SoulFile = override.SoulFile
 	}
-	definition.ToolsPolicy, definition.Tools, definition.ToolsInherited = resolveOverrideTools(override, isBuiltin, definition.Tools)
+	definition.ToolsPolicy, definition.Tools, definition.ToolsInherited = resolveOverrideTools(override, isBuiltin && override.ID != GeneralID, definition.Tools)
+	if override.ID == GeneralID {
+		definition.ShowInChat = false
+		definition.BuiltInRules = GeneralRules
+		definition.Instructions = composeInstructions(GeneralRules, ownInstructions(override))
+	}
 	if path, detail := operationToolDefect(definition.Audience, &toolLists{listed: definition.Tools, principal: definition.PrincipalTools, public: definition.PublicTools}); path != "" {
 		return nil, codedError(ErrorCodePersonaInvalid, field+"."+path+": "+detail)
 	}
@@ -540,6 +615,9 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 	definition.A2A = clonePersonaA2A(override.A2A)
 	definition.Bot = clonePersonaBot(override.Bot)
 	definition.Name = cmp.Or(override.Name, definition.Name, definition.ID)
+	if override.ID == DefaultID {
+		definition.BuiltInRules = CoreRules(definition.Name, true)
+	}
 
 	if !isBuiltin && strings.TrimSpace(definition.Instructions) == "" {
 		return nil, codedError(ErrorCodeDefinitionInvalid, field+".instructions must not be empty")
@@ -593,6 +671,33 @@ func buildOverride(override *Persona, index int, knownTools []string, catalog []
 		return nil, err
 	}
 	return &definition, nil
+}
+
+func ownInstructions(override *Persona) string {
+	return strings.TrimSpace(cmp.Or(override.Soul, override.Instructions))
+}
+
+// validateGeneral keeps the built-in worker an owner-only worker without memory,
+// chat or an inbound binding.
+func validateGeneral(override *Persona, field string) error {
+	var problem string
+	switch {
+	case override.Audience != "" && override.Audience != AudienceOwner:
+		problem = ".audience: General serves only the owner"
+	case override.ShowInChat != nil && *override.ShowInChat:
+		problem = ".show_in_chat: General is a worker, not a chat partner"
+	case override.MemoryScope != "" && override.MemoryScope != MemoryScopePersona:
+		problem = ".memory_scope: General has no shared memory"
+	case len(override.DelegatesTo) > 0:
+		problem = ".delegates_to: workers do not hand work over"
+	case override.A2A != nil && override.A2A.Expose:
+		problem = ".a2a: General cannot be reached from outside"
+	case override.Bot != nil || override.Pairing:
+		problem = ".bot: General cannot be a bot"
+	default:
+		return nil
+	}
+	return codedError(ErrorCodePersonaInvalid, field+problem)
 }
 
 func validateDelegatesTo(definition *Definition, field string) error {

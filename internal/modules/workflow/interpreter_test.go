@@ -25,7 +25,7 @@ import (
 
 func buildTestRegistry() (*auraagent.Registry, error) {
 	lobby := auraagent.Persona{ID: "lobby", Description: "front desk", Instructions: "greet", Audience: auraagent.AudiencePublic}
-	return auraagent.Build([]auraagent.Persona{lobby}, []string{"read_file", "write_file", "exec", "list_dir", "web_fetch", "web_search"}, ceilingTestCatalog(), []string{"primary"}, "en")
+	return auraagent.Build([]auraagent.Persona{lobby, {ID: "engineer", Name: "Engineer"}, {ID: "reviewer", Name: "Reviewer"}, {ID: "researcher", Name: "Researcher"}}, []string{"read_file", "write_file", "exec", "list_dir", "web_fetch", "web_search"}, ceilingTestCatalog(), []string{"primary"}, "en")
 }
 
 type fakeAgentRunner struct {

@@ -40,7 +40,7 @@ func TestBuildRegistersBuiltins(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 	definitions := registry.Definitions()
-	wantIDs := []string{"main", "engineer", "reviewer", "researcher"}
+	wantIDs := []string{DefaultID, GeneralID}
 	if len(definitions) != len(wantIDs) {
 		t.Fatalf("registered definitions = %d, want %d", len(definitions), len(wantIDs))
 	}
@@ -171,7 +171,7 @@ func TestBuildRejectsInvalidOverrides(t *testing.T) {
 }
 
 func TestResolveExplicitID(t *testing.T) {
-	registry, err := Build(nil, validTools, validToolCatalog, []string{"primary"}, "en")
+	registry, err := Build(formerTeam(), validTools, validToolCatalog, []string{"primary"}, "en")
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -200,7 +200,7 @@ func (r *Registry) mustResolveErr(t *testing.T, prefer *string) error {
 }
 
 func TestResolveMostSpecificMatchWins(t *testing.T) {
-	registry, err := Build(nil, validTools, validToolCatalog, []string{"primary"}, "en")
+	registry, err := Build(formerTeam(), validTools, validToolCatalog, []string{"primary"}, "en")
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -249,7 +249,7 @@ func TestResolveMostSpecificMatchWins(t *testing.T) {
 }
 
 func TestResolveFailsClosedWithoutEligibleDefinition(t *testing.T) {
-	registry, err := Build(nil, validTools, validToolCatalog, []string{"primary"}, "en")
+	registry, err := Build(formerTeam(), validTools, validToolCatalog, []string{"primary"}, "en")
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -279,8 +279,8 @@ func TestOverrideReplacesBuiltinWithoutDuplicates(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 	definitions := registry.Definitions()
-	if len(definitions) != 4 {
-		t.Fatalf("registered definitions = %d, want 4 with the override replacing its builtin", len(definitions))
+	if len(definitions) != 3 {
+		t.Fatalf("registered definitions = %d, want main, general and the adopted engineer", len(definitions))
 	}
 	engineer, ok := registry.Lookup("engineer")
 	if !ok {
@@ -305,9 +305,9 @@ func TestOverrideReplacesBuiltinWithoutDuplicates(t *testing.T) {
 }
 
 func TestBuiltinOverrideKeepsDefaultInstructionsWhenOmitted(t *testing.T) {
-	engineerDefault, ok := builtinByID("engineer")
+	engineerDefault, ok := retiredByID("engineer")
 	if !ok || engineerDefault.Instructions == "" {
-		t.Fatal("engineer builtin lacks default instructions")
+		t.Fatal("the former engineer lacks default instructions")
 	}
 	override := Persona{ID: "engineer", Description: "Engineer override", RoutingTags: []string{RoutingTagRepositoryRead}}
 	registry, err := Build([]Persona{override}, validTools, validToolCatalog, []string{"primary"}, "en")
@@ -502,6 +502,8 @@ func TestBuildResolvesPersonaNames(t *testing.T) {
 	registry, err := Build([]Persona{
 		{ID: "kuma", Description: "d", Instructions: "i"},
 		{ID: "engineer", Name: "Eng"},
+		{ID: "reviewer", Name: "Reviewer"},
+		{ID: "researcher", Instructions: "Gather sources."},
 	}, validTools, validToolCatalog, []string{"primary", "auxiliary"}, "en")
 	if err != nil {
 		t.Fatalf("Build: %v", err)
@@ -512,11 +514,11 @@ func TestBuildResolvesPersonaNames(t *testing.T) {
 			t.Errorf("%s name = %q (registered %v), want %q", id, definition.Name, ok, want)
 		}
 	}
-	if def, _ := registry.Lookup("engineer"); !def.IsBuiltin || !def.IsCustomized || !def.Enabled || def.ShowInChat {
-		t.Fatalf("customized builtin engineer flags = %+v", def)
+	if def, _ := registry.Lookup("engineer"); def.IsBuiltin || def.IsCustomized || !def.Enabled || def.ShowInChat {
+		t.Fatalf("adopted engineer flags = %+v", def)
 	}
-	if def, _ := registry.Lookup("reviewer"); !def.IsBuiltin || def.IsCustomized || !def.Enabled || def.ShowInChat {
-		t.Fatalf("default builtin reviewer flags = %+v", def)
+	if def, _ := registry.Lookup(GeneralID); !def.IsBuiltin || def.IsCustomized || !def.Enabled || def.ShowInChat {
+		t.Fatalf("built-in General flags = %+v", def)
 	}
 	if def, _ := registry.Lookup("kuma"); def.IsBuiltin || def.IsCustomized || !def.Enabled || !def.ShowInChat {
 		t.Fatalf("custom persona kuma flags = %+v", def)
@@ -556,7 +558,7 @@ func TestPersonaVisibilityEnablementAndMainGuard(t *testing.T) {
 	}
 
 	reg, err := Build([]Persona{
-		{ID: "engineer", Enabled: &falseVal},
+		{ID: "engineer", Name: "Engineer", Enabled: &falseVal},
 		{ID: "researcher", ShowInChat: &trueVal},
 		{ID: "writer", Description: "Drafts clear prose", Instructions: "Write clearly."},
 	}, validTools, validToolCatalog, []string{"primary"}, "en")
@@ -565,10 +567,10 @@ func TestPersonaVisibilityEnablementAndMainGuard(t *testing.T) {
 	}
 
 	if eng, ok := reg.Lookup("engineer"); !ok || eng.Enabled {
-		t.Fatalf("engineer lookup = (%+v, %v), want disabled", eng, ok)
+		t.Fatalf("engineer lookup = (%+v, %v), want an own persona that is off", eng, ok)
 	}
-	if res, ok := reg.Lookup("researcher"); !ok || !res.Enabled || !res.ShowInChat || !res.IsCustomized {
-		t.Fatalf("researcher lookup = (%+v, %v), want enabled+showInChat+customized", res, ok)
+	if res, ok := reg.Lookup("researcher"); !ok || !res.Enabled || !res.ShowInChat || res.IsBuiltin {
+		t.Fatalf("researcher lookup = (%+v, %v), want an own persona shown in chat", res, ok)
 	}
 	if wr, ok := reg.Lookup("writer"); !ok || !wr.Enabled || !wr.ShowInChat || wr.IsBuiltin {
 		t.Fatalf("writer lookup = (%+v, %v), want custom enabled+showInChat", wr, ok)

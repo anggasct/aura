@@ -148,14 +148,16 @@ func (o *Operations) agentsShow(ctx context.Context, call *operation.Call) (oper
 		turnTimeout = definition.Limits.TurnTimeout.String()
 	}
 	payload := map[string]any{
-		"id":           definition.ID,
-		"description":  definition.Description,
-		"instructions": definition.Instructions,
-		"model_route":  routeLabel(definition.ModelRoute),
-		"tools":        definition.Tools,
-		"routing_tags": definition.RoutingTags,
-		"plugins":      definition.Plugins,
-		"turn_timeout": turnTimeout,
+		"id":             definition.ID,
+		"description":    definition.Description,
+		"instructions":   definition.OwnInstructions(definition.Instructions),
+		"built_in_rules": definition.BuiltInRules,
+		"use_when":       definition.UseWhen,
+		"model_route":    routeLabel(definition.ModelRoute),
+		"tools":          definition.Tools,
+		"routing_tags":   definition.RoutingTags,
+		"plugins":        definition.Plugins,
+		"turn_timeout":   turnTimeout,
 	}
 	if unavailable := o.unavailableToolsFor(definition.Tools); len(unavailable) > 0 {
 		payload["unavailable_tools"] = unavailable
