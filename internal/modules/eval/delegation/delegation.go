@@ -119,7 +119,7 @@ func (m Measure) Rate() float64 {
 
 func (m Measure) OK() bool { return m.Rate() >= m.Minimum }
 
-func (m *Measure) count(passed bool) {
+func count(m *Measure, passed bool) {
 	m.Total++
 	if passed {
 		m.Passed++
@@ -196,7 +196,7 @@ func Run(ctx context.Context, cases []Case, decide Decider) (Report, error) {
 			if err != nil {
 				return report, fmt.Errorf("case %s run %d: %w", c.ID, run, err)
 			}
-			for _, problem := range report.score(c, decision) {
+			for _, problem := range report.score(&c, decision) {
 				report.Misses = append(report.Misses, fmt.Sprintf("%s run %d: %s", c.ID, run, problem))
 			}
 		}
@@ -204,10 +204,10 @@ func Run(ctx context.Context, cases []Case, decide Decider) (Report, error) {
 	return report, nil
 }
 
-func (r *Report) score(c Case, decision Decision) []string {
+func (r *Report) score(c *Case, decision Decision) []string {
 	var problems []string
 	note := func(ok bool, m *Measure, problem string) {
-		m.count(ok)
+		count(m, ok)
 		if !ok {
 			problems = append(problems, problem)
 		}

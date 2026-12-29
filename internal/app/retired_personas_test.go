@@ -140,3 +140,19 @@ func TestRetiredPersonasInTheConfigFile(t *testing.T) {
 		t.Fatalf("the config was rewritten: %v", got)
 	}
 }
+
+func TestANewInstallationListsMainAndGeneral(t *testing.T) {
+	cfg := appconfig.Default()
+	registry, err := buildAgentRegistry(&cfg)
+	if err != nil {
+		t.Fatalf("buildAgentRegistry: %v", err)
+	}
+	var listed []string
+	for _, persona := range (&appPersonaLookup{registry: registry}).ListPersonas() {
+		listed = append(listed, persona.ID)
+	}
+	slices.Sort(listed)
+	if want := []string{auraagent.GeneralID, auraagent.DefaultID}; !slices.Equal(listed, want) {
+		t.Fatalf("personas = %v, want %v", listed, want)
+	}
+}

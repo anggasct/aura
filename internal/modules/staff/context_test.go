@@ -25,14 +25,15 @@ func (c *stubCatalog) SpecialistsFor(coordinatorID string) []SpecialistInfo {
 func (c *stubCatalog) ResolveSpecialist(coordinatorID string, requiredTags []string, preferID *string) (SpecialistInfo, error) {
 	candidates := c.specialists[coordinatorID]
 	if preferID != nil && *preferID != "" {
-		for _, sp := range candidates {
-			if sp.ID == *preferID {
-				return sp, nil
+		for i := range candidates {
+			if candidates[i].ID == *preferID {
+				return candidates[i], nil
 			}
 		}
 		return SpecialistInfo{}, Errorf(ErrorCodeSpecialistDenied, "specialist %q not allowed", *preferID)
 	}
-	for _, sp := range candidates {
+	for i := range candidates {
+		sp := &candidates[i]
 		matched := true
 		for _, tag := range requiredTags {
 			found := false
@@ -48,7 +49,7 @@ func (c *stubCatalog) ResolveSpecialist(coordinatorID string, requiredTags []str
 			}
 		}
 		if matched {
-			return sp, nil
+			return *sp, nil
 		}
 	}
 	return SpecialistInfo{}, Errorf(ErrorCodeSpecialistDenied, "no matching specialist")

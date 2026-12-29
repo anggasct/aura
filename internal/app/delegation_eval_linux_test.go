@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"iter"
@@ -181,7 +182,7 @@ func loadDelegationCases(t *testing.T) delegation.Set {
 // anything; the first delegation is the decision.
 func askForDelegation(ctx context.Context, m llm.LLM, template *delegationTemplate, request string) (delegation.Decision, error) {
 	if template == nil {
-		return delegation.Decision{}, fmt.Errorf("no captured request")
+		return delegation.Decision{}, errors.New("no captured request")
 	}
 	data, err := json.Marshal(template.request.Contents)
 	if err != nil {
@@ -247,8 +248,8 @@ func delegationFromArgs(args map[string]any) (delegation.Decision, error) {
 	if err != nil {
 		return delegation.Decision{}, err
 	}
-	// A call the server would refuse still counts as handing over, with what it said.
-	if err := json.Unmarshal(data, &call); err != nil {
+	// A call the server would refuse still counts as handing over.
+	if readable := json.Unmarshal(data, &call) == nil; !readable {
 		return delegation.Decision{Tasks: []delegation.Task{{}}}, nil
 	}
 	orders := []order{call.order}
@@ -373,7 +374,7 @@ func postDelegationTurn(t *testing.T, addr, key string) {
 
 // requestFromChat turns the captured chat completion into a request any
 // configured model accepts, and returns the last tool result it carries.
-func requestFromChat(t *testing.T, body []byte) (*llm.LLMRequest, string) {
+func requestFromChat(t *testing.T, body []byte) (request *llm.LLMRequest, result string) {
 	t.Helper()
 	var chat struct {
 		Messages []struct {
@@ -391,9 +392,8 @@ func requestFromChat(t *testing.T, body []byte) (*llm.LLMRequest, string) {
 	if err := json.Unmarshal(body, &chat); err != nil {
 		t.Fatalf("decode the captured request: %v", err)
 	}
-	request := &llm.LLMRequest{Config: &llm.GenerateContentConfig{}}
+	request = &llm.LLMRequest{Config: &llm.GenerateContentConfig{}}
 	var system []string
-	result := ""
 	for _, message := range chat.Messages {
 		text, ok := message.Content.(string)
 		if parts, many := message.Content.([]any); !ok && many {
