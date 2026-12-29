@@ -17,6 +17,7 @@ import (
 
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/privacy"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -725,12 +726,7 @@ func (r *SessionRunner) RunSession(ctx context.Context, req *RunRequest) (Result
 		if failedTool != "" {
 			lastFailedTool = failedTool
 		}
-		for _, text := range childTextParts(ev.Payload) {
-			if strings.TrimSpace(text) == task {
-				continue
-			}
-			texts = append(texts, text)
-		}
+		texts = append(texts, childTextParts(ev.Payload)...)
 		prevTokens, prevCost := tokens, cost
 		recordEventUsage(&ev, time.Now().UTC())
 		if calledTool != "" || tokens != prevTokens || cost != prevCost {
@@ -908,6 +904,7 @@ func childTextParts(payload []byte) []string {
 	}
 	var decoded struct {
 		Content *struct {
+			Role  string `json:"role"`
 			Parts []struct {
 				Text    string `json:"text"`
 				Thought bool   `json:"thought"`
@@ -917,7 +914,8 @@ func childTextParts(payload []byte) []string {
 	if err := json.Unmarshal(payload, &decoded); err != nil {
 		return nil
 	}
-	if decoded.Content == nil {
+	// The user side is the brief sent to the worker, never part of what it produced.
+	if decoded.Content == nil || decoded.Content.Role == llm.RoleUser {
 		return nil
 	}
 	texts := make([]string, 0, len(decoded.Content.Parts))
