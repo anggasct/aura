@@ -247,19 +247,29 @@ func askForDelegation(ctx context.Context, m llm.LLM, template *delegationTempla
 			}
 		}
 		var results []*llm.Part
+		var handed delegation.Decision
 		for _, part := range parts {
 			call := part.FunctionCall
 			if call == nil {
 				continue
 			}
 			if call.Name == delegateToolName {
-				return delegationFromArgs(call.Args)
+				// Parallel work may arrive as several calls.
+				decision, err := delegationFromArgs(call.Args)
+				if err != nil {
+					return delegation.Decision{}, err
+				}
+				handed.Tasks = append(handed.Tasks, decision.Tasks...)
+				continue
 			}
 			output := "ok"
 			if call.Name == auratools.OperationSearchToolName {
 				output, config.Tools = template.result, template.found
 			}
 			results = append(results, &llm.Part{FunctionResponse: &llm.FunctionResponse{ID: call.ID, Name: call.Name, Response: map[string]any{"output": output}}})
+		}
+		if handed.Delegated() {
+			return handed, nil
 		}
 		if len(results) == 0 {
 			break

@@ -181,9 +181,16 @@ func LogPersonas(ctx context.Context, logger *slog.Logger, registry *Registry) {
 	}
 }
 
+func errWorkerChat() error {
+	return fault.New(ErrorCodeInvalidArgument, "General is the built-in worker and cannot be chatted with")
+}
+
 func ResolveChatPersona(ctx context.Context, registry *Registry, sessions SessionAgentGetter, sessionID, requested string) (string, error) {
 	if registry == nil {
 		return "", fault.New(ErrorCodeInvalidArgument, "agent registry must not be nil")
+	}
+	if requested == GeneralID {
+		return "", errWorkerChat()
 	}
 	if requested != "" {
 		if _, ok := registry.Lookup(requested); !ok {
@@ -197,6 +204,8 @@ func ResolveChatPersona(ctx context.Context, registry *Registry, sessions Sessio
 			return "", err
 		case found && requested != "" && requested != agentID:
 			return "", fault.New(turn.ErrorCodePersonaMismatch, fmt.Sprintf("session %s belongs to persona %q, not %q", sessionID, agentID, requested))
+		case found && agentID == GeneralID:
+			return "", errWorkerChat()
 		case found:
 			return agentID, nil
 		}

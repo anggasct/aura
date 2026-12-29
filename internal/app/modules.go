@@ -6991,7 +6991,7 @@ func (p *appPersonaLookup) HasAgent(agentID string) bool {
 		return agentID == auraagent.DefaultID
 	}
 	def, ok := p.registry.Lookup(agentID)
-	return ok && def.Enabled
+	return ok && def.Enabled && def.ID != auraagent.GeneralID
 }
 
 func (p *appPersonaLookup) DefaultAgentID() string {
@@ -16625,8 +16625,11 @@ func defaultProactiveAgentID(cfg *appconfig.Config) string {
 				return auraagent.DefaultID
 			}
 		}
-		if len(cfg.Agents.Definitions) > 0 && strings.TrimSpace(cfg.Agents.Definitions[0].ID) != "" {
-			return strings.TrimSpace(cfg.Agents.Definitions[0].ID)
+		for i := range cfg.Agents.Definitions {
+			id := strings.TrimSpace(cfg.Agents.Definitions[i].ID)
+			if _, keep := auraagent.AdoptRetired(&cfg.Agents.Definitions[i], nil); keep && id != "" && id != auraagent.GeneralID {
+				return id
+			}
 		}
 	}
 	return auraagent.DefaultID
@@ -24748,6 +24751,9 @@ func (m *appAPIKeyManager) CreateAPIKey(ctx context.Context, dev *appdevice.Devi
 	}, auraagent.DefaultID, now)
 	if err != nil {
 		return nil, err
+	}
+	if norm.AgentID == auraagent.GeneralID {
+		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "General is the built-in worker and cannot have an API key")
 	}
 	if norm.AgentID != auraagent.DefaultID && m.registry != nil {
 		if _, ok := m.registry.Lookup(norm.AgentID); !ok {
@@ -44203,6 +44209,7 @@ func retiredConfigRefs(cfg *appconfig.Config, registry *auraagent.Registry) []re
 	for i := range cfg.Bindings {
 		add(fmt.Sprintf("bindings[%d].persona", i), cfg.Bindings[i].Persona, "the binding is switched off")
 	}
+	add("channels.slack.persona", cfg.Channels.Slack.Persona, "Slack is switched off")
 	return refs
 }
 
@@ -44269,6 +44276,7 @@ func moveRetiredChats(ctx context.Context, db *sql.DB, registry *auraagent.Regis
 	text := strings.ReplaceAll(main.Message(auraagent.MessagePersonaRetired), "{persona}", auraagent.RetiredName(id))
 	turns := turnstore.NewTurnStore(db)
 	var moved int64
+	var problems []error
 	for _, sessionID := range sessions {
 		err := sqlite.RunInImmediateTx(ctx, db, func(ctx context.Context) error {
 			sequence, err := turns.AllocateSequence(ctx, sessionID)
@@ -44288,15 +44296,19 @@ func moveRetiredChats(ctx context.Context, db *sql.DB, registry *auraagent.Regis
 			if err := turns.AppendEvent(ctx, &event); err != nil {
 				return err
 			}
-			_, err = sqlite.Conn(ctx, db).ExecContext(ctx, `UPDATE session SET agent_id = ? WHERE id = ?`, auraagent.DefaultID, sessionID)
+			// Approval and sandbox modes were loosened for the old persona's
+			// tools, so Aura starts the chat at the defaults.
+			_, err = sqlite.Conn(ctx, db).ExecContext(ctx, `UPDATE session SET agent_id = ?, approval_mode = NULL,
+				approval_expires_at = NULL, sandbox_mode = NULL, sandbox_expires_at = NULL WHERE id = ?`, auraagent.DefaultID, sessionID)
 			return err
 		})
 		if err != nil {
-			return moved, fmt.Errorf("move chat %s: %w", sessionID, err)
+			problems = append(problems, fmt.Errorf("move chat %s: %w", sessionID, err))
+			continue
 		}
 		moved++
 	}
-	return moved, nil
+	return moved, errors.Join(problems...)
 }
 
 func retiredChats(ctx context.Context, db *sql.DB, id string) ([]string, error) {

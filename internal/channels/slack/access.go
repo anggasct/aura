@@ -6,13 +6,14 @@ import (
 )
 
 const (
-	dropReasonTeamMismatch  = "team_mismatch"
-	dropReasonBotMessage    = "bot_message"
-	dropReasonUserDenied    = "user_denied"
-	dropReasonChannelDenied = "conversation_denied"
-	dropReasonUnsupported   = "unsupported_event"
-	dropReasonMalformed     = "malformed_event"
-	dropReasonEmpty         = "empty_message"
+	dropReasonTeamMismatch   = "team_mismatch"
+	dropReasonBotMessage     = "bot_message"
+	dropReasonUserDenied     = "user_denied"
+	dropReasonChannelDenied  = "conversation_denied"
+	dropReasonUnsupported    = "unsupported_event"
+	dropReasonMalformed      = "malformed_event"
+	dropReasonEmpty          = "empty_message"
+	dropReasonPersonaRetired = "persona_retired"
 )
 
 func (a *Adapter) boundTeamID() string {

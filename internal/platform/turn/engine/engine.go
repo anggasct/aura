@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/halt"
@@ -796,12 +797,30 @@ func (e *Engine) agentID(req *turn.TurnRequest) string {
 	return e.deps.DefaultAgentID
 }
 
+// takeOverRetiredTask hands a task that was open when its built-in persona was
+// retired to General. It ends with its stored tools and text and gains no rights.
+func (e *Engine) takeOverRetiredTask(req *turn.TurnRequest) {
+	if e.deps.Personas == nil || req.Origin != turn.OriginChild || !agent.IsRetiredBuiltinID(req.AgentID) {
+		return
+	}
+	if _, kept := e.deps.Personas.Fingerprint(req.AgentID); kept {
+		return
+	}
+	if worker, ok := e.deps.Personas.Fingerprint(agent.GeneralID); ok {
+		req.AgentID, req.Persona = agent.GeneralID, &worker
+	}
+}
+
 func (e *Engine) stampPersona(req *turn.TurnRequest) error {
 	return e.stampPersonaContext(context.Background(), req)
 }
 
 func (e *Engine) stampPersonaContext(ctx context.Context, req *turn.TurnRequest) error {
 	req.AgentID = e.agentID(req)
+	e.takeOverRetiredTask(req)
+	if req.AgentID == agent.GeneralID && req.Origin != turn.OriginChild {
+		return codedError(turn.ErrorCodePersonaNotFound, "General is the built-in worker and only runs delegated tasks", nil)
+	}
 	if e.deps.Personas == nil || req.AgentID == "" || req.Persona != nil {
 		return nil
 	}

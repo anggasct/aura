@@ -21,6 +21,7 @@ import (
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	appchannel "github.com/anggasct/aura/internal/channels/app"
 	"github.com/anggasct/aura/internal/modules/talk"
+	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/durable"
 	durablesqlite "github.com/anggasct/aura/internal/platform/durable/sqlite"
@@ -328,6 +329,7 @@ func TestTalkSubmitMaterializesNativeAppSession(t *testing.T) {
 	}
 
 	cfg := appconfig.Default()
+	cfg.Agents = &auraagent.Config{Definitions: []auraagent.Persona{{ID: "writer", Name: "Writer", Description: "Writes", Instructions: "Write."}}}
 	registry, err := buildAgentRegistry(&cfg)
 	if err != nil {
 		t.Fatalf("buildAgentRegistry: %v", err)
@@ -357,7 +359,7 @@ func TestTalkSubmitMaterializesNativeAppSession(t *testing.T) {
 	}
 
 	t.Run("materializes_unsent_native_app_session_with_agent_and_project", func(t *testing.T) {
-		nativeID := "general/app/abcdefghijklmnop2345672345"
+		nativeID := "writer/app/abcdefghijklmnop2345672345"
 		res, err := sub.Submit(ctx, &talk.TurnRequest{
 			OwnerID:      principal.OwnerID,
 			SessionID:    nativeID,
@@ -377,8 +379,8 @@ func TestTalkSubmitMaterializesNativeAppSession(t *testing.T) {
 		if err != nil {
 			t.Fatalf("sessions.Get(%q): %v", nativeID, err)
 		}
-		if stored.AgentID != "general" {
-			t.Fatalf("stored.AgentID = %q, want general", stored.AgentID)
+		if stored.AgentID != "writer" {
+			t.Fatalf("stored.AgentID = %q, want writer", stored.AgentID)
 		}
 		if stored.OwnerID != principal.OwnerID {
 			t.Fatalf("stored.OwnerID = %q, want %q", stored.OwnerID, principal.OwnerID)
@@ -392,8 +394,8 @@ func TestTalkSubmitMaterializesNativeAppSession(t *testing.T) {
 
 		select {
 		case gotReq := <-exec.done:
-			if gotReq.AgentID != "general" {
-				t.Fatalf("submitted TurnRequest.AgentID = %q, want general", gotReq.AgentID)
+			if gotReq.AgentID != "writer" {
+				t.Fatalf("submitted TurnRequest.AgentID = %q, want writer", gotReq.AgentID)
 			}
 			if gotReq.ExecutionTarget == nil || gotReq.ExecutionTarget.ProjectID != "proj_voice_1" {
 				t.Fatalf("submitted TurnRequest.ExecutionTarget = %+v, want proj_voice_1", gotReq.ExecutionTarget)

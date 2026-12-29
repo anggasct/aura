@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode"
 
+	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/secret"
 )
@@ -78,6 +79,9 @@ func (c *Config) Validate() error {
 	case ModeSocket, ModeHTTP:
 	default:
 		problems = append(problems, configkit.Invalid("mode", fmt.Sprintf("must be %s or %s", ModeSocket, ModeHTTP)))
+	}
+	if c.Persona == auraagent.GeneralID {
+		problems = append(problems, configkit.Invalid("persona", "General cannot answer on a channel"))
 	}
 	if c.TeamID != "" && !IsSlackTeamID(c.TeamID) {
 		problems = append(problems, configkit.Invalid("team_id", "must be a valid Slack workspace or enterprise id"))

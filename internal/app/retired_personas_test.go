@@ -38,6 +38,7 @@ func seedFormerTeam(t *testing.T, db *sql.DB) {
 			t.Fatalf("create session %s: %v", id, err)
 		}
 	}
+	exec(`UPDATE session SET approval_mode = 'auto_safe', sandbox_mode = 'none', sandbox_expires_at = ? WHERE id = 'owner/app/chat-1'`, now)
 }
 
 func TestRetiredPersonasInAStoredDatabase(t *testing.T) {
@@ -70,6 +71,9 @@ func TestRetiredPersonasInAStoredDatabase(t *testing.T) {
 	}
 	if got := one(`SELECT agent_id FROM session WHERE id = 'owner/app/chat-1'`); got != auraagent.DefaultID {
 		t.Errorf("app chat persona = %q, want main", got)
+	}
+	if got := one(`SELECT COALESCE(approval_mode, '') || COALESCE(approval_expires_at, '') || COALESCE(sandbox_mode, '') || COALESCE(sandbox_expires_at, '') FROM session WHERE id = 'owner/app/chat-1'`); got != "" {
+		t.Errorf("modes of the moved chat = %q, want the defaults", got)
 	}
 	if got := one(`SELECT agent_id FROM session WHERE id = 'owner/discord:42'`); got != "engineer" {
 		t.Errorf("channel session persona = %q, a switched off binding must not reach Aura", got)
@@ -124,6 +128,7 @@ func TestRetiredPersonasInTheConfigFile(t *testing.T) {
 	cfg := appconfig.Config{}
 	cfg.Agents = &auraagent.Config{Definitions: []auraagent.Persona{{ID: "lead", Name: "Lead", Description: "Leads", Instructions: "Lead the work.", DelegatesTo: []string{"reviewer"}}}}
 	cfg.Bindings = auraagent.Bindings{{Persona: "engineer", Channel: auraagent.BindingChannelDiscord, Account: "a", ChannelID: "1"}}
+	cfg.Channels.Slack.Persona = "reviewer"
 	registry, err := buildAgentRegistry(&cfg)
 	if err != nil {
 		t.Fatalf("buildAgentRegistry: %v", err)
@@ -132,7 +137,7 @@ func TestRetiredPersonasInTheConfigFile(t *testing.T) {
 	for _, ref := range retiredConfigRefs(&cfg, registry) {
 		places = append(places, ref.place+"="+ref.id)
 	}
-	want := []string{"agents.definitions[0].delegates_to=reviewer", "bindings[0].persona=engineer"}
+	want := []string{"agents.definitions[0].delegates_to=reviewer", "bindings[0].persona=engineer", "channels.slack.persona=reviewer"}
 	if !slices.Equal(places, want) {
 		t.Fatalf("places = %v, want %v", places, want)
 	}
@@ -154,5 +159,42 @@ func TestANewInstallationListsMainAndGeneral(t *testing.T) {
 	slices.Sort(listed)
 	if want := []string{auraagent.GeneralID, auraagent.DefaultID}; !slices.Equal(listed, want) {
 		t.Fatalf("personas = %v, want %v", listed, want)
+	}
+}
+
+func TestGeneralIsNotAChatPartnerOrAKeyOwner(t *testing.T) {
+	cfg := appconfig.Default()
+	registry, err := buildAgentRegistry(&cfg)
+	if err != nil {
+		t.Fatalf("buildAgentRegistry: %v", err)
+	}
+	lookup := &appPersonaLookup{registry: registry}
+	if lookup.HasAgent(auraagent.GeneralID) || !lookup.HasAgent(auraagent.DefaultID) {
+		t.Error("app chats must accept main and refuse General")
+	}
+	if _, err := auraagent.ResolveChatPersona(t.Context(), registry, nil, "", auraagent.GeneralID); err == nil {
+		t.Error("terminal chat accepted General")
+	}
+	preferred, err := registry.Resolve(nil, nil)
+	if err != nil || preferred.ID == auraagent.GeneralID {
+		t.Errorf("routing without a preference picked %q, err = %v", preferred.ID, err)
+	}
+}
+
+func TestProactiveWorkNeverRunsAsTheWorkerOrADroppedPersona(t *testing.T) {
+	disabled := new(bool)
+	for name, test := range map[string]struct {
+		definitions []auraagent.Persona
+		want        string
+	}{
+		"General switched off": {[]auraagent.Persona{{ID: auraagent.GeneralID, Enabled: disabled}}, auraagent.DefaultID},
+		"dropped built-in":     {[]auraagent.Persona{{ID: "researcher", Enabled: disabled}}, auraagent.DefaultID},
+		"own persona":          {[]auraagent.Persona{{ID: "writer", Description: "Writes"}}, "writer"},
+		"adopted built-in":     {[]auraagent.Persona{{ID: "researcher", Description: "Mine"}}, "researcher"},
+	} {
+		cfg := appconfig.Config{Agents: &auraagent.Config{Definitions: test.definitions}}
+		if got := defaultProactiveAgentID(&cfg); got != test.want {
+			t.Errorf("%s: proactive persona = %q, want %q", name, got, test.want)
+		}
 	}
 }

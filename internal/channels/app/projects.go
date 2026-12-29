@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/appdevice"
 	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/durable"
@@ -955,6 +956,11 @@ func (h *Handler) handleCreateProject(w http.ResponseWriter, r *http.Request, de
 		}
 	}
 
+	if body.DefaultPersonaID == auraagent.GeneralID {
+		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "General is the built-in worker and cannot be a project's persona")
+		return
+	}
+
 	created, err := h.projects.CreateProject(r.Context(), &workspace.CreateProjectRequest{
 		OwnerID:             dev.OwnerID,
 		Slug:                body.Slug,
@@ -1089,6 +1095,11 @@ func (h *Handler) handleUpdateProject(w http.ResponseWriter, r *http.Request, de
 				return
 			}
 		}
+	}
+
+	if body.DefaultPersonaID != nil && *body.DefaultPersonaID == auraagent.GeneralID {
+		writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "General is the built-in worker and cannot be a project's persona")
+		return
 	}
 
 	updated, err := h.projects.UpdateProject(r.Context(), &workspace.UpdateProjectRequest{

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
@@ -28,7 +29,8 @@ func (p *ContextProvider) TurnContext(ctx context.Context, req *turn.TurnRequest
 	if p == nil || p.service == nil {
 		return nil, errorf(ErrorCodeInvalidArgument, "goals context provider is not initialized")
 	}
-	if req == nil || req.PrincipalClass != principal.ClassOwner {
+	// General knows only what Aura puts into the task.
+	if req == nil || req.PrincipalClass != principal.ClassOwner || req.AgentID == agent.GeneralID {
 		return nil, nil
 	}
 	snaps, err := p.service.ListSnapshots(ctx, principal.OwnerID)

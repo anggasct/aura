@@ -109,12 +109,12 @@ func TestResolveChatPersona(t *testing.T) {
 		code                           turn.ErrorCode
 	}{
 		{name: "default", want: auraagent.DefaultID},
-		{name: "requested", requested: "general", want: "general"},
+		{name: "requested", requested: "kuma", want: "kuma"},
 		{name: "unknown", requested: "ghost", code: turn.ErrorCodePersonaNotFound},
 		{name: "resume keeps session persona", session: "term-kuma", want: "kuma"},
 		{name: "resume with same persona", session: "term-kuma", requested: "kuma", want: "kuma"},
-		{name: "resume with other persona", session: "term-kuma", requested: "general", code: turn.ErrorCodePersonaMismatch},
-		{name: "unknown session falls back", session: "term-new", requested: "general", want: "general"},
+		{name: "resume with other persona", session: "term-kuma", requested: auraagent.DefaultID, code: turn.ErrorCodePersonaMismatch},
+		{name: "unknown session falls back", session: "term-new", requested: "kuma", want: "kuma"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

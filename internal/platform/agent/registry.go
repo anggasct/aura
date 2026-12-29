@@ -279,7 +279,7 @@ func (r *Registry) Resolve(required []string, preferID *string) (Definition, err
 	bestUnused := 0
 	for index := range r.definitions {
 		definition := &r.definitions[index]
-		if !definition.Enabled || !definition.supports(required) {
+		if !definition.Enabled || definition.ID == GeneralID || !definition.supports(required) {
 			continue
 		}
 		unused := definition.unusedRoutingTagCount(required)
