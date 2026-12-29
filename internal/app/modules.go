@@ -697,7 +697,7 @@ func (b *build) buildBuiltinTools(ctx context.Context) error {
 			return err
 		}
 	} else if b.logger != nil {
-		b.logger.WarnContext(ctx, "file tools are not available on this platform; agents cannot read or change files on this server",
+		b.logger.WarnContext(ctx, "file tools are not available on this platform; agents on this server cannot read or change files, on it or on connected devices",
 			"component", "filesystem", "platform", goruntime.GOOS)
 	}
 	if b.artifacts != nil && b.db != nil && b.sessions != nil {

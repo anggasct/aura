@@ -9,7 +9,7 @@ You can install Aura using a prebuilt release, the Linux installer script, Docke
 - **Aura Server:** Linux (`amd64` or `arm64`) or macOS (`amd64` or `arm64`).
 - **Desktop App:** macOS, Linux, or Windows — see [Desktop App](/clients/desktop).
 - **Mobile App:** Android 8.0+ or iOS — see [Mobile App](/clients/mobile).
-- **Optional Linux Sandboxing:** If you plan to let Aura run shell commands, execute code, or control a headless browser, Linux provides full operating-system sandboxing (Landlock, seccomp, and cgroups v2). macOS and Windows can run Aura's core assistant features without those Linux-only sandboxes. File tools on the server itself are also Linux only: see [Operating System Sandboxing](/reference/security#operating-system-sandboxing-linux-vs-macos-windows).
+- **Optional Linux Sandboxing:** If you plan to let Aura run shell commands, execute code, or control a headless browser, Linux provides full operating-system sandboxing (Landlock, seccomp, and cgroups v2). macOS and Windows can run Aura's core assistant features without those Linux-only sandboxes. File tools also need a Linux server: see [Operating System Sandboxing](/reference/security#operating-system-sandboxing-linux-vs-macos-windows).
 
 ## Option 1: One-Command Install & Built-In `aura update` on Linux (Recommended)
 
