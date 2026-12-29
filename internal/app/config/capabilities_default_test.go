@@ -169,9 +169,10 @@ func TestControlServiceCapabilitiesStartMutateRestartLifecycle(t *testing.T) {
 		t.Fatal("expected at least one compiled and available capability")
 	}
 
+	// One capability is a real change on every platform: the default set differs between Linux and macOS.
 	restrictPatch := map[string]any{
 		"capabilities": map[string]any{
-			"enabled": []any{"provider-search", "public-web"},
+			"enabled": []any{"public-web"},
 		},
 	}
 	dev, sign := newTestOwnerDeviceAndSigner(t, svc1)
@@ -202,8 +203,8 @@ func TestControlServiceCapabilitiesStartMutateRestartLifecycle(t *testing.T) {
 		}
 	}
 	slices.Sort(enabledAfterRestart)
-	if !slices.Equal(enabledAfterRestart, []string{"provider-search", "public-web"}) {
-		t.Fatalf("enabled after restart = %v, want [provider-search public-web]", enabledAfterRestart)
+	if !slices.Equal(enabledAfterRestart, []string{"public-web"}) {
+		t.Fatalf("enabled after restart = %v, want [public-web]", enabledAfterRestart)
 	}
 
 	disableAllPatch := map[string]any{

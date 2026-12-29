@@ -108,7 +108,7 @@ func (o *Operations) install(ctx context.Context, call *operation.Call) (operati
 		if call.HasFile("archive") {
 			return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "archive cannot be combined with runtime all")
 		}
-		ids := o.store.Manifest().IDs()
+		ids := o.store.HostIDs()
 		installed := make([]map[string]any, 0, len(ids))
 		for _, id := range ids {
 			result, err := o.store.InstallFromUpstream(ctx, id)

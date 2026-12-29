@@ -43,14 +43,23 @@ jobs:
     needs: [web-build]
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 4
       matrix:
         shard:
-          - app-1of4
-          - app-2of4
-          - app-3of4
-          - app-4of4
-          - packages
+          - app-1of12
+          - app-2of12
+          - app-3of12
+          - app-4of12
+          - app-5of12
+          - app-6of12
+          - app-7of12
+          - app-8of12
+          - app-9of12
+          - app-10of12
+          - app-11of12
+          - app-12of12
+          - packages-1of2
+          - packages-2of2
     runs-on: macos-latest
     timeout-minutes: 20
     steps:

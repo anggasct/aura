@@ -8,6 +8,9 @@ import (
 	"github.com/anggasct/aura/internal/platform/toolbroker"
 )
 
+// Supported reports whether this platform has the race-safe path resolution the file tools need.
+const Supported = false
+
 func NewAdapters(options *Options) (map[string]toolbroker.Adapter, error) {
 	if options == nil {
 		return nil, errors.New("filesystem: options must not be nil")

@@ -79,7 +79,7 @@ When Aura runs file tools, shell commands, code scripts, or a headless browserâ€
 | --- | --- | --- | --- |
 | **Linux (with full OS sandbox)** | Confined to opened folders via `os.Root` | Held inside opened folders by Landlock, seccomp, namespaces, and cgroups v2 (no network) | `locked` (`linux_landlock`) |
 | **Linux (missing cgroups v2 / Landlock)** | Confined to opened folders via `os.Root` | Not OS-sandboxed; refuses `locked` commands and requires explicit approval for `open` commands | `open` (e.g. `cgroup_v2_missing`, `landlock_unavailable`) |
-| **macOS** | Confined to opened folders via `os.Root` | Not OS-sandboxed; can reach everything your account can reach and requires explicit approval | `open` (`macos_unconfined`) |
+| **macOS** | Confined to opened folders via `os.Root` on a connected device of a Linux server. A macOS server has no file tools | Not OS-sandboxed; can reach everything your account can reach and requires explicit approval | `open` (`macos_unconfined`) |
 | **Windows** | Confined to opened folders via `os.Root` | Not OS-sandboxed; can reach everything your account can reach and requires explicit approval | `open` (`windows_unconfined`) |
 
 ### Linux (Full OS Sandbox & Canary Verification)
@@ -97,7 +97,8 @@ On Linux servers and Linux device nodes running with sandboxing enabled, Aura re
 
 macOS and Windows do not provide Linux's Landlock/seccomp kernel sandboxes. On those systems (and on Linux hosts without delegated cgroups v2 or Landlock):
 
-- File tools still check and enforce the opened folder boundary using kernel-enforced directory roots (`os.Root`).
+- On devices connected to a Linux server, file tools still check and enforce the opened folder boundary using kernel-enforced directory roots (`os.Root`).
+- A main server running on macOS gives agents no file tools (`read_file`, `write_file`, `list_dir`, `grep_search`, image inspection), neither for its own folders nor for folders on connected devices, and the built-in `reviewer` persona has nothing to read with. The server logs a warning at startup. Run the server on Linux for file work.
 - Shell and code commands (`exec`, `code_execute`) run with `open` containment (`host_os_core`). Aura displays this status honestly in `aura status`, `aura node status`, and approval cards rather than pretending kernel isolation is active.
 - Every `open` command requires explicit owner confirmation (unless Full access / Bypass mode or whole-device access applies) and displays a clear warning: *"This command can reach everything of your account on &lt;device&gt;, not only your folders."*
 
