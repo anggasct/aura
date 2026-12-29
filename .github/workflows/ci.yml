@@ -149,18 +149,23 @@ jobs:
       fail-fast: false
       matrix:
         shard:
-          - app-1of12
-          - app-2of12
-          - app-3of12
-          - app-4of12
-          - app-5of12
-          - app-6of12
-          - app-7of12
-          - app-8of12
-          - app-9of12
-          - app-10of12
-          - app-11of12
-          - app-12of12
+          - app-1of17
+          - app-2of17
+          - app-3of17
+          - app-4of17
+          - app-5of17
+          - app-6of17
+          - app-7of17
+          - app-8of17
+          - app-9of17
+          - app-10of17
+          - app-11of17
+          - app-12of17
+          - app-13of17
+          - app-14of17
+          - app-15of17
+          - app-16of17
+          - app-17of17
           - packages-1of2
           - packages-2of2
     runs-on: ubuntu-latest
