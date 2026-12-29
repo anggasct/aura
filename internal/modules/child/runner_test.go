@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/platform/fault"
+	"github.com/anggasct/aura/internal/platform/llm"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
@@ -385,5 +386,70 @@ func TestChildTurnRequestDefaultsEmptyAccessToReadAndForwardsConfinedWorkDir(t *
 	})
 	if reqWrite.Delegation == nil || reqWrite.Delegation.Access != "write" {
 		t.Fatalf("Delegation = %+v, want Access=write", reqWrite.Delegation)
+	}
+}
+
+type echoTurnRunner struct {
+	reply string
+}
+
+func (r echoTurnRunner) Execute(_ context.Context, req *turn.TurnRequest) iter.Seq2[turn.Event, error] {
+	return func(yield func(turn.Event, error) bool) {
+		contents := []*llm.Content{{Role: llm.RoleUser, Parts: []*llm.Part{llm.NewPartFromText(req.Parts[0].Text)}}}
+		if r.reply != "" {
+			contents = append(contents, &llm.Content{Role: llm.RoleModel, Parts: []*llm.Part{llm.NewPartFromText(r.reply)}})
+		}
+		for _, content := range contents {
+			payload, err := json.Marshal(map[string]any{"content": content})
+			if !yield(turn.Event{Payload: payload}, err) {
+				return
+			}
+		}
+	}
+}
+
+func TestRunSessionOutputExcludesTheBriefSentToTheWorker(t *testing.T) {
+	run := func(t *testing.T, workspaceRoot, reply string) (Result, error) {
+		t.Helper()
+		store, db := newTestStore(t)
+		ctx := t.Context()
+		record := testChildRun("ch-brief")
+		record.GrantsJSON = `[]`
+		record.BudgetJSON = `{"max_tokens":10000}`
+		record.WorkspaceRoot = workspaceRoot
+		record.WorktreeBranch = "aura/wt/ch-brief"
+		seedChildSessions(t, db, record.ParentSessionID, record.ChildSessionID)
+		if err := store.InsertRun(ctx, record); err != nil {
+			t.Fatalf("InsertRun: %v", err)
+		}
+		runner, err := NewSessionRunner(&SessionRunnerDeps{
+			Store:    store,
+			Sessions: turnstore.NewSessionService(db),
+			Turns:    echoTurnRunner{reply: reply},
+		})
+		if err != nil {
+			t.Fatalf("NewSessionRunner: %v", err)
+		}
+		return runner.RunSession(ctx, &RunRequest{
+			ChildID: record.ID, SessionID: record.ChildSessionID, Generation: 1,
+			Deadline: time.Now().UTC().Add(time.Minute), Task: "write a notes file",
+		})
+	}
+
+	for name, workspaceRoot := range map[string]string{"shared folder": "", "separate copy": t.TempDir()} {
+		t.Run(name, func(t *testing.T) {
+			res, err := run(t, workspaceRoot, "I wrote the notes file.")
+			if err != nil {
+				t.Fatalf("RunSession: %v", err)
+			}
+			if res.Output != "I wrote the notes file." {
+				t.Fatalf("output = %q, want only the worker's reply", res.Output)
+			}
+
+			_, err = run(t, workspaceRoot, "")
+			if !fault.HasCode(err, ErrorCodeChildInvalid) {
+				t.Fatalf("RunSession without a reply err = %v, want %s", err, ErrorCodeChildInvalid)
+			}
+		})
 	}
 }
