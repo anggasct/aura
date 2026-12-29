@@ -819,7 +819,7 @@ func (e *Engine) stampPersonaContext(ctx context.Context, req *turn.TurnRequest)
 	req.AgentID = e.agentID(req)
 	e.takeOverRetiredTask(req)
 	if req.AgentID == agent.GeneralID && req.Origin != turn.OriginChild {
-		return codedError(turn.ErrorCodePersonaNotFound, "General is the built-in worker and only runs delegated tasks", nil)
+		return codedError(turn.ErrorCodePersonaNotFound, "General is the built-in worker and cannot be chatted with", nil)
 	}
 	if e.deps.Personas == nil || req.AgentID == "" || req.Persona != nil {
 		return nil

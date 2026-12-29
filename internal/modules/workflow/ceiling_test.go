@@ -588,3 +588,10 @@ func TestTrustedOriginRunRunsAgentStepWithinBothCeilings(t *testing.T) {
 		t.Fatalf("Start with a step persona that does not serve the class = %v, want %s", err, ErrorCodeNotPermitted)
 	}
 }
+
+func TestRunAsRefusesTheWorker(t *testing.T) {
+	err := checkRunAs(&Spec{RunAs: auraagent.GeneralID}, &ValidationDeps{})
+	if err == nil || !strings.Contains(err.Error(), "run_as cannot be general") {
+		t.Fatalf("checkRunAs = %v, want General refused", err)
+	}
+}

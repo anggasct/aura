@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/principal"
@@ -251,6 +252,9 @@ func (o *ProjectsOperations) add(ctx context.Context, call *operation.Call) (ope
 	if err != nil {
 		return operation.Result{}, err
 	}
+	if in.Persona == auraagent.GeneralID {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "General is the built-in worker and cannot be a project's persona")
+	}
 	return call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
 		created, cErr := o.store.CreateProject(txCtx, &workspace.CreateProjectRequest{
 			OwnerID:           ownerID,
@@ -314,6 +318,9 @@ func (o *ProjectsOperations) update(ctx context.Context, call *operation.Call) (
 	} else if in.Unpin {
 		v := false
 		pinned = &v
+	}
+	if in.Persona != nil && *in.Persona == auraagent.GeneralID {
+		return operation.Result{}, operation.NewError(operation.ErrorCodeInputInvalid, "General is the built-in worker and cannot be a project's persona")
 	}
 	return call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
 		updated, uErr := o.store.UpdateProject(txCtx, &workspace.UpdateProjectRequest{

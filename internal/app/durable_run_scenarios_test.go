@@ -330,13 +330,13 @@ func proofSpec() *workflow.Spec {
 			Timeout:  2 * time.Minute,
 		}
 	}
-	engineer, ciEvent, openPR := "engineer", "check_suite.completed", "open_pr"
+	ciEvent, openPR := "check_suite.completed", "open_pr"
 	return &workflow.Spec{
 		ID: "software-development", Goal: "Ship the change", Version: 1, Source: workflow.SourceDefined, RunAs: scenarioPersona,
 		Steps: []workflow.StepSpec{
 			{ID: "gate", Executor: workflow.ExecutorSpec{Kind: workflow.KindApproval}, Timeout: 10 * time.Minute},
-			agent("implement", engineer, "gate"),
-			agent("test", engineer, "implement"),
+			agent("implement", scenarioPersona, "gate"),
+			agent("test", scenarioPersona, "implement"),
 			tool("open_pr", "plugin_github_create_pr",
 				`{"repo":"org/repo","title":"Add thing","head":"feature","base":"main"}`, "test"),
 			{ID: "hold_ci", DependsOn: []string{"open_pr"},

@@ -107,21 +107,23 @@ func TestDelegationEval(t *testing.T) {
 		}
 		return decision, err
 	})
-	if err != nil {
-		var partial bytes.Buffer
-		_ = report.Write(&partial)
-		t.Fatalf("evaluation stopped: %v\nso far:\n%s", err, partial.String())
-	}
 	var out bytes.Buffer
 	_, _ = fmt.Fprintf(&out, "# Delegation evaluation\n\nModel: %s. Cases: %d, %d runs each.\n\n", loaded.Config.Models.Definitions["primary"].Model, len(set.Cases), delegation.RunsPerCase)
-	if err := report.Write(&out); err != nil {
-		t.Fatalf("report: %v", err)
+	if err != nil {
+		_, _ = fmt.Fprintf(&out, "**Stopped early, the numbers are partial:** %v\n\n", err)
+	}
+	if werr := report.Write(&out); werr != nil {
+		t.Fatalf("report: %v", werr)
 	}
 	t.Log("\n" + out.String())
+	// The file is written for a stopped run too: those answers were paid for.
 	if path := os.Getenv("AURA_EVAL_DELEGATION_REPORT"); path != "" {
-		if err := os.WriteFile(path, out.Bytes(), 0o600); err != nil {
-			t.Fatalf("write report: %v", err)
+		if werr := os.WriteFile(path, out.Bytes(), 0o600); werr != nil {
+			t.Fatalf("write report: %v", werr)
 		}
+	}
+	if err != nil {
+		t.Fatalf("evaluation stopped: %v", err)
 	}
 	if err := report.Err(); err != nil {
 		t.Error(err)

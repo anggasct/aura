@@ -87,7 +87,7 @@ The three former built-ins are gone. Nothing gains rights by the change, and you
 | A project with one as default | New chats start with Aura |
 | A chat with one | History stays; Aura answers from now on and says so once. Looser approval or sandbox modes set on that chat are reset |
 | A task still running or waiting | It finishes with the same task and tools; General carries it out |
-| A goal or workflow step naming one | It is refused until you choose another persona (a workflow needs a new approval) |
+| A goal or workflow step naming one | It is refused until you choose another persona (a workflow needs a new approval). A workflow agent step may name `general`; `run_as` may not |
 
 The server logs one warning per place at start, and `aura config check` lists the places in the config file that still name a removed persona.
 
