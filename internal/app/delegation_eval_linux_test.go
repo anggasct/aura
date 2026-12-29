@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -64,6 +65,26 @@ func TestDelegationEval(t *testing.T) {
 		t.Fatalf("primary model: %v", err)
 	}
 	set := loadDelegationCases(t)
+	// A few cases first show that the model answers before the whole set is paid for.
+	if only := os.Getenv("AURA_EVAL_DELEGATION_ONLY"); only != "" {
+		wanted := strings.Split(only, ",")
+		set.Cases = slices.DeleteFunc(set.Cases, func(c delegation.Case) bool { return !slices.Contains(wanted, c.ID) })
+		if len(set.Cases) != len(wanted) {
+			t.Fatalf("AURA_EVAL_DELEGATION_ONLY = %q names %d known cases, want %d", only, len(set.Cases), len(wanted))
+		}
+	}
+	// Cases that hand work over use the search step too, so a model or wire
+	// problem shows in the first minute.
+	slices.SortStableFunc(set.Cases, func(a, b delegation.Case) int {
+		switch {
+		case a.Delegate == b.Delegate:
+			return 0
+		case a.Delegate:
+			return -1
+		default:
+			return 1
+		}
+	})
 	templates := map[int]*delegationTemplate{}
 	for _, count := range []int{0, 3, 10} {
 		t.Run(fmt.Sprintf("capture_%d_personas", count), func(t *testing.T) {
@@ -71,13 +92,28 @@ func TestDelegationEval(t *testing.T) {
 		})
 	}
 	report, err := delegation.Run(t.Context(), set.Cases, func(ctx context.Context, c delegation.Case) (delegation.Decision, error) {
-		return askForDelegation(ctx, primary, templates[c.OwnPersonas], c.Request)
+		decision, err := askForDelegation(ctx, primary, templates[c.OwnPersonas], c.Request)
+		// A busy provider must not throw away the runs already paid for.
+		for wait := 30 * time.Second; err != nil && wait <= 4*time.Minute && ctx.Err() == nil; wait *= 2 {
+			t.Logf("%s: %v; trying again in %s", c.ID, err, wait)
+			select {
+			case <-ctx.Done():
+			case <-time.After(wait):
+				decision, err = askForDelegation(ctx, primary, templates[c.OwnPersonas], c.Request)
+			}
+		}
+		if err == nil {
+			t.Logf("%s: %+v", c.ID, decision.Tasks)
+		}
+		return decision, err
 	})
 	if err != nil {
-		t.Fatalf("evaluation: %v", err)
+		var partial bytes.Buffer
+		_ = report.Write(&partial)
+		t.Fatalf("evaluation stopped: %v\nso far:\n%s", err, partial.String())
 	}
 	var out bytes.Buffer
-	_, _ = fmt.Fprintf(&out, "# Delegation evaluation\n\nModel: %s. Cases: %d, %d runs each.\n\n", primary.Name(), len(set.Cases), delegation.RunsPerCase)
+	_, _ = fmt.Fprintf(&out, "# Delegation evaluation\n\nModel: %s. Cases: %d, %d runs each.\n\n", loaded.Config.Models.Definitions["primary"].Model, len(set.Cases), delegation.RunsPerCase)
 	if err := report.Write(&out); err != nil {
 		t.Fatalf("report: %v", err)
 	}

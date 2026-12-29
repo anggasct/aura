@@ -149,10 +149,11 @@ eval:
 	$(GO) test -race ./internal/modules/eval/...
 
 # Costs money: asks the primary model of CONFIG about every case of
-# testdata/delegation/cases.yaml three times. REPORT=<file> keeps the report.
+# testdata/delegation/cases.yaml three times. REPORT=<file> keeps the report,
+# ONLY=<id,id> asks just those cases.
 eval-delegation:
 	@test -n "$(CONFIG)" || { echo "usage: make eval-delegation CONFIG=<config.yaml> [REPORT=<file.md>]"; exit 2; }
-	AURA_EVAL_DELEGATION_CONFIG=$(abspath $(CONFIG)) AURA_EVAL_DELEGATION_REPORT=$(if $(REPORT),$(abspath $(REPORT))) $(GO) test ./internal/app -run '^TestDelegationEval$$' -count=1 -v -timeout 2h
+	AURA_EVAL_DELEGATION_CONFIG=$(abspath $(CONFIG)) AURA_EVAL_DELEGATION_REPORT=$(if $(REPORT),$(abspath $(REPORT))) AURA_EVAL_DELEGATION_ONLY=$(ONLY) $(GO) test ./internal/app -run '^TestDelegationEval$$' -count=1 -v -timeout 2h
 	$(GO) test -race -run 'TestPersonaPolicySuites|TestPersonaCaptureSeedsOwnerDataOnlyForTheOwner' ./internal/app/
 
 load:
