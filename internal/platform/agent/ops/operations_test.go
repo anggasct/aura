@@ -70,22 +70,20 @@ func TestAgentsListAndShow(t *testing.T) {
 		}
 	}
 
-	show, err := rig.Registry.Invoke(t.Context(), "agents.show", &operation.Call{Caller: cliCaller, Input: json.RawMessage(`{"id":"engineer"}`)})
+	show, err := rig.Registry.Invoke(t.Context(), "agents.show", &operation.Call{Caller: cliCaller, Input: json.RawMessage(`{"id":"general"}`)})
 	if err != nil {
 		t.Fatalf("agents.show: %v", err)
 	}
 	var shown struct {
-		ID          string   `json:"id"`
-		RoutingTags []string `json:"routing_tags"`
+		ID           string `json:"id"`
+		Instructions string `json:"instructions"`
+		BuiltInRules string `json:"built_in_rules"`
 	}
 	if err := json.Unmarshal(show.Data, &shown); err != nil {
 		t.Fatalf("decode agents.show: %v", err)
 	}
-	if shown.ID != "engineer" {
-		t.Fatalf("agents.show id = %q, want engineer", shown.ID)
-	}
-	if !slices.Contains(shown.RoutingTags, auraagent.RoutingTagRepositoryRead) {
-		t.Fatalf("agents.show routing_tags = %v, want %q", shown.RoutingTags, auraagent.RoutingTagRepositoryRead)
+	if shown.ID != auraagent.GeneralID || shown.BuiltInRules != auraagent.GeneralRules || shown.Instructions != "" {
+		t.Fatalf("agents.show general = %+v, want the built-in rules apart from the owner's instructions", shown)
 	}
 
 	_, err = rig.Registry.Invoke(t.Context(), "agents.show", &operation.Call{Caller: cliCaller, Input: json.RawMessage(`{"id":"missing"}`)})

@@ -2084,7 +2084,9 @@ func (h *Handler) handleCreateSession(w http.ResponseWriter, r *http.Request, de
 	}
 
 	agentID := strings.TrimSpace(body.AgentID)
-	if agentID == "" && projMeta != nil && strings.TrimSpace(projMeta.DefaultPersonaID) != "" {
+	// A project whose default persona is gone or off starts with Aura.
+	if agentID == "" && projMeta != nil && strings.TrimSpace(projMeta.DefaultPersonaID) != "" &&
+		(h.personas == nil || h.personas.HasAgent(strings.TrimSpace(projMeta.DefaultPersonaID))) {
 		agentID = strings.TrimSpace(projMeta.DefaultPersonaID)
 	}
 	if agentID == "" {

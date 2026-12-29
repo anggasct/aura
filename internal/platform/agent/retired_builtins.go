@@ -35,6 +35,21 @@ var retiredBuiltins = []Persona{
 	},
 }
 
+// RetiredIDs lists the personas that no longer ship.
+func RetiredIDs() []string {
+	ids := make([]string, len(retiredBuiltins))
+	for i := range retiredBuiltins {
+		ids[i] = retiredBuiltins[i].ID
+	}
+	return ids
+}
+
+// RetiredName is the name a retired persona was shown under.
+func RetiredName(id string) string {
+	old, _ := retiredByID(id)
+	return old.Name
+}
+
 // IsRetiredBuiltinID reports whether id names a persona that no longer ships.
 func IsRetiredBuiltinID(id string) bool {
 	_, ok := retiredByID(id)

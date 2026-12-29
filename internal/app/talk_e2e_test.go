@@ -357,7 +357,7 @@ func TestTalkSubmitMaterializesNativeAppSession(t *testing.T) {
 	}
 
 	t.Run("materializes_unsent_native_app_session_with_agent_and_project", func(t *testing.T) {
-		nativeID := "engineer/app/abcdefghijklmnop2345672345"
+		nativeID := "general/app/abcdefghijklmnop2345672345"
 		res, err := sub.Submit(ctx, &talk.TurnRequest{
 			OwnerID:      principal.OwnerID,
 			SessionID:    nativeID,
@@ -377,8 +377,8 @@ func TestTalkSubmitMaterializesNativeAppSession(t *testing.T) {
 		if err != nil {
 			t.Fatalf("sessions.Get(%q): %v", nativeID, err)
 		}
-		if stored.AgentID != "engineer" {
-			t.Fatalf("stored.AgentID = %q, want engineer", stored.AgentID)
+		if stored.AgentID != "general" {
+			t.Fatalf("stored.AgentID = %q, want general", stored.AgentID)
 		}
 		if stored.OwnerID != principal.OwnerID {
 			t.Fatalf("stored.OwnerID = %q, want %q", stored.OwnerID, principal.OwnerID)
@@ -392,8 +392,8 @@ func TestTalkSubmitMaterializesNativeAppSession(t *testing.T) {
 
 		select {
 		case gotReq := <-exec.done:
-			if gotReq.AgentID != "engineer" {
-				t.Fatalf("submitted TurnRequest.AgentID = %q, want engineer", gotReq.AgentID)
+			if gotReq.AgentID != "general" {
+				t.Fatalf("submitted TurnRequest.AgentID = %q, want general", gotReq.AgentID)
 			}
 			if gotReq.ExecutionTarget == nil || gotReq.ExecutionTarget.ProjectID != "proj_voice_1" {
 				t.Fatalf("submitted TurnRequest.ExecutionTarget = %+v, want proj_voice_1", gotReq.ExecutionTarget)

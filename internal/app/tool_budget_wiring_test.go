@@ -123,7 +123,7 @@ func TestWorkflowAgentStepFailsOnExhaustion(t *testing.T) {
 		t.Fatalf("NewInterpreter: %v", err)
 	}
 
-	personaID := "researcher"
+	personaID := "general"
 	spec := &workflow.Spec{
 		ID:      "budget-wf",
 		Goal:    "Read a file",

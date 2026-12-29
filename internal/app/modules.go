@@ -6492,7 +6492,21 @@ func recoverChannelEffectsWithClock(ctx context.Context, cfg *appconfig.Config, 
 }
 
 type apiKeyDirectory struct {
-	keys principal.APIKeyStore
+	keys     principal.APIKeyStore
+	registry *auraagent.Registry
+}
+
+// personaMissing reports a key bound to a persona that no longer ships, or to the
+// built-in worker. Such a key is refused; it never moves to Aura.
+func (d *apiKeyDirectory) personaMissing(personaID string) bool {
+	if personaID == auraagent.GeneralID {
+		return true
+	}
+	if d.registry == nil || !auraagent.IsRetiredBuiltinID(personaID) {
+		return false
+	}
+	_, kept := d.registry.Lookup(personaID)
+	return !kept
 }
 
 func (d *apiKeyDirectory) GetByID(ctx context.Context, id string) (httpchat.Key, bool, error) {
@@ -6511,6 +6525,7 @@ func (d *apiKeyDirectory) GetByID(ctx context.Context, id string) (httpchat.Key,
 		ID: key.ID, Digest: key.KeySHA256, PersonaID: key.PersonaID, Class: class,
 		Scopes: key.Scopes, MaxRequestsPerMinute: key.MaxRequestsPerMinute, DailyBudgetMicros: key.DailyBudgetMicros,
 		CreatedAt: key.CreatedAt, ExpiresAt: key.ExpiresAt, Revoked: !key.Active(),
+		PersonaMissing: d.personaMissing(key.PersonaID),
 	}, true, nil
 }
 
@@ -6568,7 +6583,7 @@ func buildHTTPChat(cfg *appconfig.Config, db *sql.DB, backend turn.AgentRuntime,
 	ownerLoc := ownerLocation(cfg)
 	deps := &httpchat.Deps{
 		Config:        settings,
-		Keys:          &apiKeyDirectory{keys: principal.NewAPIKeyStore(db)},
+		Keys:          &apiKeyDirectory{keys: principal.NewAPIKeyStore(db), registry: registry},
 		Sessions:      &httpSessionStore{sessions: turnstore.NewSessionService(db)},
 		Replies:       &httpHandoffReplies{replies: replyStore},
 		Personas:      registry,

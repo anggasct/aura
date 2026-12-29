@@ -12544,6 +12544,17 @@
             "type": "string",
             "maxLength": 64,
             "description": "coordinator agent id"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "description": "rows per page"
+          },
+          "cursor": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "next_cursor of the page before"
           }
         },
         "additionalProperties": false
@@ -12558,7 +12569,9 @@
       "exact_display": false,
       "orchestration": false,
       "display": [
-        "coordinator"
+        "coordinator",
+        "limit",
+        "cursor"
       ],
       "has_validator": false,
       "risk": "read",

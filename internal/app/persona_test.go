@@ -69,7 +69,7 @@ func TestPersonaListShowsSoulSourceAndDigest(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^ID\tNAME\tSOUL\tSOUL_SHA256\tMODEL_ROUTE$`).MatchString(out.String()) {
 		t.Errorf("persona list header:\n%s", out)
 	}
-	for _, row := range []string{`(?m)^main\s+Aura\s+\(none\)`, `(?m)^engineer\s+Engineer\s+inline`, `(?m)^reviewer\s+Reviewer\s+inline`, `(?m)^researcher\s+Researcher\s+inline`} {
+	for _, row := range []string{`(?m)^main\s+Aura\s+\(none\)`, `(?m)^general\s+General\s+inline`} {
 		if !regexp.MustCompile(row).MatchString(out.String()) {
 			t.Errorf("persona list output lacks %s:\n%s", row, out)
 		}
@@ -109,12 +109,12 @@ func TestResolveChatPersona(t *testing.T) {
 		code                           turn.ErrorCode
 	}{
 		{name: "default", want: auraagent.DefaultID},
-		{name: "requested", requested: "engineer", want: "engineer"},
+		{name: "requested", requested: "general", want: "general"},
 		{name: "unknown", requested: "ghost", code: turn.ErrorCodePersonaNotFound},
 		{name: "resume keeps session persona", session: "term-kuma", want: "kuma"},
 		{name: "resume with same persona", session: "term-kuma", requested: "kuma", want: "kuma"},
-		{name: "resume with other persona", session: "term-kuma", requested: "engineer", code: turn.ErrorCodePersonaMismatch},
-		{name: "unknown session falls back", session: "term-new", requested: "engineer", want: "engineer"},
+		{name: "resume with other persona", session: "term-kuma", requested: "general", code: turn.ErrorCodePersonaMismatch},
+		{name: "unknown session falls back", session: "term-new", requested: "general", want: "general"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -190,6 +190,7 @@ agents:
       name: Staff Engineer
       show_in_chat: true
     - id: reviewer
+      name: Reviewer
       enabled: false
     - id: writer
       name: Writer & Editor
@@ -218,7 +219,7 @@ agents:
 		byID[listed[i].ID] = i
 	}
 	eng := listed[byID["engineer"]]
-	if !eng.IsBuiltin || !eng.IsCustomized || !eng.ShowInChat || eng.Name != "Staff Engineer" {
+	if eng.IsBuiltin || !eng.ShowInChat || eng.Name != "Staff Engineer" {
 		t.Fatalf("engineer summary = %+v", eng)
 	}
 	rev := listed[byID["reviewer"]]

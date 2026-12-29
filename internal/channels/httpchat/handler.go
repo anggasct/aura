@@ -42,6 +42,8 @@ type Key struct {
 	CreatedAt            time.Time
 	ExpiresAt            time.Time
 	Revoked              bool
+	// PersonaMissing marks a key whose persona can no longer serve it.
+	PersonaMissing bool
 }
 
 type KeyStore interface {
@@ -383,6 +385,8 @@ func (h *Handler) authenticate(r *http.Request) (caller Principal, slotKey strin
 		return Principal{}, "", &errInvalidAPIKey, "revoked_key"
 	case !key.ExpiresAt.IsZero() && !h.now().UTC().Before(key.ExpiresAt.UTC()):
 		return Principal{}, "", &errInvalidAPIKey, "expired_key"
+	case key.PersonaMissing:
+		return Principal{}, "", &errKeyPersonaMissing, "persona_missing"
 	}
 	return principalFor(&key), key.ID, nil, ""
 }

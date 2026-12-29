@@ -54,23 +54,25 @@ func TestAgentsListPrintsRegisteredDefinitions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("agents list: %v", err)
 	}
-	for _, want := range []string{"ROUTING_TAGS", "main", "engineer", "reviewer", "researcher"} {
+	for _, want := range []string{"ROUTING_TAGS", "main", "general"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("agents list output lacks %q:\n%s", want, out)
 		}
 	}
-	if !strings.Contains(out, "repository.write") || !strings.Contains(out, "web.search") {
-		t.Errorf("agents list output lacks routing tags:\n%s", out)
+	for _, gone := range []string{"engineer", "reviewer", "researcher"} {
+		if strings.Contains(out, gone) {
+			t.Errorf("agents list output still has %q:\n%s", gone, out)
+		}
 	}
 }
 
 func TestAgentsShowPrintsOneDefinition(t *testing.T) {
 	gf := &GlobalFlags{ConfigPath: writeAgentsConfig(t, "")}
-	out, err := runAgentsCommand(t, gf, "show", "engineer")
+	out, err := runAgentsCommand(t, gf, "show", "general")
 	if err != nil {
 		t.Fatalf("agents show: %v", err)
 	}
-	for _, want := range []string{"id: engineer", "instructions:", "model_route: primary", "routing_tags:", "repository.read"} {
+	for _, want := range []string{"id: general", "built_in_rules", "model_route: primary"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("agents show output lacks %q:\n%s", want, out)
 		}

@@ -53,6 +53,8 @@
           "id",
           "description",
           "instructions",
+          "built_in_rules",
+          "use_when",
           "model_route",
           "tools",
           "unavailable_tools",
@@ -18360,6 +18362,19 @@
           "kind": "string",
           "required": false,
           "max_length": 64
+        },
+        {
+          "name": "cursor",
+          "kind": "string",
+          "required": false,
+          "max_length": 64
+        },
+        {
+          "name": "limit",
+          "kind": "integer",
+          "required": false,
+          "minimum": 1,
+          "maximum": 20
         }
       ],
       "output": {
@@ -18368,6 +18383,7 @@
           "id",
           "name",
           "description",
+          "use_when",
           "routing_tags",
           "memory_scope",
           "tools"
