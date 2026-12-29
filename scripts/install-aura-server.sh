@@ -532,11 +532,11 @@ provision_station_defaults() {
 		log "Skipping managed runtime downloads (--minimal); run 'aura browser install' and 'aura interpreter install all' anytime"
 	elif [ "$target_arch" = "amd64" ]; then
 		log "Provisioning Browser Automation runtime (chrome-headless-shell)..."
-		if ! (cd "$state_dir" && "${target_bin}" browser install "${cfg_args[@]}"); then
+		if ! (cd "$state_dir" && "${target_bin}" browser install ${cfg_args[@]+"${cfg_args[@]}"}); then
 			warn "Browser runtime install skipped; retry anytime with 'aura browser install' or from Web/Mobile Operations"
 		fi
 		log "Provisioning Code Interpreter runtimes (python, javascript, go)..."
-		if ! (cd "$state_dir" && "${target_bin}" interpreter install all "${cfg_args[@]}"); then
+		if ! (cd "$state_dir" && "${target_bin}" interpreter install all ${cfg_args[@]+"${cfg_args[@]}"}); then
 			warn "Code Interpreter runtime install skipped; retry anytime with 'aura interpreter install all' or from Web/Mobile Operations"
 		fi
 	else
@@ -544,7 +544,7 @@ provision_station_defaults() {
 	fi
 
 	log "Creating initial verified backup..."
-	if ! (cd "$state_dir" && "${target_bin}" storage backup "${cfg_args[@]}"); then
+	if ! (cd "$state_dir" && "${target_bin}" storage backup ${cfg_args[@]+"${cfg_args[@]}"}); then
 		warn "Initial backup skipped; Aura also runs automatic daily backups in the background"
 	fi
 }

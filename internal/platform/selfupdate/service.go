@@ -70,11 +70,11 @@ func (c *SystemdController) IsActive(ctx context.Context, serviceName string) (b
 	if c == nil {
 		return false, fault.New(ErrorCodeInvalidArgument, "service controller is nil")
 	}
-	if c.goos != "linux" {
-		return false, nil
-	}
 	if !validServiceNamePattern.MatchString(serviceName) {
 		return false, fault.New(ErrorCodeInvalidArgument, "service name is invalid")
+	}
+	if c.goos != "linux" {
+		return false, nil
 	}
 	systemctlPath, ok := lookupSystemctl()
 	if !ok {
@@ -112,11 +112,11 @@ func (c *SystemdController) ResetFailed(ctx context.Context, serviceName string)
 	if c == nil {
 		return fault.New(ErrorCodeInvalidArgument, "service controller is nil")
 	}
-	if c.goos != "linux" {
-		return nil
-	}
 	if !validServiceNamePattern.MatchString(serviceName) {
 		return fault.New(ErrorCodeInvalidArgument, "service name is invalid")
+	}
+	if c.goos != "linux" {
+		return nil
 	}
 	systemctlPath, ok := lookupSystemctl()
 	if !ok {
@@ -212,11 +212,11 @@ func (c *SystemdController) runSystemctlAction(ctx context.Context, action, serv
 	if c == nil {
 		return fault.New(ErrorCodeInvalidArgument, "service controller is nil")
 	}
-	if c.goos != "linux" {
-		return nil
-	}
 	if !validServiceNamePattern.MatchString(serviceName) {
 		return fault.New(ErrorCodeInvalidArgument, "service name is invalid")
+	}
+	if c.goos != "linux" {
+		return nil
 	}
 	systemctlPath, ok := lookupSystemctl()
 	if !ok {

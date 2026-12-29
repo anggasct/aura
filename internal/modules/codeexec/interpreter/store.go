@@ -141,9 +141,24 @@ func truncate(text string) string {
 	return text
 }
 
+// HostIDs returns the runtimes this platform can hold; one pinned only for other platforms is left out.
+func (s *Store) HostIDs() []string {
+	return s.idsForPlatform(goruntime.GOOS, goruntime.GOARCH)
+}
+
+func (s *Store) idsForPlatform(goos, goarch string) []string {
+	var ids []string
+	for _, id := range s.manifest.IDs() {
+		if _, err := s.lookupForPlatform(id, goos, goarch); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
 func (s *Store) List(ctx context.Context) ([]Verification, error) {
 	var out []Verification
-	for _, id := range s.manifest.IDs() {
+	for _, id := range s.HostIDs() {
 		verification, err := s.Verify(ctx, id)
 		if err != nil {
 			return nil, err

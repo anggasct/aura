@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	appconfig "github.com/anggasct/aura/internal/app/config"
+	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/clikit"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -528,9 +529,17 @@ func TestStatusReportsInterpreterRuntimeStates(t *testing.T) {
 	if code, ok := clikit.ExitCodeOf(runErr); !ok || code != exitDegraded {
 		t.Fatalf("runStatus error = %v, want a degraded exit", runErr)
 	}
-	for _, runtime := range []string{"python", "javascript", "go"} {
-		if !strings.Contains(output, "interpreter interpreter_runtime_absent") || !strings.Contains(output, "aura interpreter install "+runtime) {
-			t.Errorf("status output omits the absent %s runtime:\n%s", runtime, output)
+	manifest, err := interpreter.DefaultManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := interpreter.NewStore(t.TempDir(), manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range store.HostIDs() {
+		if !strings.Contains(output, "interpreter interpreter_runtime_absent") || !strings.Contains(output, "aura interpreter install "+id) {
+			t.Errorf("status output omits the absent %s runtime:\n%s", id, output)
 		}
 	}
 

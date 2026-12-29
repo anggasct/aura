@@ -641,6 +641,30 @@ func (a compactionAdapter) Compact(ctx context.Context, req *harness.CompactionR
 	}, nil
 }
 
+func (b *build) buildFileTools(unconfined func(context.Context, principal.Class, turn.Origin) bool) error {
+	var visionIngester filesystem.VisionIngester
+	if svc := b.sharedVisionService(); svc != nil {
+		visionIngester = svc
+	}
+	var artifactOpener filesystem.SessionArtifactOpener
+	if b.artifacts != nil {
+		artifactOpener = sessionArtifactOpener{store: b.artifacts}
+	}
+	fsMod, err := filesystem.New(&filesystem.Deps{
+		TaintTracker: b.workspaceTracker,
+		Vision:       visionIngester,
+		Artifacts:    artifactOpener,
+		Unconfined:   unconfined,
+	})
+	if err != nil {
+		return err
+	}
+	if err := b.registerModule("filesystem", fsMod); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (b *build) buildBuiltinTools(ctx context.Context) error {
 	if b.broker == nil || b.cfg.Tools == nil {
 		return nil
@@ -667,25 +691,11 @@ func (b *build) buildBuiltinTools(ctx context.Context) error {
 	if err := b.registerModule("shellexec", shellMod); err != nil {
 		return err
 	}
-	var visionIngester filesystem.VisionIngester
-	if svc := b.sharedVisionService(); svc != nil {
-		visionIngester = svc
-	}
-	var artifactOpener filesystem.SessionArtifactOpener
-	if b.artifacts != nil {
-		artifactOpener = sessionArtifactOpener{store: b.artifacts}
-	}
-	fsMod, err := filesystem.New(&filesystem.Deps{
-		TaintTracker: b.workspaceTracker,
-		Vision:       visionIngester,
-		Artifacts:    artifactOpener,
-		Unconfined:   unconfinedFunc,
-	})
-	if err != nil {
-		return err
-	}
-	if err := b.registerModule("filesystem", fsMod); err != nil {
-		return err
+	// Elsewhere the server runs without the file tools instead of refusing to start.
+	if filesystem.Supported {
+		if err := b.buildFileTools(unconfinedFunc); err != nil {
+			return err
+		}
 	}
 	if b.artifacts != nil && b.db != nil && b.sessions != nil {
 		artMod, err := artifactsmod.New(&artifactsmod.Deps{
