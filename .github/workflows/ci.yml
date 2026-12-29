@@ -71,9 +71,14 @@ jobs:
           cache: true
 
       - name: Aura builds its chat and server surfaces on macOS
-        run: >-
-          go test ./internal/app -run
-          '^(TestRunChatAppliesStoredSettingsAndVaultWithoutYAML|TestLocalAstralPipeBootstrapRestartCaptureAndPhysicalOverrideLifecycle)$'
+        run: |
+          set -euo pipefail
+          tests='TestRunChatAppliesStoredSettingsAndVaultWithoutYAML TestLocalAstralPipeBootstrapRestartCaptureAndPhysicalOverrideLifecycle'
+          go test -v ./internal/app -run "^(${tests// /|})$" | tee boot.log
+          # go test passes when the pattern matches nothing, so require each test by name.
+          for name in $tests; do
+            grep -q -- "--- PASS: $name " boot.log
+          done
 
   static-check:
     needs: [web-build]
