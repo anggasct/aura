@@ -35,7 +35,7 @@ func NewVerifier(store *Store, set *VerifiedSet, options ...VerifierOption) (*Ve
 }
 
 func (v *Verifier) Run(ctx context.Context) error {
-	for _, id := range v.store.Manifest().IDs() {
+	for _, id := range v.store.HostIDs() {
 		verification, err := v.store.Verify(ctx, id)
 		if err != nil {
 			return err

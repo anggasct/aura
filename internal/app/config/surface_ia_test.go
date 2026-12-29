@@ -162,6 +162,9 @@ func TestControlServiceGetConfigIncludesHostCapabilities(t *testing.T) {
 	}
 }
 
+// noCapabilitiesYAML starts with every host capability off, so turning some on is a change on every platform.
+const noCapabilitiesYAML = "version: 1\ncapabilities:\n  enabled: []\n"
+
 func TestControlServiceApplyRestartAfterApply(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -173,7 +176,8 @@ func TestControlServiceApplyRestartAfterApply(t *testing.T) {
 	}
 	restartCalls := 0
 	svc, err := NewControlService(&ControlServiceOptions{
-		Store: store,
+		BaseYAMLBytes: []byte(noCapabilitiesYAML),
+		Store:         store,
 		RestartFunc: func(_ context.Context) error {
 			restartCalls++
 			return nil
@@ -247,6 +251,7 @@ func TestControlServiceSaveOnlyCapabilitiesReportsActiveFalseUntilRestart(t *tes
 		t.Fatalf("configcontrol.NewStore: %v", err)
 	}
 	svc, err := NewControlService(&ControlServiceOptions{
+		BaseYAMLBytes:       []byte(noCapabilitiesYAML),
 		Store:               store,
 		RunningCapabilities: map[string]bool{},
 	})

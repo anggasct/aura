@@ -1,6 +1,7 @@
 package interpreter
 
 import (
+	goruntime "runtime"
 	"sync"
 )
 
@@ -51,6 +52,9 @@ func NewVerifiedSet(manifest *Manifest) (*VerifiedSet, error) {
 	runtimes := manifest.Runtimes()
 	for i := range runtimes {
 		rt := &runtimes[i]
+		if !rt.holdableOn(goruntime.GOOS, goruntime.GOARCH) {
+			continue
+		}
 		set.order = append(set.order, rt.ID)
 		set.status[rt.ID] = Verification{Runtime: rt.ID, Version: rt.Version, State: StatePending}
 	}

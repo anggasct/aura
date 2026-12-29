@@ -1,6 +1,7 @@
 package interpreter
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/anggasct/aura/internal/platform/capability"
@@ -114,4 +115,22 @@ func TestCodeInterpreterCapabilityAvailability(t *testing.T) {
 			t.Errorf("code-interpreter status in core = %+v, want absent", status)
 		}
 	})
+}
+
+func TestStoreListsOnlyRuntimesThePlatformCanHold(t *testing.T) {
+	manifest, err := DefaultManifest()
+	if err != nil {
+		t.Fatalf("DefaultManifest: %v", err)
+	}
+	store, err := NewStore(t.TempDir(), manifest)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if got := store.idsForPlatform("linux", "amd64"); !slices.Equal(got, manifest.IDs()) {
+		t.Errorf("linux/amd64 runtimes = %v, want %v", got, manifest.IDs())
+	}
+	got := store.idsForPlatform("darwin", "arm64")
+	if slices.Contains(got, "javascript") || !slices.Contains(got, "python") {
+		t.Errorf("darwin/arm64 runtimes = %v, want python without javascript", got)
+	}
 }

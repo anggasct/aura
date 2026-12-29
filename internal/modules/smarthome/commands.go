@@ -373,7 +373,7 @@ func (s *Service) cancelPendingCommands() {
 
 func (s *Service) watchCommandConfirmation(baseCtx context.Context, stopCh <-chan struct{}, pending *pendingUICommand) {
 	defer s.cmdWG.Done()
-	wait := time.Until(pending.deadlineAt)
+	wait := pending.deadlineAt.Sub(s.now())
 	if wait < 0 {
 		wait = 0
 	}
