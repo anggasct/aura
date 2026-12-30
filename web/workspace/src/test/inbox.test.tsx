@@ -1281,4 +1281,39 @@ describe('Inbox Needs you, Done, Rewind, and Shared Chat Card', () => {
     fireEvent.click(screen.getByRole('button', { name: 'New Chat' }));
     await waitFor(() => expect(screen.queryByTestId('composer-about-quote')).not.toBeInTheDocument());
   });
+
+  it('ignores an older Needs you answer that arrives after a newer one', async () => {
+    const answers: Array<(res: InboxListResponse) => void> = [];
+    const bridge = new MockRuntimeBridge(
+      () => new Promise<InboxListResponse>((resolve) => answers.push(resolve)),
+    );
+    const onCountsChanged = vi.fn();
+    const view = (liveNeedsCount: number) => (
+      <InboxScreen
+        client={client}
+        activeTab="needs_you"
+        onSelectTab={vi.fn()}
+        liveNeedsCount={liveNeedsCount}
+        onCountsChanged={onCountsChanged}
+      />
+    );
+    const client = new AuraWorkspaceClient(bridge);
+    const { rerender } = render(view(1));
+    await waitFor(() => expect(answers).toHaveLength(1));
+    // The item is answered while the first load is still on its way.
+    rerender(view(0));
+    await waitFor(() => expect(answers).toHaveLength(2));
+
+    await act(async () => {
+      answers[1]({ view: 'needs', items: [], needs: 0, updates_unseen: 0 });
+    });
+    await act(async () => {
+      answers[0]({ view: 'needs', items: [makePermissionItem()], needs: 1, updates_unseen: 0 });
+    });
+
+    expect(screen.queryByText('Allow editing readme file?')).not.toBeInTheDocument();
+    expect(screen.getByText(/all caught up/i)).toBeInTheDocument();
+    expect(onCountsChanged).toHaveBeenLastCalledWith(0, 0);
+  });
+
 });
