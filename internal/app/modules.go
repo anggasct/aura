@@ -1053,6 +1053,7 @@ func (c staffSpecialistCatalog) toInfo(def *auraagent.Definition) staff.Speciali
 		ID:                  def.ID,
 		Name:                def.Name,
 		Description:         def.Description,
+		UseWhen:             def.UseWhen,
 		RoutingTags:         slices.Clone(def.RoutingTags),
 		MemoryScope:         def.MemoryScope,
 		Tools:               toolNames,
@@ -1077,6 +1078,9 @@ func (c staffSpecialistCatalog) ResolveSpecialist(coordinatorID string, required
 		return staff.SpecialistInfo{}, staff.Errorf(staff.ErrorCodeUnavailable, "agent registry is unavailable")
 	}
 	def, err := c.registry.ResolveSpecialist(coordinatorID, requiredTags, preferID)
+	if fault.HasCode(err, auraagent.ErrorCodeGeneralDisabled) {
+		return staff.SpecialistInfo{}, staff.Wrapf(staff.ErrorCodeGeneralDisabled, err, "General is switched off and no persona of your own was named; do the work yourself")
+	}
 	if err != nil {
 		return staff.SpecialistInfo{}, err
 	}
@@ -2623,14 +2627,14 @@ func (r childAgentToolResolver) EffectiveDelegatedTools(parentAgentID, targetAge
 	if !ok || targetDef.Audience != auraagent.AudienceOwner {
 		return nil, false
 	}
-	if parentDef.HasExplicitDelegation() && targetDef.ID != parentDef.ID && !parentDef.MayDelegateTo(targetDef.ID) {
+	if parentDef.HasExplicitDelegation() && targetDef.ID != parentDef.ID && targetDef.ID != auraagent.GeneralID && !parentDef.MayDelegateTo(targetDef.ID) {
 		return nil, false
 	}
 	parentTools, ok := r.EffectiveOwnerTools(parentDef.ID)
 	if !ok {
 		return nil, false
 	}
-	if targetDef.ID == "general" && targetDef.EffectiveToolsPolicy() == auraagent.ToolsPolicyAll {
+	if targetDef.ID == auraagent.GeneralID && targetDef.EffectiveToolsPolicy() == auraagent.ToolsPolicyAll {
 		out := slices.Clone(parentTools)
 		slices.Sort(out)
 		return slices.Compact(out), true
@@ -6501,7 +6505,21 @@ func recoverChannelEffectsWithClock(ctx context.Context, cfg *appconfig.Config, 
 }
 
 type apiKeyDirectory struct {
-	keys principal.APIKeyStore
+	keys     principal.APIKeyStore
+	registry *auraagent.Registry
+}
+
+// personaMissing reports a key bound to a persona that no longer ships, or to the
+// built-in worker. Such a key is refused; it never moves to Aura.
+func (d *apiKeyDirectory) personaMissing(personaID string) bool {
+	if personaID == auraagent.GeneralID {
+		return true
+	}
+	if d.registry == nil || !auraagent.IsRetiredBuiltinID(personaID) {
+		return false
+	}
+	_, kept := d.registry.Lookup(personaID)
+	return !kept
 }
 
 func (d *apiKeyDirectory) GetByID(ctx context.Context, id string) (httpchat.Key, bool, error) {
@@ -6520,6 +6538,7 @@ func (d *apiKeyDirectory) GetByID(ctx context.Context, id string) (httpchat.Key,
 		ID: key.ID, Digest: key.KeySHA256, PersonaID: key.PersonaID, Class: class,
 		Scopes: key.Scopes, MaxRequestsPerMinute: key.MaxRequestsPerMinute, DailyBudgetMicros: key.DailyBudgetMicros,
 		CreatedAt: key.CreatedAt, ExpiresAt: key.ExpiresAt, Revoked: !key.Active(),
+		PersonaMissing: d.personaMissing(key.PersonaID),
 	}, true, nil
 }
 
@@ -6577,7 +6596,7 @@ func buildHTTPChat(cfg *appconfig.Config, db *sql.DB, backend turn.AgentRuntime,
 	ownerLoc := ownerLocation(cfg)
 	deps := &httpchat.Deps{
 		Config:        settings,
-		Keys:          &apiKeyDirectory{keys: principal.NewAPIKeyStore(db)},
+		Keys:          &apiKeyDirectory{keys: principal.NewAPIKeyStore(db), registry: registry},
 		Sessions:      &httpSessionStore{sessions: turnstore.NewSessionService(db)},
 		Replies:       &httpHandoffReplies{replies: replyStore},
 		Personas:      registry,
@@ -6963,6 +6982,21 @@ func (a *appSessionStoreAdapter) ForkSession(ctx context.Context, req *turnstore
 
 type appPersonaLookup struct {
 	registry *auraagent.Registry
+	lastUsed func(context.Context) (map[string]string, error)
+}
+
+// lastUsedByPersona is shown in the persona list. A failed read leaves it empty.
+func (p *appPersonaLookup) lastUsedByPersona() map[string]string {
+	if p.lastUsed == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	used, err := p.lastUsed(ctx)
+	if err != nil {
+		return nil
+	}
+	return used
 }
 
 func (p *appPersonaLookup) HasAgent(agentID string) bool {
@@ -6970,7 +7004,7 @@ func (p *appPersonaLookup) HasAgent(agentID string) bool {
 		return agentID == auraagent.DefaultID
 	}
 	def, ok := p.registry.Lookup(agentID)
-	return ok && def.Enabled
+	return ok && def.Enabled && def.ID != auraagent.GeneralID
 }
 
 func (p *appPersonaLookup) DefaultAgentID() string {
@@ -6990,6 +7024,7 @@ func (p *appPersonaLookup) ListPersonas() []appchannel.PersonaSummary {
 		}}
 	}
 	defs := p.registry.List()
+	lastUsed := p.lastUsedByPersona()
 	out := make([]appchannel.PersonaSummary, 0, len(defs))
 	for i := range defs {
 		def := &defs[i]
@@ -7006,7 +7041,10 @@ func (p *appPersonaLookup) ListPersonas() []appchannel.PersonaSummary {
 			ID:             def.ID,
 			Name:           name,
 			Description:    strings.TrimSpace(def.Description),
-			Instructions:   strings.TrimSpace(baseInstructions),
+			Instructions:   def.OwnInstructions(baseInstructions),
+			BuiltInRules:   def.BuiltInRules,
+			UseWhen:        def.UseWhen,
+			LastUsedAt:     lastUsed[def.ID],
 			IsDefault:      def.ID == auraagent.DefaultID,
 			IsBuiltin:      def.IsBuiltin,
 			IsCustomized:   def.IsCustomized,
@@ -9057,10 +9095,12 @@ func buildAppChannel(
 			OnPhoneBackgrounded: onPhoneBackgrounded,
 			Sessions:            &appSessionStoreAdapter{db: db, ss: turnstore.NewSessionService(db), ts: appTurns},
 			Turns:               &appTurnSubmitter{engine: engine, hub: hub, logger: logger},
-			Personas:            &appPersonaLookup{registry: registry},
-			PersonaCatalog:      personaCatalog,
-			PluginsHub:          pluginsHub,
-			Apps:                appsProvider,
+			Personas: &appPersonaLookup{registry: registry, lastUsed: func(ctx context.Context) (map[string]string, error) {
+				return turnstore.LastActivityByAgent(ctx, db)
+			}},
+			PersonaCatalog: personaCatalog,
+			PluginsHub:     pluginsHub,
+			Apps:           appsProvider,
 			OwnerHaltGate: func() appchannel.OwnerHaltGate {
 				if wsWiring != nil {
 					return wsWiring.ownerHaltGate
@@ -16598,8 +16638,11 @@ func defaultProactiveAgentID(cfg *appconfig.Config) string {
 				return auraagent.DefaultID
 			}
 		}
-		if len(cfg.Agents.Definitions) > 0 && strings.TrimSpace(cfg.Agents.Definitions[0].ID) != "" {
-			return strings.TrimSpace(cfg.Agents.Definitions[0].ID)
+		for i := range cfg.Agents.Definitions {
+			id := strings.TrimSpace(cfg.Agents.Definitions[i].ID)
+			if _, keep := auraagent.AdoptRetired(&cfg.Agents.Definitions[i], nil); keep && id != "" && id != auraagent.GeneralID {
+				return id
+			}
 		}
 	}
 	return auraagent.DefaultID
@@ -24721,6 +24764,9 @@ func (m *appAPIKeyManager) CreateAPIKey(ctx context.Context, dev *appdevice.Devi
 	}, auraagent.DefaultID, now)
 	if err != nil {
 		return nil, err
+	}
+	if norm.AgentID == auraagent.GeneralID {
+		return nil, fault.New(configcontrol.ErrorCodeInvalidArgument, "General is the built-in worker and cannot have an API key")
 	}
 	if norm.AgentID != auraagent.DefaultID && m.registry != nil {
 		if _, ok := m.registry.Lookup(norm.AgentID); !ok {
@@ -44150,4 +44196,147 @@ func (a *appViewsServiceAdapter) ExportView(ctx context.Context, ownerID, viewID
 		ContentType: contentType,
 		Filename:    filename,
 	}, nil
+}
+
+type retiredRef struct{ place, id, effect string }
+
+// retiredConfigRefs lists the places in the config file that still name a persona
+// that no longer ships. It reads the config only, so it also works offline.
+func retiredConfigRefs(cfg *appconfig.Config, registry *auraagent.Registry) []retiredRef {
+	var refs []retiredRef
+	add := func(place, id, effect string) {
+		if _, kept := registry.Lookup(id); !kept && auraagent.IsRetiredBuiltinID(id) {
+			refs = append(refs, retiredRef{place: place, id: id, effect: effect})
+		}
+	}
+	if cfg.Agents != nil {
+		for i := range cfg.Agents.Definitions {
+			for _, target := range cfg.Agents.Definitions[i].DelegatesTo {
+				add(fmt.Sprintf("agents.definitions[%d].delegates_to", i), target, "General is used instead")
+			}
+		}
+	}
+	for _, account := range channelAccounts(&cfg.Channels) {
+		add(account.Field+".persona", account.Persona, "the account is switched off")
+	}
+	for i := range cfg.Bindings {
+		add(fmt.Sprintf("bindings[%d].persona", i), cfg.Bindings[i].Persona, "the binding is switched off")
+	}
+	add("channels.slack.persona", cfg.Channels.Slack.Persona, "Slack is switched off")
+	return refs
+}
+
+func logRetiredConfigRefs(ctx context.Context, cfg *appconfig.Config, registry *auraagent.Registry, logger *slog.Logger) {
+	for _, ref := range retiredConfigRefs(cfg, registry) {
+		logger.WarnContext(ctx, "the config names a persona that no longer exists", "component", "persona", "agent_id", ref.id, "place", ref.place, "effect", ref.effect)
+	}
+}
+
+// reconcileRetiredPersonas looks at stored references to personas that no longer
+// ship, says where each one is, and moves what has a safe default. Everything else
+// is refused when it next runs, because the persona is not registered. It never
+// stops the start and never gives a reference more rights.
+func reconcileRetiredPersonas(ctx context.Context, db *sql.DB, registry *auraagent.Registry, logger *slog.Logger) {
+	if db == nil || registry == nil {
+		return
+	}
+	for _, id := range auraagent.RetiredIDs() {
+		if _, kept := registry.Lookup(id); kept {
+			continue
+		}
+		warn := func(place, effect string, count int64) {
+			logger.WarnContext(ctx, "a stored reference names a persona that no longer exists", "component", "persona", "agent_id", id, "place", place, "count", count, "effect", effect)
+		}
+		for _, place := range []struct{ name, effect, query string }{
+			{"api_key", "the key is refused; create a new one", `SELECT COUNT(*) FROM api_key WHERE persona_id = ? AND revoked_at IS NULL`},
+			{"goal", "its runs are refused; move it to another persona", `SELECT COUNT(*) FROM goal WHERE agent_id = ? AND status IN ('draft','pending_approval','active','watching','waiting_answer','paused','paused_budget','paused_dependency')`},
+			{"workflow_definition", "the workflow needs a new approval", `SELECT COUNT(*) FROM workflow_definition WHERE instr(spec_json, '"' || ? || '"') > 0`},
+		} {
+			var count int64
+			if err := db.QueryRowContext(ctx, place.query, id).Scan(&count); err != nil {
+				logger.WarnContext(ctx, "retired persona check failed", "component", "persona", "place", place.name, "error", err)
+				continue
+			}
+			if count > 0 {
+				warn(place.name, place.effect, count)
+			}
+		}
+		cleared, err := db.ExecContext(ctx, `UPDATE project SET default_persona_id = '' WHERE default_persona_id = ?`, id)
+		if err != nil {
+			logger.WarnContext(ctx, "retired persona check failed", "component", "persona", "place", "project", "error", err)
+		} else if count, _ := cleared.RowsAffected(); count > 0 {
+			warn("project", "new chats of the project start with Aura", count)
+		}
+		moved, err := moveRetiredChats(ctx, db, registry, id)
+		if err != nil {
+			logger.WarnContext(ctx, "retired persona check failed", "component", "persona", "place", "chat", "error", err)
+		}
+		if moved > 0 {
+			warn("chat", "Aura answers these chats from now on", moved)
+		}
+	}
+}
+
+// moveRetiredChats hands the owner's app and terminal chats of a retired persona
+// to Aura and says so once in each. History keeps its author. Channel sessions
+// stay: a binding that is switched off must not reach Aura.
+func moveRetiredChats(ctx context.Context, db *sql.DB, registry *auraagent.Registry, id string) (int64, error) {
+	sessions, err := retiredChats(ctx, db, id)
+	if err != nil {
+		return 0, err
+	}
+	main, _ := registry.Lookup(auraagent.DefaultID)
+	text := strings.ReplaceAll(main.Message(auraagent.MessagePersonaRetired), "{persona}", auraagent.RetiredName(id))
+	turns := turnstore.NewTurnStore(db)
+	var moved int64
+	var problems []error
+	for _, sessionID := range sessions {
+		err := sqlite.RunInImmediateTx(ctx, db, func(ctx context.Context) error {
+			sequence, err := turns.AllocateSequence(ctx, sessionID)
+			if err != nil {
+				return err
+			}
+			event, err := turnstore.RuntimeEventFromLLM(sessionID, "", &aurallm.Event{
+				ID:          "persona-retired:" + sessionID,
+				Timestamp:   time.Now().UTC(),
+				Author:      auraagent.DefaultID,
+				LLMResponse: aurallm.LLMResponse{Content: aurallm.NewContentFromText(text, aurallm.RoleModel)},
+			})
+			if err != nil {
+				return err
+			}
+			event.Sequence = sequence
+			if err := turns.AppendEvent(ctx, &event); err != nil {
+				return err
+			}
+			// Approval and sandbox modes were loosened for the old persona's
+			// tools, so Aura starts the chat at the defaults.
+			_, err = sqlite.Conn(ctx, db).ExecContext(ctx, `UPDATE session SET agent_id = ?, approval_mode = NULL,
+				approval_expires_at = NULL, sandbox_mode = NULL, sandbox_expires_at = NULL WHERE id = ?`, auraagent.DefaultID, sessionID)
+			return err
+		})
+		if err != nil {
+			problems = append(problems, fmt.Errorf("move chat %s: %w", sessionID, err))
+			continue
+		}
+		moved++
+	}
+	return moved, errors.Join(problems...)
+}
+
+func retiredChats(ctx context.Context, db *sql.DB, id string) ([]string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id FROM session WHERE agent_id = ? AND origin IN ('app','terminal')`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var sessions []string
+	for rows.Next() {
+		var sessionID string
+		if err := rows.Scan(&sessionID); err != nil {
+			return nil, err
+		}
+		sessions = append(sessions, sessionID)
+	}
+	return sessions, rows.Err()
 }

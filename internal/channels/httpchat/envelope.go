@@ -44,6 +44,10 @@ var (
 		status: http.StatusUnauthorized, kind: errorTypeAuthentication, code: "invalid_api_key",
 		message: "The API key is missing or invalid.",
 	}
+	errKeyPersonaMissing = errorSpec{
+		status: http.StatusUnauthorized, kind: errorTypeAuthentication, code: "persona_missing",
+		message: "The persona of this API key no longer exists. Create a new API key for another persona.",
+	}
 	errDelegationHalted = errorSpec{
 		status: http.StatusForbidden, kind: errorTypePermission, code: "delegation_halted",
 		message: "Delegated capability execution is halted by owner constitution.",

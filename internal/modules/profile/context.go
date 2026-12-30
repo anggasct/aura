@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -15,7 +16,7 @@ func (m *Module) TurnContext(ctx context.Context, req *turn.TurnRequest) ([]turn
 	if m == nil || m.service == nil {
 		return nil, fault.New(ErrorCodeInvalidArgument, "profile module is not initialized")
 	}
-	if req == nil || req.PrincipalClass != principal.ClassOwner {
+	if req == nil || req.PrincipalClass != principal.ClassOwner || req.AgentID == auraagent.GeneralID {
 		return nil, nil
 	}
 	var allowedAgents []string

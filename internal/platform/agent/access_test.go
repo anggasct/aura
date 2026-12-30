@@ -40,7 +40,7 @@ func TestBuildCarriesAccessFields(t *testing.T) {
 	if got, want := kantor.Message(MessageApprovalTimeout), PersonaMessageDefaults()[MessageApprovalTimeout]; got != want {
 		t.Errorf("default message = %q, want %q", got, want)
 	}
-	for _, id := range []string{"main", "engineer", "reviewer", "researcher"} {
+	for _, id := range []string{DefaultID, GeneralID} {
 		builtin, _ := registry.Lookup(id)
 		if builtin.Audience != AudienceOwner {
 			t.Errorf("%s audience = %q, want owner by default", id, builtin.Audience)

@@ -85,6 +85,9 @@ type PersonaSummary struct {
 	Name           string         `json:"name"`
 	Description    string         `json:"description,omitempty"`
 	Instructions   string         `json:"instructions,omitempty"`
+	BuiltInRules   string         `json:"built_in_rules,omitempty"`
+	UseWhen        string         `json:"use_when,omitempty"`
+	LastUsedAt     string         `json:"last_used_at,omitempty"`
 	IsDefault      bool           `json:"is_default"`
 	IsBuiltin      bool           `json:"is_builtin"`
 	IsCustomized   bool           `json:"is_customized"`
@@ -2081,7 +2084,9 @@ func (h *Handler) handleCreateSession(w http.ResponseWriter, r *http.Request, de
 	}
 
 	agentID := strings.TrimSpace(body.AgentID)
-	if agentID == "" && projMeta != nil && strings.TrimSpace(projMeta.DefaultPersonaID) != "" {
+	// A project whose default persona is gone or off starts with Aura.
+	if agentID == "" && projMeta != nil && strings.TrimSpace(projMeta.DefaultPersonaID) != "" &&
+		(h.personas == nil || h.personas.HasAgent(strings.TrimSpace(projMeta.DefaultPersonaID))) {
 		agentID = strings.TrimSpace(projMeta.DefaultPersonaID)
 	}
 	if agentID == "" {

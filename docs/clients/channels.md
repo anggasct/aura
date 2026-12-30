@@ -29,7 +29,7 @@ Chat with Aura directly from your command line:
 
 ```bash
 aura chat
-aura chat --persona engineer --session my-work
+aura chat --persona writer --session my-work
 aura chat --plain     # Simple line-by-line mode for scripts or screen readers
 ```
 

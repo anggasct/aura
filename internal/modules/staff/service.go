@@ -847,6 +847,9 @@ func (s *Service) Delegate(ctx context.Context, req *DelegateRequest) (DelegateR
 			preferID = &id
 		}
 		spec, err := s.catalog.ResolveSpecialist(coordinatorID, t.RoutingTags, preferID)
+		if fault.HasCode(err, ErrorCodeGeneralDisabled) {
+			return DelegateResponse{}, markPreFlight(err)
+		}
 		if err != nil {
 			return DelegateResponse{}, markPreFlight(Wrapf(ErrorCodeSpecialistDenied, err, "task %d specialist resolution failed", pos))
 		}

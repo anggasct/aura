@@ -223,7 +223,7 @@ func newStepExecutorRig(t *testing.T, stubs map[string]bool, steps []agentScript
 func createStepSession(t *testing.T, db *sql.DB, id string) {
 	t.Helper()
 	now := time.Now().UTC()
-	if err := turnstore.NewSessionService(db).Create(t.Context(), &turn.Session{ID: id, OwnerID: principal.OwnerID, AgentID: "researcher", Metadata: json.RawMessage(`{}`), CreatedAt: now, UpdatedAt: now}); err != nil {
+	if err := turnstore.NewSessionService(db).Create(t.Context(), &turn.Session{ID: id, OwnerID: principal.OwnerID, AgentID: "general", Metadata: json.RawMessage(`{}`), CreatedAt: now, UpdatedAt: now}); err != nil {
 		t.Fatalf("create session %s: %v", id, err)
 	}
 }
@@ -238,7 +238,7 @@ func (r *stepExecutorRig) run(t *testing.T, tainted bool, allowed []string) {
 		TurnID: "step-session-1", SessionID: "step-session-1", IdempotencyKey: "step-session-1",
 		PrincipalID: principal.OwnerID, PrincipalClass: principal.ClassOwner, Origin: turn.OriginWorkflow,
 		Parts: []runtimeingress.InputPart{{Text: "go"}}, Deadline: time.Now().Add(time.Minute),
-		AgentID: "researcher", InputTainted: tainted, ToolRestriction: &turn.ToolRestriction{Allowed: allowed},
+		AgentID: "general", InputTainted: tainted, ToolRestriction: &turn.ToolRestriction{Allowed: allowed},
 	}
 	for _, err := range executor.Execute(t.Context(), req) {
 		if err != nil {

@@ -127,7 +127,8 @@ func TestRegistrySpecialistsForAndResolveSpecialist(t *testing.T) {
 	for i := range specialists {
 		gotIDs[i] = specialists[i].ID
 	}
-	wantIDs := []string{"finance", "researcher"}
+	// researcher no longer ships, so its place in the list goes to General.
+	wantIDs := []string{GeneralID, "finance"}
 	if !slices.Equal(gotIDs, wantIDs) {
 		t.Fatalf("SpecialistsFor(main) = %v, want %v", gotIDs, wantIDs)
 	}
@@ -140,9 +141,9 @@ func TestRegistrySpecialistsForAndResolveSpecialist(t *testing.T) {
 		t.Fatalf("ResolveSpecialist(document.read) = %q, want finance (fewer unused tags)", resolved.ID)
 	}
 
-	preferEngineer := "engineer"
-	if _, err := reg.ResolveSpecialist("main", nil, &preferEngineer); !fault.HasCode(err, ErrorCodePersonaInvalid) {
-		t.Fatalf("ResolveSpecialist(unlisted engineer) = %v, want %q", err, ErrorCodePersonaInvalid)
+	preferBot := "public-bot"
+	if _, err := reg.ResolveSpecialist("main", nil, &preferBot); !fault.HasCode(err, ErrorCodePersonaInvalid) {
+		t.Fatalf("ResolveSpecialist(unlisted bot) = %v, want %q", err, ErrorCodePersonaInvalid)
 	}
 
 	preferMissing := "ghost"
@@ -150,8 +151,8 @@ func TestRegistrySpecialistsForAndResolveSpecialist(t *testing.T) {
 		t.Fatalf("ResolveSpecialist(ghost) = %v, want %q", err, ErrorCodeNotFound)
 	}
 
-	if _, err := reg.ResolveSpecialist("main", []string{RoutingTagShellExecute}, nil); !fault.HasCode(err, ErrorCodeResolutionFailed) {
-		t.Fatalf("ResolveSpecialist(shell.execute) = %v, want %q", err, ErrorCodeResolutionFailed)
+	if got, err := reg.ResolveSpecialist("main", []string{RoutingTagShellExecute}, nil); err != nil || got.ID != GeneralID {
+		t.Fatalf("ResolveSpecialist(shell.execute) = %q, %v, want General", got.ID, err)
 	}
 
 	personas := RegistryPersonas{Registry: reg}

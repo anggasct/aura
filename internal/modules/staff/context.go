@@ -1,6 +1,7 @@
 package staff
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -12,16 +13,9 @@ import (
 
 const (
 	contextOrderStaff    = 460
-	maxContextBlockBytes = 1200
-)
-
-type rosterFormatTier int
-
-const (
-	rosterTierFull rosterFormatTier = iota
-	rosterTierShortDesc
-	rosterTierTagsOnly
-	rosterTierMinimal
+	maxContextBlockBytes = 4096
+	maxRosterNameRunes   = 40
+	maxRosterTextRunes   = 200
 )
 
 type ContextProvider struct {
@@ -67,7 +61,7 @@ func (p *ContextProvider) TurnContext(ctx context.Context, req *turn.TurnRequest
 	}
 
 	const header = "[trusted_specialist_roster]\nAvailable personas you can delegate to via aura_staff_delegate:\n"
-	const rulesFooter = "Rules: delegate multi-step or research tasks non-blocking (background: true) via aura_staff_delegate (use workspace_mode=\"worktree\" for isolated code edits); steer active delegations with aura_staff_message; synthesize in one voice with attribution and surface failures; answer clarifications via aura_staff_answer (or ask_question first if unsure).\n[/trusted_specialist_roster]"
+	const rulesFooter = "Rules: delegate multi-step or research tasks non-blocking (background: true) via aura_staff_delegate; steer active delegations with aura_staff_message; synthesize in one voice with attribution and surface failures; answer clarifications via aura_staff_answer (or ask_question first if unsure).\n[/trusted_specialist_roster]"
 	const mainFooter = "[/trusted_specialist_roster]"
 	footer := rulesFooter
 	if coordinatorID == "main" {
@@ -75,68 +69,36 @@ func (p *ContextProvider) TurnContext(ctx context.Context, req *turn.TurnRequest
 	}
 
 	contentBudget := maxContextBlockBytes - len(header) - len(footer)
-	if contentBudget <= 0 {
-		return nil, nil
+	lines := make([]string, len(specialists))
+	total := 0
+	for i := range specialists {
+		lines[i] = formatSpecialistRosterLine(&specialists[i])
+		total += len(lines[i])
 	}
-
-	tiers := [...]rosterFormatTier{
-		rosterTierFull,
-		rosterTierShortDesc,
-		rosterTierTagsOnly,
-		rosterTierMinimal,
-	}
-	var minimalLines []string
-	for _, tier := range tiers {
-		lines := make([]string, len(specialists))
-		total := 0
-		for i := range specialists {
-			line := formatSpecialistRosterLine(&specialists[i], tier)
-			lines[i] = line
-			total += len(line)
-		}
-		if total <= contentBudget {
-			return []turn.ContextBlock{{
-				Order:   contextOrderStaff,
-				Content: buildRosterBlock(header, lines, "", footer),
-			}}, nil
-		}
-		if tier == rosterTierMinimal {
-			minimalLines = lines
-		}
-	}
-
-	included := 0
-	used := 0
-	for i, line := range minimalLines {
-		remaining := len(minimalLines) - (i + 1)
-		overflowBytes := 0
-		if remaining > 0 {
-			overflowBytes = len(formatRosterOverflowLine(remaining))
-		}
-		if used+len(line)+overflowBytes > contentBudget {
-			break
-		}
-		used += len(line)
-		included++
-	}
-	if included == 0 {
-		return nil, nil
-	}
-	omitted := len(minimalLines) - included
+	included := len(lines)
 	overflowLine := ""
-	if omitted > 0 {
-		overflowLine = formatRosterOverflowLine(omitted)
+	if total > contentBudget {
+		included = 0
+		used := len(formatRosterOverflowLine(len(lines)))
+		for _, line := range lines {
+			if used+len(line) > contentBudget {
+				break
+			}
+			used += len(line)
+			included++
+		}
+		overflowLine = formatRosterOverflowLine(len(lines) - included)
 		p.logger.WarnContext(ctx, "staff specialist roster truncated",
 			"component", "staff",
 			"coordinator_id", coordinatorID,
 			"total", len(specialists),
 			"included", included,
-			"omitted", omitted,
+			"omitted", len(lines)-included,
 		)
 	}
 	return []turn.ContextBlock{{
 		Order:   contextOrderStaff,
-		Content: buildRosterBlock(header, minimalLines[:included], overflowLine, footer),
+		Content: buildRosterBlock(header, lines[:included], overflowLine, footer),
 	}}, nil
 }
 
@@ -161,26 +123,24 @@ func formatRosterOverflowLine(omitted int) string {
 	return fmt.Sprintf("+%d more, see aura_staff_specialists\n", omitted)
 }
 
-func formatSpecialistRosterLine(sp *SpecialistInfo, tier rosterFormatTier) string {
+func formatSpecialistRosterLine(sp *SpecialistInfo) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "- %s (%s)", sp.ID, truncateRunes(sp.Name, 40))
-	if tier <= rosterTierTagsOnly && len(sp.RoutingTags) > 0 {
+	fmt.Fprintf(&b, "- %s (%s)", sp.ID, rosterText(sp.Name, maxRosterNameRunes))
+	if len(sp.RoutingTags) > 0 {
 		fmt.Fprintf(&b, " tags=[%s]", strings.Join(sp.RoutingTags, ","))
 	}
-	if tier == rosterTierFull && sp.MemoryScope != "" {
-		fmt.Fprintf(&b, " memory=%s", sp.MemoryScope)
-	}
-	if tier <= rosterTierShortDesc {
-		if desc := strings.TrimSpace(sp.Description); desc != "" {
-			limit := 80
-			if tier == rosterTierShortDesc {
-				limit = 32
-			}
-			fmt.Fprintf(&b, ": %s", truncateRunes(desc, limit))
-		}
+	if text := rosterText(cmp.Or(strings.TrimSpace(sp.UseWhen), sp.Description), maxRosterTextRunes); text != "" {
+		fmt.Fprintf(&b, ": %s", text)
 	}
 	b.WriteByte('\n')
 	return b.String()
+}
+
+// rosterText keeps owner-written text on its line and unable to open or close a
+// context block.
+func rosterText(text string, limit int) string {
+	text = turn.NeutralizeUntrustedMarkers(truncateRunes(text, limit))
+	return strings.NewReplacer("[", "(", "]", ")").Replace(text)
 }
 
 func truncateRunes(s string, limit int) string {

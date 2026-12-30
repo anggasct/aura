@@ -148,7 +148,7 @@ func TestTeamWorkAPIServiceBridgePushAndClarifications(t *testing.T) {
 			Name:        "Aura",
 			Audience:    auraagent.AudienceOwner,
 			Tools:       []string{"read_file", "aura_staff_delegate", "aura_staff_answer"},
-			DelegatesTo: []string{"reviewer", "custom_helper", "private_persona"},
+			DelegatesTo: []string{"general", "custom_helper", "private_persona"},
 		},
 		{
 			ID:           "custom_helper",
@@ -203,7 +203,7 @@ func TestTeamWorkAPIServiceBridgePushAndClarifications(t *testing.T) {
 		{ID: "main/app/team-s1", OwnerID: principal.OwnerID, AgentID: "main", Title: "Team Alpha", CreatedAt: now, UpdatedAt: now},
 		{ID: "main/app/team-s2", OwnerID: principal.OwnerID, AgentID: "main", Title: "Team Beta", CreatedAt: now, UpdatedAt: now},
 		{ID: "sess-term-local", OwnerID: principal.OwnerID, AgentID: "main", Title: "Terminal Local", CreatedAt: now, UpdatedAt: now},
-		{ID: "child:ch-grp-1", OwnerID: principal.OwnerID, AgentID: "reviewer", CreatedAt: now, UpdatedAt: now},
+		{ID: "child:ch-grp-1", OwnerID: principal.OwnerID, AgentID: "general", CreatedAt: now, UpdatedAt: now},
 		{ID: "child:ch-grp-2", OwnerID: principal.OwnerID, AgentID: "custom_helper", CreatedAt: now, UpdatedAt: now},
 		{ID: "child:ch-priv-1", OwnerID: principal.OwnerID, AgentID: "private_persona", CreatedAt: now, UpdatedAt: now},
 		{ID: "child:ch-priv-2", OwnerID: principal.OwnerID, AgentID: "private_persona", CreatedAt: now, UpdatedAt: now},
@@ -242,7 +242,7 @@ func TestTeamWorkAPIServiceBridgePushAndClarifications(t *testing.T) {
 		InvocationID:      "inv-grp-priced",
 		Attempt:           1,
 		ModelDefinitionID: "priced_model",
-		AgentID:           "reviewer",
+		AgentID:           "general",
 		GroupKey:          staff.GroupUsageKey("sg-ready"),
 		KnownInputTokens:  1000,
 	}); rErr != nil {
@@ -400,7 +400,7 @@ func TestTeamWorkAPIServiceBridgePushAndClarifications(t *testing.T) {
 			GroupID:     "sg-ready",
 			Position:    1,
 			Title:       "Builtin reviewer task",
-			AgentID:     "reviewer",
+			AgentID:     "general",
 			RequestJSON: string(reqJSON),
 			State:       staff.TaskStateDone,
 			Attempt:     1,
@@ -512,7 +512,7 @@ func TestTeamWorkAPIServiceBridgePushAndClarifications(t *testing.T) {
 			BudgetJSON:         `{"max_tokens":1000}`,
 			State:              child.StatusSucceeded,
 			Background:         true,
-			AgentID:            "reviewer",
+			AgentID:            "general",
 			TaskSummary:        "Builtin reviewer task",
 			WorkspaceRoot:      wtDir,
 			WorktreeBranch:     "aura/child/ch-grp-1",
@@ -907,7 +907,7 @@ func TestTeamWorkAPIServiceBridgePushAndClarifications(t *testing.T) {
 		PrincipalClass:      principal.ClassOwner,
 		ToolName:            "aura_staff_delegate",
 		ToolVersion:         tools.Version,
-		Arguments:           json.RawMessage(`{"tasks":[{"agent_id":"reviewer","task":"Check code"}],"background":true}`),
+		Arguments:           json.RawMessage(`{"tasks":[{"agent_id":"general","task":"Check code"}],"background":true}`),
 		Trust:               approval.TrustOwnerInput,
 		IdempotencyKey:      "k-del-tool",
 		EventSequence:       1,
@@ -951,7 +951,7 @@ func TestTeamWorkAPIServiceBridgePushAndClarifications(t *testing.T) {
 	if err != nil {
 		t.Fatalf("command.NewDispatcher: %v", err)
 	}
-	inv, matched := command.Parse(`/staff delegate --agent-id reviewer --task "Verify real chat op"`)
+	inv, matched := command.Parse(`/staff delegate --agent-id general --task "Verify real chat op"`)
 	if !matched {
 		t.Fatalf("command.Parse failed")
 	}

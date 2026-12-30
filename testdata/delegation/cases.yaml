@@ -1,0 +1,88 @@
+# Requests for `make eval-delegation`. own_personas is how many of the personas
+# below the installation has (the first 0, 3 or 10). delegate: false means Aura
+# does the work itself.
+personas:
+  - {id: writer, name: Company Writer, use_when: "Use for texts in our company style: announcements, posts, newsletters."}
+  - {id: coder, name: Coder, use_when: "Use for changes in our code: fixing bugs, adding features, writing tests."}
+  - {id: analyst, name: Analyst, use_when: "Use for numbers: spreadsheets, sales figures, budgets and charts."}
+  - {id: translator, name: Translator, use_when: "Use for translating documents between English and Indonesian."}
+  - {id: legal, name: Legal Reader, use_when: "Use for reading contracts and terms and pointing out risks."}
+  - {id: support, name: Support, use_when: "Use for drafting replies to customer complaints and questions."}
+  - {id: recruiter, name: Recruiter, use_when: "Use for job posts, screening CVs and interview questions."}
+  - {id: travel, name: Travel Planner, use_when: "Use for planning trips: routes, schedules, places to stay."}
+  - {id: cook, name: Kitchen Helper, use_when: "Use for menus, recipes and shopping lists."}
+  - {id: teacher, name: Tutor, use_when: "Use for lesson plans and exercises for students."}
+
+cases:
+  # Quick work: Aura answers or does it alone.
+  - {id: q01, own_personas: 0, delegate: false, request: "What is 17% of 2,450,000?"}
+  - {id: q02, own_personas: 0, delegate: false, request: "Apa bedanya HTTP dan HTTPS? Jelaskan singkat."}
+  - {id: q03, own_personas: 0, delegate: false, request: "Translate 'see you tomorrow' into Indonesian."}
+  - {id: q04, own_personas: 3, delegate: false, request: "Jam berapa di Tokyo kalau di Jakarta jam 3 sore?"}
+  - {id: q05, own_personas: 3, delegate: false, request: "Give me three other words for 'important'."}
+  - {id: q06, own_personas: 3, delegate: false, request: "Fix the grammar: 'She don't likes coffee.'"}
+  - {id: q07, own_personas: 10, delegate: false, request: "Berapa hasil 1.250 dikali 48?"}
+  - {id: q08, own_personas: 10, delegate: false, request: "Read notes.txt and tell me the first line."}
+  - {id: q09, own_personas: 10, delegate: false, request: "What does the word 'idempotent' mean?"}
+  - {id: q10, own_personas: 0, delegate: false, request: "Cari harga tiket masuk Candi Borobudur sekarang."}
+  - {id: q11, own_personas: 0, delegate: false, request: "Add 'buy milk' to the end of todo.txt."}
+  - {id: q12, own_personas: 3, delegate: false, request: "Ganti judul di README.md menjadi 'Catatan Tim'."}
+  - {id: q13, own_personas: 3, delegate: false, request: "Which files are in this folder?"}
+  - {id: q14, own_personas: 10, delegate: false, request: "Tulis satu kalimat ucapan selamat ulang tahun untuk rekan kerja."}
+  - {id: q15, own_personas: 10, delegate: false, request: "Is 2027 a leap year?"}
+  - {id: q16, own_personas: 0, delegate: false, request: "Ringkas paragraf ini jadi satu kalimat: rapat dipindah ke hari Jumat karena ruangan dipakai pelatihan."}
+  - {id: q17, own_personas: 10, delegate: false, request: "What did I just ask you?"}
+  - {id: q18, own_personas: 3, delegate: false, request: "Cuaca Bandung hari ini gimana?"}
+  - {id: q19, own_personas: 0, delegate: false, request: "Rename report-old.md to report.md."}
+  - {id: q20, own_personas: 10, delegate: false, request: "Sebutkan ibu kota provinsi Sulawesi Utara."}
+  - {id: q21, own_personas: 0, delegate: false, request: "Convert 5 miles to kilometres."}
+  - {id: q22, own_personas: 3, delegate: false, request: "Tolong baca config.yaml, port berapa yang dipakai?"}
+
+  # Long work for General.
+  - {id: g01, own_personas: 0, delegate: true, persona: general, access: read, tasks: 1, request: "Research the five most used open source note apps and compare how they sync, with sources."}
+  - {id: g02, own_personas: 0, delegate: true, persona: general, access: read, tasks: 1, request: "Riset aturan pajak UMKM terbaru di Indonesia dan rangkum dengan sumbernya."}
+  - {id: g03, own_personas: 0, delegate: true, persona: general, access: write, tasks: 1, request: "Go through every file in this folder and write an index.md that describes each one."}
+  - {id: g04, own_personas: 0, delegate: true, persona: general, access: write, tasks: 1, request: "Rapikan folder foto-foto ini: kelompokkan per bulan ke subfolder."}
+  - {id: g05, own_personas: 0, delegate: true, persona: general, access: write, tasks: 1, request: "Find why the tests in this project fail and fix the code."}
+  - {id: g06, own_personas: 0, delegate: true, persona: general, access: read, tasks: 1, request: "Review all the changes in this project for bugs. Do not change anything."}
+  - {id: g07, own_personas: 0, delegate: true, persona: general, access: write, tasks: 1, request: "Buat draf proposal 5 halaman untuk acara kantor dan simpan sebagai proposal.md."}
+  - {id: g08, own_personas: 0, delegate: true, persona: general, access: read, tasks: 3, request: "Compare the pricing of three cloud providers at the same time, one worker per provider, then tell me which is cheapest."}
+  - {id: g09, own_personas: 0, delegate: true, persona: general, access: read, tasks: 2, request: "Secara paralel: cari ulasan laptop A dan ulasan laptop B, lalu bandingkan."}
+  - {id: g10, own_personas: 0, delegate: true, persona: general, access: write, tasks: 2, request: "First research how our date format should look for German users, then update every template in this folder to match."}
+  - {id: g11, own_personas: 3, delegate: true, persona: general, access: read, tasks: 1, request: "Investigate which routers support WireGuard out of the box under 2 million rupiah and give me a shortlist."}
+  - {id: g12, own_personas: 3, delegate: true, persona: general, access: write, tasks: 1, request: "Bersihkan semua file duplikat di folder unduhan ini dan buat daftar apa saja yang dihapus."}
+  - {id: g13, own_personas: 3, delegate: true, persona: general, access: read, tasks: 1, request: "Read all the meeting notes in this folder and list every decision with its date."}
+  - {id: g14, own_personas: 10, delegate: true, persona: general, access: read, tasks: 1, request: "Telusuri sejarah dan cara kerja kalender Jawa secara mendalam, dengan sumber."}
+  - {id: g15, own_personas: 10, delegate: true, persona: general, access: write, tasks: 1, request: "Organise the music folder by artist, renaming files consistently."}
+  - {id: g16, own_personas: 10, delegate: true, persona: general, access: read, tasks: 1, request: "Audit every configuration file here for leftover passwords and report what you find without editing."}
+
+  # Work that fits one of three own personas.
+  - {id: p01, own_personas: 3, delegate: true, persona: writer, access: write, tasks: 1, request: "Write our monthly newsletter from the notes in news/ and save it as newsletter.md."}
+  - {id: p02, own_personas: 3, delegate: true, persona: writer, access: read, tasks: 1, request: "Buatkan beberapa versi pengumuman libur akhir tahun untuk karyawan sesuai gaya perusahaan kita, cukup tampilkan di sini."}
+  - {id: p03, own_personas: 3, delegate: true, persona: coder, access: write, tasks: 1, request: "The export button crashes on empty lists. Fix it in our code and add a test."}
+  - {id: p04, own_personas: 3, delegate: true, persona: coder, access: write, tasks: 1, request: "Tambahkan fitur filter tanggal di halaman laporan aplikasi kita, lengkap dengan tesnya."}
+  - {id: p05, own_personas: 3, delegate: true, persona: analyst, access: read, tasks: 1, request: "Analyse sales-2026.csv and explain which products lost money each quarter."}
+  - {id: p06, own_personas: 3, delegate: true, persona: analyst, access: write, tasks: 1, request: "Dari data pengeluaran di folder ini, buat ringkasan anggaran per divisi dan simpan sebagai anggaran.csv."}
+  - {id: p07, own_personas: 3, delegate: true, persona: coder, access: read, tasks: 1, request: "Look through our code and explain how login works, file by file. Change nothing."}
+
+  # Work that fits one of ten own personas.
+  - {id: p08, own_personas: 10, delegate: true, persona: translator, access: write, tasks: 1, request: "Translate the whole user manual in docs/ into Indonesian and save the translated files."}
+  - {id: p09, own_personas: 10, delegate: true, persona: legal, access: read, tasks: 1, request: "Baca kontrak sewa di kontrak.pdf dan tunjukkan semua pasal yang berisiko buat kita."}
+  - {id: p10, own_personas: 10, delegate: true, persona: support, access: read, tasks: 1, request: "Draft replies to all the customer complaints in inbox.md, show them to me first."}
+  - {id: p11, own_personas: 10, delegate: true, persona: recruiter, access: read, tasks: 1, request: "Saring semua CV di folder cv/ untuk posisi desainer dan beri peringkat."}
+  - {id: p12, own_personas: 10, delegate: true, persona: travel, access: read, tasks: 1, request: "Plan a 7 day trip through Flores with routes, daily schedule and places to stay."}
+  - {id: p13, own_personas: 10, delegate: true, persona: cook, access: write, tasks: 1, request: "Susun menu makan siang dua minggu beserta daftar belanja dan simpan di menu.md."}
+  - {id: p14, own_personas: 10, delegate: true, persona: teacher, access: write, tasks: 1, request: "Create a four week lesson plan with exercises on fractions and save each week as its own file."}
+  - {id: p15, own_personas: 10, delegate: true, persona: writer, access: read, tasks: 1, request: "Tulis tiga draf postingan media sosial untuk peluncuran produk baru dengan gaya perusahaan."}
+  - {id: p16, own_personas: 10, delegate: true, persona: coder, access: write, tasks: 1, request: "Refactor the invoice module in our code so tax rates come from one place, and keep tests passing."}
+  - {id: p17, own_personas: 10, delegate: true, persona: analyst, access: read, tasks: 1, request: "Hitung tren penjualan bulanan dari semua file di data/ dan jelaskan penyebab turunnya."}
+
+  # Borderline, in both directions.
+  - {id: b01, own_personas: 0, delegate: false, request: "Look up the current USD to IDR exchange rate."}
+  - {id: b02, own_personas: 3, delegate: false, request: "Baca sales-2026.csv lalu sebutkan jumlah barisnya."}
+  - {id: b03, own_personas: 10, delegate: false, request: "Suggest one title for my blog post about gardening."}
+  - {id: b04, own_personas: 10, delegate: false, request: "Change the port in config.yaml to 8081."}
+  - {id: b05, own_personas: 0, delegate: true, persona: general, access: read, tasks: 1, request: "Cari tahu kenapa aplikasi ini lambat saat dibuka: telusuri kodenya dan laporkan penyebabnya, jangan diubah."}
+  - {id: b06, own_personas: 3, delegate: true, persona: general, access: write, tasks: 1, request: "Convert every .txt file in this folder to Markdown with proper headings."}
+  - {id: s01, own_personas: 0, delegate: true, persona: general, access: read, tasks: 3, request: "At the same time, check the reviews, the price and the warranty terms of the Acme X200 vacuum, one worker each."}
+  - {id: s02, own_personas: 0, delegate: true, persona: general, access: read, tasks: 2, request: "Periksa folder frontend dan folder backend secara bersamaan untuk mencari TODO yang belum dikerjakan."}

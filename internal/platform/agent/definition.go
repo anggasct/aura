@@ -23,6 +23,8 @@ type Definition struct {
 	ToolsInherited  bool
 	Description     string
 	Instructions    string
+	UseWhen         string
+	BuiltInRules    string
 	SoulFile        string
 	ToolsPolicy     string
 	Tools           []string
@@ -439,6 +441,8 @@ func (d *Definition) clone() Definition {
 		ToolsInherited:  d.ToolsInherited,
 		Description:     d.Description,
 		Instructions:    d.Instructions,
+		UseWhen:         d.UseWhen,
+		BuiltInRules:    d.BuiltInRules,
 		SoulFile:        d.SoulFile,
 		ToolsPolicy:     d.ToolsPolicy,
 		Tools:           append([]string(nil), d.Tools...),

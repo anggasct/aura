@@ -136,7 +136,7 @@ func TestWorkflowAgentStepRunsOnTheServer(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			server := newAgentStepServer(t, map[string]string{"note-agent": agentStepDefinition("note-agent", "reviewer", tc.tools)}, tc.steps)
+			server := newAgentStepServer(t, map[string]string{"note-agent": agentStepDefinition("note-agent", "general", tc.tools)}, tc.steps)
 			summary, err := server.srv.app.interpreter.StartConfigured(t.Context(), &workflow.ConfiguredStart{DefinitionID: "note-agent", Input: nil, PrincipalID: principal.OwnerID, Class: principal.ClassOwner, SessionID: "agent-step-origin", DurableKey: ""})
 			if err != nil {
 				t.Fatalf("Start: %v", err)
@@ -161,13 +161,13 @@ func TestWorkflowAgentStepRunsOnTheServer(t *testing.T) {
 				t.Errorf("the second model request carries %v, want the read_file result", requests[1].Results)
 			}
 			sessionID := workflow.StepSessionID(summary.ID, "report", 0)
-			if n := countRows(t, server.db, `SELECT COUNT(*) FROM session WHERE id = ? AND owner_id = ? AND agent_id = ?`, sessionID, principal.OwnerID, "reviewer"); n != 1 {
+			if n := countRows(t, server.db, `SELECT COUNT(*) FROM session WHERE id = ? AND owner_id = ? AND agent_id = ?`, sessionID, principal.OwnerID, "general"); n != 1 {
 				t.Errorf("step sessions %s owned by the origin and served by the step persona = %d, want 1", sessionID, n)
 			}
 			if n := countRows(t, server.db, `SELECT COUNT(*) FROM runtime_event WHERE session_id = ?`, sessionID); n == 0 {
 				t.Errorf("the step session %s holds no event", sessionID)
 			}
-			if n := countRows(t, server.db, `SELECT COUNT(*) FROM usage_reservation WHERE state = 'settled' AND agent_id = ? AND principal_id = ? AND principal_class = ?`, "reviewer", principal.OwnerID, string(principal.ClassOwner)); n != tc.wantCalls {
+			if n := countRows(t, server.db, `SELECT COUNT(*) FROM usage_reservation WHERE state = 'settled' AND agent_id = ? AND principal_id = ? AND principal_class = ?`, "general", principal.OwnerID, string(principal.ClassOwner)); n != tc.wantCalls {
 				t.Errorf("settled reservations of the step persona, origin principal and class = %d, want one per model call (%d)", n, tc.wantCalls)
 			}
 			server.srv.stopRun(t)
@@ -177,7 +177,7 @@ func TestWorkflowAgentStepRunsOnTheServer(t *testing.T) {
 
 func TestTaintedAgentStepWebCallIsRefusedAndTheStepContinues(t *testing.T) {
 	server := newAgentStepServer(t,
-		map[string]string{"web-agent": agentStepDefinition("web-agent", "researcher", "[web_fetch]")},
+		map[string]string{"web-agent": agentStepDefinition("web-agent", "general", "[web_fetch]")},
 		[]agentScriptStep{
 			{call: &llm.FunctionCall{Name: "web_fetch", Args: map[string]any{"url": "https://example.com/"}}},
 			{text: "the page could not be fetched"},
@@ -211,7 +211,7 @@ func TestTaintedAgentStepWebCallIsRefusedAndTheStepContinues(t *testing.T) {
 
 func TestWorkflowStartFromCLIWithAgentStepRunsOnTheServer(t *testing.T) {
 	server := newAgentStepServer(t,
-		map[string]string{"note-agent": agentStepDefinition("note-agent", "reviewer", "[read_file]")},
+		map[string]string{"note-agent": agentStepDefinition("note-agent", "general", "[read_file]")},
 		[]agentScriptStep{
 			{call: &llm.FunctionCall{Name: "read_file", Args: map[string]any{"path": "first.txt"}}},
 			{text: "the note says: the first note"},
@@ -236,7 +236,7 @@ func TestCommandSurfaceBuildsNoAgentStepExecutor(t *testing.T) {
 	restoreDefaultLogger(t)
 	t.Setenv("AURA_TEST_MODEL_KEY", "test-key")
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "note-agent.yaml"), []byte(agentStepDefinition("note-agent", "reviewer", "[read_file]")), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "note-agent.yaml"), []byte(agentStepDefinition("note-agent", "general", "[read_file]")), 0o600); err != nil {
 		t.Fatalf("write definition: %v", err)
 	}
 	path := writeCompositionConfig(t, compositionModelsYAML, fmt.Sprintf("workflows:\n  definitions_dir: %s\n", dir))

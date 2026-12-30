@@ -256,7 +256,7 @@ func inferPersonaToolsPolicy(cfg *Config) []PersonaToolsPolicyWarning {
 			d.ToolsPolicy = auraagent.ToolsPolicyListed
 			continue
 		}
-		if auraagent.IsBuiltinID(d.ID) {
+		if auraagent.IsBuiltinID(d.ID) || auraagent.IsRetiredBuiltinID(d.ID) {
 			continue
 		}
 		d.ToolsPolicy = auraagent.ToolsPolicyAll

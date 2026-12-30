@@ -66,8 +66,8 @@ func TestPersonaOperationsListAndResults(t *testing.T) {
 	if err := json.Unmarshal(listRes.Data, &listed); err != nil {
 		t.Fatalf("decode persona.list: %v", err)
 	}
-	if len(listed.Rows) < 4 {
-		t.Fatalf("persona.list rows = %d, want >= 4", len(listed.Rows))
+	if len(listed.Rows) != 2 {
+		t.Fatalf("persona.list rows = %d, want main and general", len(listed.Rows))
 	}
 
 	if _, err := rig.Registry.Invoke(t.Context(), "persona.eval-results", &operation.Call{Caller: caller, Input: json.RawMessage(`{"id":"main"}`)}); err != nil {

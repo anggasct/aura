@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -145,6 +146,8 @@ func (o *Operations) ready(call *operation.Call, into any) error {
 
 type specialistsOpInput struct {
 	Coordinator string `json:"coordinator"`
+	Cursor      string `json:"cursor"`
+	Limit       int    `json:"limit"`
 }
 
 type delegateOpInput struct {
@@ -226,11 +229,33 @@ func (o *Operations) specialists(_ context.Context, call *operation.Call) (opera
 	if coordinator == "" {
 		coordinator = "main"
 	}
-	rows := o.service.ListSpecialists(coordinator)
-	if rows == nil {
-		rows = []SpecialistInfo{}
+	rows, next, err := specialistPage(o.service.ListSpecialists(coordinator), strings.TrimSpace(in.Cursor), in.Limit)
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
 	}
-	return operation.JSONResult(map[string]any{"rows": rows})
+	return operation.JSONResult(map[string]any{"rows": rows, "next_cursor": next})
+}
+
+// specialistPage returns the rows after the one the cursor names, and the cursor
+// of the following page when more remain.
+func specialistPage(all []SpecialistInfo, cursor string, limit int) (page []SpecialistInfo, next string, err error) {
+	if limit <= 0 || limit > specialistPageSize {
+		limit = specialistPageSize
+	}
+	start := 0
+	if cursor != "" {
+		at := slices.IndexFunc(all, func(row SpecialistInfo) bool { return row.ID == cursor })
+		if at < 0 {
+			return nil, "", Errorf(ErrorCodeInvalidArgument, "cursor %q does not name a listed persona", cursor)
+		}
+		start = at + 1
+	}
+	end := min(start+limit, len(all))
+	page = append([]SpecialistInfo{}, all[start:end]...)
+	if end < len(all) {
+		next = all[end-1].ID
+	}
+	return page, next, nil
 }
 
 func (o *Operations) delegate(ctx context.Context, call *operation.Call) (operation.Result, error) {

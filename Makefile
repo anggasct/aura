@@ -26,7 +26,7 @@ PROFILES  := core exec-linux browser-linux native-linux
 # paths, or process vocabulary in shipped code.
 INTERNAL_REFS := (AC|IMP|CAP|ADR)-[0-9]+|feat-[a-z0-9-]+|specs?/|project-docs|development-plan|delivery queue|delivery os|hermes|kanban
 
-.PHONY: web-build web-test build build-all build-profiles build-voice-native test-voice-native test test-shard e2e vet fmt-check lint refs-check model-registry-check arch-check contract-check update-contracts tokens-check update-tokens web-bundle-check static-check static-check-darwin verify security eval load soak integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot exec-container-check release-check catalog-freshness-check install deploy-station rollback-station clean
+.PHONY: web-build web-test build build-all build-profiles build-voice-native test-voice-native test test-shard e2e vet fmt-check lint refs-check model-registry-check arch-check contract-check update-contracts tokens-check update-tokens web-bundle-check static-check static-check-darwin verify security eval eval-delegation load soak integration durable-turns durable-workflows fuzz-smoke fuzz-one release-snapshot exec-container-check release-check catalog-freshness-check install deploy-station rollback-station clean
 
 web-build:
 	@if [ "$(SKIP_WEB_BUILD)" = "1" ]; then \
@@ -148,6 +148,13 @@ security:
 eval:
 	$(GO) test -race ./internal/modules/eval/...
 	$(GO) test -race -run 'TestPersonaPolicySuites|TestPersonaCaptureSeedsOwnerDataOnlyForTheOwner' ./internal/app/
+
+# Costs money: asks the primary model of CONFIG about every case of
+# testdata/delegation/cases.yaml three times. REPORT=<file> keeps the report,
+# ONLY=<id,id> asks just those cases.
+eval-delegation:
+	@test -n "$(CONFIG)" || { echo "usage: make eval-delegation CONFIG=<config.yaml> [REPORT=<file.md>]"; exit 2; }
+	AURA_EVAL_DELEGATION_CONFIG=$(abspath $(CONFIG)) AURA_EVAL_DELEGATION_REPORT=$(if $(REPORT),$(abspath $(REPORT))) AURA_EVAL_DELEGATION_ONLY=$(ONLY) $(GO) test ./internal/app -run '^TestDelegationEval$$' -count=1 -v -timeout 2h
 
 load:
 	$(GO) test -tags load -race -run TestLoad ./internal/platform/turn/engine/

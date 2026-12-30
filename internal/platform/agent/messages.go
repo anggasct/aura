@@ -58,6 +58,7 @@ const (
 	MessageForgetmeDone                = "forgetme_done"
 	MessageForgetmeStopping            = "forgetme_stopping"
 	MessageUnavailable                 = "unavailable"
+	MessagePersonaRetired              = "persona_retired"
 	MessageWorkflowSucceeded           = "workflow_succeeded"
 	MessageWorkflowFailed              = "workflow_failed"
 	MessageWorkflowCancelled           = "workflow_cancelled"
@@ -231,6 +232,7 @@ var messagePlaceholders = map[string][]string{
 	MessageWorkflowFailed:             {WorkflowGoalPlaceholder},
 	MessageWorkflowCancelled:          {WorkflowGoalPlaceholder},
 	MessageCommandStatusPersona:       {PersonaPlaceholder},
+	MessagePersonaRetired:             {PersonaPlaceholder},
 	MessageCommandStatusRunningQueued: {CountPlaceholder},
 	MessageCommandUnavailable:         {CommandPlaceholder},
 	MessageCommandScope:               {CommandPlaceholder},
@@ -277,6 +279,7 @@ var messageBundles = map[string]map[string]string{
 		MessageForgetmeDone:                "Your data has been erased.",
 		MessageForgetmeStopping:            "Your workflow runs are being stopped. Please send /forgetme confirm again in a minute.",
 		MessageUnavailable:                 "This assistant is not available right now.",
+		MessagePersonaRetired:              "{persona} is no longer a separate assistant. Aura answers this chat from now on.",
 		MessageWorkflowSucceeded:           "Done: " + WorkflowGoalPlaceholder,
 		MessageWorkflowFailed:              "Sorry, " + WorkflowGoalPlaceholder + " could not be completed.",
 		MessageWorkflowCancelled:           WorkflowGoalPlaceholder + " was cancelled.",
@@ -439,6 +442,7 @@ var messageBundles = map[string]map[string]string{
 		MessageForgetmeDone:                "Datamu sudah dihapus.",
 		MessageForgetmeStopping:            "Workflow-mu sedang dihentikan. Kirim /forgetme confirm lagi sebentar lagi.",
 		MessageUnavailable:                 "Asisten ini sedang tidak tersedia.",
+		MessagePersonaRetired:              "{persona} bukan lagi asisten tersendiri. Mulai sekarang Aura yang menjawab chat ini.",
 		MessageWorkflowSucceeded:           "Selesai: " + WorkflowGoalPlaceholder,
 		MessageWorkflowFailed:              "Maaf, " + WorkflowGoalPlaceholder + " tidak bisa diselesaikan.",
 		MessageWorkflowCancelled:           WorkflowGoalPlaceholder + " dibatalkan.",

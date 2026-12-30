@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/modules/goals"
+	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/operation"
 	"github.com/anggasct/aura/internal/platform/operation/operationtest"
@@ -500,6 +501,10 @@ func TestPauseResumeSnapshotsContextAndCatalogRegistry(t *testing.T) {
 	}
 
 	cp := goals.NewContextProvider(svc)
+	worker, err := cp.TurnContext(t.Context(), &turn.TurnRequest{AgentID: auraagent.GeneralID, PrincipalClass: principal.ClassOwner, Origin: turn.OriginChild})
+	if err != nil || len(worker) != 0 {
+		t.Fatalf("General received goals: %+v, err = %v", worker, err)
+	}
 	if blocks, err := cp.TurnContext(ctx, &turn.TurnRequest{PrincipalClass: principal.ClassPublic}); err != nil || len(blocks) != 0 {
 		t.Fatalf("non-owner TurnContext = %+v, %v; want empty", blocks, err)
 	}

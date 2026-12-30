@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 
+	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/principal"
 )
 
@@ -82,6 +83,11 @@ func checkRunAs(spec *Spec, deps *ValidationDeps) error {
 	}
 	if err := checkDisplaySafe("run_as", spec.RunAs); err != nil {
 		return err
+	}
+	// General takes its tools from the coordinator, so a workflow running as it
+	// would not be held to Aura's limits.
+	if spec.RunAs == auraagent.GeneralID {
+		return codedError(ErrorCodeSpecInvalid, "run_as cannot be general: General is the built-in worker, name it on an agent step instead")
 	}
 	if deps.Agents == nil {
 		return codedError(ErrorCodeSpecInvalid, "run_as cannot be checked: no persona resolver is configured")

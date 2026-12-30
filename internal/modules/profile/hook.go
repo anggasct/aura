@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -26,7 +27,7 @@ func (m *Module) AfterTurn(ctx context.Context, req *turn.TurnRequest, events []
 	if m.extractor == nil || req == nil {
 		return nil
 	}
-	if req.PrincipalClass != principal.ClassOwner || !directOwnerOrigin(req.Origin) {
+	if req.PrincipalClass != principal.ClassOwner || req.AgentID == agent.GeneralID || !directOwnerOrigin(req.Origin) {
 		return nil
 	}
 	if m.learnChecker != nil && strings.TrimSpace(req.SessionID) != "" {

@@ -20,9 +20,10 @@ func (c *testBudgetCatalog) SpecialistsFor(coordinatorID string) []SpecialistInf
 }
 
 func (c *testBudgetCatalog) ResolveSpecialist(coordinatorID string, _ []string, preferID *string) (SpecialistInfo, error) {
-	for _, sp := range c.specialists[coordinatorID] {
-		if preferID != nil && sp.ID == *preferID {
-			return sp, nil
+	list := c.specialists[coordinatorID]
+	for i := range list {
+		if preferID != nil && list[i].ID == *preferID {
+			return list[i], nil
 		}
 	}
 	return SpecialistInfo{}, Errorf(ErrorCodeSpecialistDenied, "specialist not found")
@@ -30,9 +31,9 @@ func (c *testBudgetCatalog) ResolveSpecialist(coordinatorID string, _ []string, 
 
 func (c *testBudgetCatalog) Lookup(agentID string) (SpecialistInfo, bool) {
 	for _, list := range c.specialists {
-		for _, sp := range list {
-			if sp.ID == agentID {
-				return sp, true
+		for i := range list {
+			if list[i].ID == agentID {
+				return list[i], true
 			}
 		}
 	}

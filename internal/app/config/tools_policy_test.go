@@ -381,6 +381,23 @@ func TestPersonaActingRightsBiometricOnLowerClassification(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadEffective baseWithRestrictedEngineer: %v", err)
 	}
+	baseWithRestrictedGeneral, err := LoadEffective(&EffectiveOptions{
+		OverlayMap: map[string]any{
+			"agents": map[string]any{
+				"definitions": []any{
+					map[string]any{
+						"id":           "general",
+						"description":  "Restricted General",
+						"instructions": "Read only.",
+						"tools_policy": "none",
+					},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("LoadEffective baseWithRestrictedGeneral: %v", err)
+	}
 	baseWithRestrictedReviewer, err := LoadEffective(&EffectiveOptions{
 		OverlayMap: map[string]any{
 			"agents": map[string]any{
@@ -487,11 +504,19 @@ func TestPersonaActingRightsBiometricOnLowerClassification(t *testing.T) {
 		},
 		{
 			name: "deleting_restricted_builtin_override_requires_proof",
-			base: baseWithRestrictedEngineer,
+			base: baseWithRestrictedGeneral,
 			patch: map[string]any{
 				"agents": map[string]any{"definitions": []any{}},
 			},
 			wantBiometric: true,
+		},
+		{
+			name: "deleting_a_former_builtin_persona_needs_no_proof",
+			base: baseWithRestrictedEngineer,
+			patch: map[string]any{
+				"agents": map[string]any{"definitions": []any{}},
+			},
+			wantBiometric: false,
 		},
 		{
 			name: "deleting_readonly_reviewer_override_needs_no_proof",

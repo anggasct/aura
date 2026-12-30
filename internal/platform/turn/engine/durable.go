@@ -893,6 +893,7 @@ func (e *Engine) DriveTurn(ctx context.Context, inv durable.Invocation, desc *ru
 		return invalidArgument("durable turn drive requires an invocation")
 	}
 	req := turnRequestFromDescriptor(desc)
+	e.takeOverRetiredTask(req)
 	defer e.signalTurnWake(req.TurnID)
 	events, err := e.turnEvents(ctx, req)
 	if err != nil {

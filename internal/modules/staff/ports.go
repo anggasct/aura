@@ -14,6 +14,7 @@ type SpecialistInfo struct {
 	ID                  string   `json:"id"`
 	Name                string   `json:"name"`
 	Description         string   `json:"description"`
+	UseWhen             string   `json:"use_when,omitempty"`
 	RoutingTags         []string `json:"routing_tags"`
 	MemoryScope         string   `json:"memory_scope"`
 	Tools               []string `json:"tools"`

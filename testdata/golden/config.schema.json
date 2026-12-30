@@ -2108,6 +2108,17 @@
                 "x-aura-tier": 1,
                 "x-aura-widget": "text"
               },
+              "use_when": {
+                "type": "string",
+                "x-aura-biometric": "never",
+                "x-aura-group": "personas",
+                "x-aura-label": "Use When",
+                "x-aura-mesh-scope": "global",
+                "x-aura-reload": "hot",
+                "x-aura-reload-tier": "hot",
+                "x-aura-tier": 1,
+                "x-aura-widget": "text"
+              },
               "instructions": {
                 "type": "string",
                 "x-aura-biometric": "never",

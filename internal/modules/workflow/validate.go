@@ -372,6 +372,9 @@ func validateAgentExecutor(step *StepSpec, deps *ValidationDeps, field string) e
 	}
 	if deps.Agents != nil {
 		if _, err := deps.Agents.Resolve(nil, &agentID); err != nil {
+			if auraagent.IsRetiredBuiltinID(agentID) {
+				return codedError(ErrorCodePersonaMissing, field+" names "+fmt.Sprintf("%q", agentID)+", which no longer exists: choose another persona and approve the workflow again")
+			}
 			return codedError(ErrorCodeExecutorInvalid, field+" references unknown agent "+fmt.Sprintf("%q", agentID))
 		}
 	}

@@ -45,6 +45,11 @@ func (a *Adapter) handleEventCallback(ctx context.Context, cb *eventCallback) er
 	}
 	agentID := a.resolveAgentID(ev.User, ev.Channel)
 	threadTS := cmp.Or(ev.ThreadTS, ev.TS)
+	if router, ok := a.personaRouter.(switchedOffRouter); ok && router.SwitchedOff(agentID) {
+		a.sayUnavailable(ctx, ev.Channel, threadTS)
+		a.recordDrop(ctx, dropReasonPersonaRetired)
+		return nil
+	}
 	conversationKey := conversationScopeKey(ev.Channel, threadTS)
 	sessionID := runtimeingress.SessionKey(agentID, source, conversationKey)
 	principalID := slackPrincipalID(cb.TeamID, ev.User)
@@ -97,6 +102,24 @@ func (a *Adapter) handleEventCallback(ctx context.Context, cb *eventCallback) er
 		a.onAdmitted(ctx, principal.ClassOwner)
 	}
 	return nil
+}
+
+type switchedOffRouter interface {
+	SwitchedOff(id string) bool
+}
+
+// sayUnavailable answers a message for a persona that no longer ships, so the
+// owner is not left with silence. It never reaches another persona.
+func (a *Adapter) sayUnavailable(ctx context.Context, channel, threadTS string) {
+	token, ok := a.botToken()
+	if !ok {
+		return
+	}
+	if _, err := a.client.postMessage(ctx, token, &postMessageRequest{
+		Channel: channel, Text: auraagent.DefaultMessage(auraagent.MessageUnavailable), ThreadTS: threadTS,
+	}); err != nil {
+		a.logger.WarnContext(ctx, "unavailable reply failed", "component", "slack", "error", err)
+	}
 }
 
 func slackPrincipalID(teamID, userID string) string {

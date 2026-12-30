@@ -31,8 +31,8 @@ func TestAdministrationOperationsParity(t *testing.T) {
 			chatCmd string
 			want    string
 		}{
-			{opID: "agents.list", tool: "aura_agents_list", input: `{}`, chatCmd: "/agents list", want: "engineer"},
-			{opID: "agents.show", tool: "aura_agents_show", input: `{"id":"engineer"}`, chatCmd: "/agents show engineer", want: "engineer"},
+			{opID: "agents.list", tool: "aura_agents_list", input: `{}`, chatCmd: "/agents list", want: "general"},
+			{opID: "agents.show", tool: "aura_agents_show", input: `{"id":"general"}`, chatCmd: "/agents show general", want: "general"},
 			{opID: "bindings.explain", tool: "aura_bindings_explain", input: `{"channel":"discord","account":"office"}`, chatCmd: "/bindings explain --channel discord --account office", want: "main"},
 			{opID: "models.routes", tool: "aura_models_routes", input: `{}`, chatCmd: "/models routes", want: "primary"},
 			{opID: "models.circuits", tool: "aura_models_circuits", input: `{}`, chatCmd: "/models circuits", want: "primary"},

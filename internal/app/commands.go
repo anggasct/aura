@@ -225,7 +225,8 @@ type registryPersonaChecker struct {
 
 func (c registryPersonaChecker) Exists(personaID string) bool {
 	_, ok := c.registry.Lookup(personaID)
-	return ok
+	// General is a worker; nothing from outside may be bound to it.
+	return ok && personaID != auraagent.GeneralID
 }
 
 type turnStoreActivityReader struct {

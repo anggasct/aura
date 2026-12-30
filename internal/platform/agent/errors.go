@@ -12,6 +12,7 @@ const (
 	ErrorCodeUnknownTool       ErrorCode = "agent_unknown_tool"
 	ErrorCodeUnknownModelRoute ErrorCode = "agent_unknown_model_route"
 	ErrorCodeNotFound          ErrorCode = "agent_not_found"
+	ErrorCodeGeneralDisabled   ErrorCode = "agent_general_disabled"
 	ErrorCodeResolutionFailed  ErrorCode = "agent_resolution_failed"
 	ErrorCodeBindingInvalid    ErrorCode = "binding_invalid"
 	ErrorCodePersonaInvalid    ErrorCode = "persona_invalid"

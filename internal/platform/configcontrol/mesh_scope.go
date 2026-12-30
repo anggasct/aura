@@ -196,7 +196,7 @@ func validateGlobalAgentToolsPolicy(patch map[string]any) error {
 			continue
 		}
 		id, _ := defMap["id"].(string)
-		if auraagent.IsBuiltinID(id) {
+		if auraagent.IsBuiltinID(id) || auraagent.IsRetiredBuiltinID(id) {
 			continue
 		}
 		policy, _ := defMap["tools_policy"].(string)

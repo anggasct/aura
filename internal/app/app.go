@@ -616,6 +616,11 @@ func ConfigCheck(cmd *cobra.Command, gf *GlobalFlags) error {
 		return err
 	}
 	logConfigResult(cmd.Context(), logger, &result)
+	registry, err := buildAgentRegistry(result.Config)
+	if err != nil {
+		return err
+	}
+	logRetiredConfigRefs(cmd.Context(), result.Config, registry, logger)
 	label := "defaults"
 	if result.Path != "" {
 		label = filepath.Base(result.Path)
@@ -1942,6 +1947,8 @@ func (b *build) buildKernel(ctx context.Context) error {
 	b.speechService = speechService
 	if b.onServer() {
 		auraagent.LogPersonas(ctx, b.logger, registry)
+		logRetiredConfigRefs(ctx, b.cfg, registry, b.logger)
+		reconcileRetiredPersonas(ctx, b.db, registry, b.logger)
 		b.wiring, err = b.serverToolWiring(ctx)
 	} else {
 		b.wiring, err = b.chatToolWiring(ctx)

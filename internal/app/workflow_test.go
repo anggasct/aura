@@ -137,7 +137,7 @@ func TestWorkflowValidateRejectsInvalidFile(t *testing.T) {
 
 func TestValidateCommandRejectsAForbiddenAgentTool(t *testing.T) {
 	agentFile := func(tools string) string {
-		return "id: research\nversion: 1\ngoal: Research\nsteps:\n  - id: think\n    timeout: 1m\n    executor:\n      kind: agent\n      agent_id: researcher\n      prompt: Find it.\n      tools: " + tools + "\n"
+		return "id: research\nversion: 1\ngoal: Research\nsteps:\n  - id: think\n    timeout: 1m\n    executor:\n      kind: agent\n      agent_id: general\n      prompt: Find it.\n      tools: " + tools + "\n"
 	}
 	cases := []struct {
 		name     string

@@ -64,6 +64,17 @@ func (a *Adapter) personaDefinition(persona string) (auraagent.Definition, bool)
 	return a.router.Persona(persona)
 }
 
+type switchedOffRouter interface {
+	SwitchedOff(id string) bool
+}
+
+// switchedOffForOwner reports a binding of the owner's channel to a persona that
+// no longer ships, so the owner is told instead of getting silence.
+func (a *Adapter) switchedOffForOwner(persona string, class principal.Class) bool {
+	router, ok := a.router.(switchedOffRouter)
+	return ok && class == principal.ClassOwner && router.SwitchedOff(persona)
+}
+
 type servingPersonaRouter interface {
 	PersonaForClass(ctx context.Context, id string, class principal.Class) (auraagent.Definition, string, bool, error)
 }
