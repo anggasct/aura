@@ -1316,4 +1316,26 @@ describe('Inbox Needs you, Done, Rewind, and Shared Chat Card', () => {
     expect(onCountsChanged).toHaveBeenLastCalledWith(0, 0);
   });
 
+
+  it('keeps a load in flight when the parent re-renders with a new callback', async () => {
+    const answers: Array<(res: InboxListResponse) => void> = [];
+    const client = new AuraWorkspaceClient(
+      new MockRuntimeBridge(() => new Promise<InboxListResponse>((resolve) => answers.push(resolve))),
+    );
+    // A new function every time, as App passes while a reply is streaming.
+    const view = () => (
+      <InboxScreen client={client} activeTab="needs_you" onSelectTab={vi.fn()} onCountsChanged={() => {}} />
+    );
+    const { rerender } = render(view());
+    await waitFor(() => expect(answers).toHaveLength(1));
+    rerender(view());
+    rerender(view());
+
+    await act(async () => {
+      answers[0]({ view: 'needs', items: [makePermissionItem()], needs: 1, updates_unseen: 0 });
+    });
+
+    expect(screen.getByText('Allow editing readme file?')).toBeInTheDocument();
+    expect(answers).toHaveLength(1);
+  });
 });

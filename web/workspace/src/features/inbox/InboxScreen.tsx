@@ -241,7 +241,7 @@ export function InboxScreen({
         setUpdatesUnseen(res.updates_unseen ?? 0);
         setNeedsCursor(res.next_cursor || undefined);
         setUnavailableSources(res.unavailable || []);
-        onCountsChanged?.(res.needs ?? 0, res.updates_unseen ?? 0);
+        onCountsChangedRef.current?.(res.needs ?? 0, res.updates_unseen ?? 0);
       } catch (err) {
         if (request !== needsRequestRef.current) return;
         if (err instanceof AuraApiError && err.status === 403 && err.code === 'capability_denied') {
@@ -253,7 +253,7 @@ export function InboxScreen({
         if (request === needsRequestRef.current) setNeedsLoading(false);
       }
     },
-    [client, onCountsChanged, fallbackItems],
+    [client, fallbackItems],
   );
 
   useEffect(() => {
@@ -275,7 +275,7 @@ export function InboxScreen({
         setNeedsTotal(res.needs ?? 0);
         setUpdatesUnseen(res.updates_unseen ?? 0);
         setUnavailableSources(res.unavailable || []);
-        onCountsChanged?.(res.needs ?? 0, res.updates_unseen ?? 0);
+        onCountsChangedRef.current?.(res.needs ?? 0, res.updates_unseen ?? 0);
       } catch (err) {
         if (err instanceof AuraApiError && err.status === 403 && err.code === 'capability_denied') {
           setNoPermission(true);
@@ -286,7 +286,7 @@ export function InboxScreen({
         setDoneLoading(false);
       }
     },
-    [client, onCountsChanged, fallbackItems],
+    [client, fallbackItems],
   );
 
   useEffect(() => {
