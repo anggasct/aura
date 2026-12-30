@@ -3,12 +3,13 @@ package turnops
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/secret"
+	"github.com/anggasct/aura/internal/platform/turn"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
@@ -36,70 +37,52 @@ func MarkdownTranscript(ctx context.Context, db *sql.DB, vault *secret.Vault, se
 	if ownerID == "" || sess.OwnerID != ownerID {
 		return MarkdownResult{}, fault.New(turnstore.ErrorCodePolicyDenied, "session access denied")
 	}
-	events, err := svc.ListEvents(ctx, sessionID, 0, DefaultMaxEvents+1)
+	page, err := turnstore.NewTurnStore(db).ListEventsPage(ctx, turnstore.ListEventsFilter{SessionID: sessionID, Tail: true, Limit: DefaultMaxEvents})
 	if err != nil {
 		return MarkdownResult{}, err
 	}
-	result := MarkdownResult{Title: RedactSummary(sess.Title, vault, 0)}
-	if len(events) > DefaultMaxEvents {
-		events, result.Truncated = events[:DefaultMaxEvents], true
-	}
+	result := MarkdownResult{Title: RedactSummary(sess.Title, vault, 0), Truncated: page.HasMoreBefore}
 	title := result.Title
 	if title == "" {
 		title = "Chat"
 	}
+	blocks, cut := newestBlocks(page.Events, vault, int(DefaultMaxTranscriptBytes))
+	result.Truncated = result.Truncated || cut
 	var out strings.Builder
 	out.WriteString("# " + title + "\n")
-	for i := range events {
-		if events[i].Kind != turnstore.EventKindMessage {
-			continue
-		}
-		speaker, text := saidText(events[i].Payload)
-		if text == "" {
-			continue
-		}
-		block := "\n**" + speaker + "** · " + events[i].CreatedAt.UTC().Format("2006-01-02 15:04 MST") + "\n\n" + RedactText(text, vault) + "\n"
-		if int64(out.Len()+len(block)) > int64(DefaultMaxTranscriptBytes) {
-			result.Truncated = true
-			break
-		}
+	if result.Truncated {
+		out.WriteString("\n_Older messages of this chat are not in this file._\n")
+	}
+	for _, block := range blocks {
 		out.WriteString(block)
 	}
 	result.Markdown = out.String()
 	return result, nil
 }
 
-func saidText(payload json.RawMessage) (speaker, text string) {
-	var envelope struct {
-		Content *struct {
-			Role  string `json:"role"`
-			Parts []struct {
-				Text    string `json:"text"`
-				Thought bool   `json:"thought"`
-			} `json:"parts"`
-		} `json:"content"`
-		Partial bool            `json:"partial"`
-		Wakeup  json.RawMessage `json:"wakeup"`
-	}
-	if err := json.Unmarshal(payload, &envelope); err != nil {
-		return "", ""
-	}
-	if envelope.Content == nil || envelope.Partial || len(envelope.Wakeup) > 0 && string(envelope.Wakeup) != "null" {
-		return "", ""
-	}
-	switch envelope.Content.Role {
-	case "user":
-		speaker = "You"
-	case "model":
-		speaker = "Aura"
-	default:
-		return "", ""
-	}
-	var said strings.Builder
-	for _, part := range envelope.Content.Parts {
-		if !part.Thought {
-			said.WriteString(part.Text)
+// newestBlocks renders the messages of events, oldest first, keeping the newest
+// ones that fit in limit bytes. cut reports that older ones did not fit.
+func newestBlocks(events []turn.Event, vault *secret.Vault, limit int) (blocks []string, cut bool) {
+	size := 0
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].Kind != turnstore.EventKindMessage {
+			continue
 		}
+		role, text := turnstore.SaidMessage(events[i].Payload)
+		if text == "" {
+			continue
+		}
+		speaker := "Aura"
+		if role == "user" {
+			speaker = "You"
+		}
+		block := "\n**" + speaker + "** · " + events[i].CreatedAt.UTC().Format("2006-01-02 15:04 MST") + "\n\n" + RedactText(text, vault) + "\n"
+		if size += len(block); size > limit {
+			cut = true
+			break
+		}
+		blocks = append(blocks, block)
 	}
-	return speaker, strings.TrimSpace(said.String())
+	slices.Reverse(blocks)
+	return blocks, cut
 }

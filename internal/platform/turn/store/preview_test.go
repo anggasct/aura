@@ -90,6 +90,7 @@ func TestListOwnerSessionsViews(t *testing.T) {
 		{"interactive", turnstore.ListSessionsFilter{View: "interactive"}, []string{"main/terminal/t", "main/app/a"}},
 		{"channels", turnstore.ListSessionsFilter{View: "channels"}, []string{"main/discord:home/dm:1", "main/telegram:bot/chat:1"}},
 		{"one channel", turnstore.ListSessionsFilter{View: "channels", Origin: "telegram"}, []string{"main/telegram:bot/chat:1"}},
+		{"one source", turnstore.ListSessionsFilter{View: "telegram"}, []string{"main/telegram:bot/chat:1"}},
 		{"background", turnstore.ListSessionsFilter{View: "background"}, []string{"child/c1", "cron:job", "ambient:escalate:1", "smarthome:escalate:1", "proactive:watch:1"}},
 		{"only ids", turnstore.ListSessionsFilter{OnlyIDs: []string{"main/app/a", "cron:job"}}, []string{"main/app/a"}},
 		{"no ids", turnstore.ListSessionsFilter{OnlyIDs: []string{}}, []string{}},
@@ -242,11 +243,34 @@ func TestSearchAcrossTenThousandSessions(t *testing.T) {
 	if !slices.Equal(got, []string{"main/app/17"}) {
 		t.Fatalf("got %v", got)
 	}
+	// The race detector slows the pure-Go SQLite engine about tenfold, on shared
+	// CI runners more than that: there the bound only catches a runaway query.
 	limit := 100 * time.Millisecond
 	if raceEnabled {
-		limit = time.Second
+		limit = 10 * time.Second
 	}
 	if elapsed > limit {
 		t.Errorf("search took %v, want at most %v", elapsed, limit)
+	}
+}
+
+func TestSaidMessageKeepsOnlyWhatWasSaid(t *testing.T) {
+	attached := "[attached file: notes (old).pdf (application/pdf, 12 bytes) artifact_id=art1]\n\n--- extracted_content ---\nTHE FILE BODY\n--- end_extracted_content ---"
+	parts := []map[string]any{
+		{"text": "look at this"},
+		{"text": turn.RenderUntrustedInput(turn.PartSourceAttachment, attached)},
+		{"text": turn.RenderUntrustedVoiceTranscript("", json.RawMessage(`{"artifact_id":"art2","duration_ms":900}`), "water the plants")},
+		{"text": turn.RenderUntrustedInput(turn.PartSourceInboxContext, "INTERNAL INBOX DETAIL")},
+		{"text": turn.RenderUntrustedRecall(&turn.UntrustedRecall{Summary: "OLD SESSION"})},
+		{"fileData": map[string]any{"fileUri": "artifact://art3", "mimeType": "image/png"}},
+	}
+	payload, err := json.Marshal(map[string]any{"content": map[string]any{"role": "user", "parts": parts}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	role, text := turnstore.SaidMessage(payload)
+	want := "look at this\n\nAttached file: notes (old).pdf\n\nwater the plants\n\nAttached image"
+	if role != "user" || text != want {
+		t.Errorf("SaidMessage = %q, %q; want %q", role, text, want)
 	}
 }

@@ -109,7 +109,7 @@ func TestHomeNeedsAndFinished(t *testing.T) {
 		return appchannel.InboxItem{ID: id, Kind: "update", CreatedAt: at, Update: &appchannel.InboxUpdateDetail{Unseen: unseen}}
 	}
 	inboxStub := homeInboxStub{views: map[string]appchannel.InboxListResponse{
-		"needs": {Needs: 2, Items: []appchannel.InboxItem{{ID: "a", Kind: "permission", Title: "Send?", Subtitle: "to Sam"}, {ID: "b", Kind: "automation"}}},
+		"needs": {Needs: 3, Items: []appchannel.InboxItem{{ID: "a", Kind: "permission", Title: "Send?", Subtitle: "to Sam"}, {ID: "b", Kind: "automation"}, {ID: "c", Kind: "automation"}}},
 		"updates": {Items: []appchannel.InboxItem{
 			update("new", true, now.Add(-48*time.Hour)), update("seen-today", false, now), update("old", false, now.Add(-48*time.Hour)),
 		}},
@@ -117,10 +117,10 @@ func TestHomeNeedsAndFinished(t *testing.T) {
 	sources := &homeSources{inbox: inboxStub, cfg: &appconfig.Config{}}
 
 	part, err := sources.readNeeds(ctx, req)
-	if got := oneState(t, part, err); got != "problem:1 to fix" {
-		t.Errorf("automation to fix = %q", got)
+	if got := oneState(t, part, err); got != "problem:2 to fix" {
+		t.Errorf("automations to fix = %q", got)
 	}
-	if part.Needs.Count != 2 || part.Needs.First == nil || part.Needs.First.ID != "a" || part.Needs.First.Detail != "to Sam" {
+	if part.Needs.Count != 3 || part.Needs.First == nil || part.Needs.First.ID != "a" || part.Needs.First.Detail != "to Sam" {
 		t.Errorf("needs = %+v", part.Needs)
 	}
 	part, err = sources.readFinished(ctx, req)
@@ -170,5 +170,17 @@ func TestHomeNextBriefTime(t *testing.T) {
 	}
 	if _, ok := nextClockTime(now, loc, ""); ok {
 		t.Error("an unset time has a next moment")
+	}
+}
+
+func TestHomeMemoryFollowsItsSetting(t *testing.T) {
+	cfg := &appconfig.Config{}
+	sources := &homeSources{cfg: cfg, memory: true}
+	if got, _ := sources.featureAvailability("memory"); got != appchannel.HomeFeatureDisabled {
+		t.Errorf("memory turned off = %q", got)
+	}
+	cfg.Memory.Enabled = true
+	if got, _ := sources.featureAvailability("memory"); got != appchannel.HomeFeatureEnabled {
+		t.Errorf("memory turned on = %q", got)
 	}
 }

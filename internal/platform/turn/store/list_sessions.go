@@ -128,6 +128,18 @@ func decodeSessionListCursor(cursor, sort string) (sessionListCursor, error) {
 	return c, nil
 }
 
+// knownOrigin reports whether value names one source of chats, such as
+// "telegram" or "telegram:123".
+func knownOrigin(value string) bool {
+	name, _, _ := strings.Cut(value, ":")
+	switch name {
+	case "app", "web", "terminal", "discord", "telegram", "slack", "whatsapp", "matrix", "email":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter *ListSessionsFilter) (ListSessionsPage, error) {
 	if s == nil || s.db == nil {
 		return ListSessionsPage{}, errNilArgument("db")
@@ -146,7 +158,7 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter *ListSessionsF
 	search := strings.TrimSpace(filter.Query)
 	if search != "" {
 		if n := utf8.RuneCountInString(search); n < MinSessionQueryRunes || n > maxSessionQueryRunes {
-			return ListSessionsPage{}, fault.New(ErrorCodeInvalidArgument, "q must be between 2 and 200 characters")
+			return ListSessionsPage{}, fault.New(ErrorCodeInvalidArgument, fmt.Sprintf("q must be between %d and %d characters", MinSessionQueryRunes, maxSessionQueryRunes))
 		}
 	}
 	if limit == 0 {
@@ -185,7 +197,12 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter *ListSessionsF
 	case SessionViewBackground:
 		conds = append(conds, backgroundSessionPredicate)
 	default:
-		return ListSessionsPage{}, fault.New(ErrorCodeInvalidArgument, "origins must be all, interactive, channels or background")
+		view := strings.TrimSpace(filter.View)
+		if !knownOrigin(view) {
+			return ListSessionsPage{}, fault.New(ErrorCodeInvalidArgument, "origins must be all, interactive, channels, background or the name of one source")
+		}
+		conds = append(conds, "NOT "+backgroundSessionPredicate)
+		channel = view
 	}
 	if search != "" {
 		pattern := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(search) + "%"

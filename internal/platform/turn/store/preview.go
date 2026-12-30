@@ -3,9 +3,9 @@ package turnstore
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -17,6 +17,7 @@ import (
 const (
 	sessionPreviewRunes    = 512
 	previewBackfillEvents  = 50
+	previewBackfillBatch   = 200
 	previewBackfillSelects = `
 		SELECT s.id FROM session s
 		WHERE s.preview = ''
@@ -24,37 +25,10 @@ const (
 )
 
 // sessionPreview returns the text of a stored message as chat search sees it:
-// what the owner or the assistant said, on one line, without credentials.
+// what was said, on one line, without credentials.
 func sessionPreview(payload []byte) string {
-	var decoded struct {
-		Content *struct {
-			Role  string `json:"role"`
-			Parts []struct {
-				Text    *string `json:"text"`
-				Thought bool    `json:"thought"`
-			} `json:"parts"`
-		} `json:"content"`
-		Partial bool            `json:"partial"`
-		Wakeup  json.RawMessage `json:"wakeup"`
-	}
-	if err := json.Unmarshal(payload, &decoded); err != nil {
-		return ""
-	}
-	if decoded.Content == nil || decoded.Partial || len(decoded.Wakeup) > 0 && string(decoded.Wakeup) != "null" {
-		return ""
-	}
-	if decoded.Content.Role != "user" && decoded.Content.Role != "model" {
-		return ""
-	}
-	var text strings.Builder
-	for _, part := range decoded.Content.Parts {
-		if part.Thought || part.Text == nil {
-			continue
-		}
-		text.WriteString(*part.Text)
-		text.WriteByte(' ')
-	}
-	line := strings.Join(strings.Fields(secret.RedactSensitive(text.String(), nil)), " ")
+	_, text := SaidMessage(payload)
+	line := strings.Join(strings.Fields(secret.RedactSensitive(text, nil)), " ")
 	if utf8.RuneCountInString(line) > sessionPreviewRunes {
 		line = string([]rune(line)[:sessionPreviewRunes])
 	}
@@ -82,7 +56,8 @@ func touchSessionPreview(ctx context.Context, q sqlite.Querier, sessionID string
 }
 
 // BackfillSessionPreviews fills the preview and the last activity of sessions
-// that have messages and no preview yet. It is safe to run at every start.
+// that have messages and no preview yet. It is safe to run at every start and
+// while new messages arrive, and writes in short batches.
 func BackfillSessionPreviews(ctx context.Context, db *sql.DB) (int, error) {
 	if db == nil {
 		return 0, errNilArgument("db")
@@ -92,58 +67,72 @@ func BackfillSessionPreviews(ctx context.Context, db *sql.DB) (int, error) {
 		return 0, classify(fmt.Errorf("list sessions without preview: %w", err))
 	}
 	filled := 0
-	for _, id := range ids {
-		if err := ctx.Err(); err != nil {
-			return filled, err
-		}
-		ok, err := backfillSessionPreview(ctx, sqlite.Conn(ctx, db), id)
+	for batch := range slices.Chunk(ids, previewBackfillBatch) {
+		written := 0
+		err := sqlite.RunInImmediateTx(ctx, db, func(txCtx context.Context) error {
+			for _, id := range batch {
+				ok, err := backfillSessionPreview(txCtx, sqlite.Conn(txCtx, db), id)
+				if err != nil {
+					return err
+				}
+				if ok {
+					written++
+				}
+			}
+			return nil
+		})
 		if err != nil {
-			return filled, err
+			return filled, classify(fmt.Errorf("fill session previews: %w", err))
 		}
-		if ok {
-			filled++
-		}
+		filled += written
 	}
 	return filled, nil
 }
 
+// backfillSessionPreview fills one session from its newest message that has a
+// preview. A preview written meanwhile by a new message is kept.
 func backfillSessionPreview(ctx context.Context, q sqlite.Querier, sessionID string) (bool, error) {
-	payload, at, err := latestSaidPayload(ctx, q, sessionID)
+	preview, stamp, err := newestPreview(ctx, q, sessionID)
 	if err != nil {
-		return false, classify(fmt.Errorf("read messages of session %s: %w", sessionID, err))
+		return false, fmt.Errorf("read messages of session %s: %w", sessionID, err)
 	}
-	if payload == nil {
+	if preview == "" {
 		return false, nil
 	}
-	return true, touchSessionPreview(ctx, q, sessionID, payload, at)
+	res, err := q.ExecContext(ctx,
+		`UPDATE session SET preview = ?, updated_at = CASE WHEN ? > updated_at THEN ? ELSE updated_at END
+		 WHERE id = ? AND preview = ''`,
+		preview, stamp, stamp, sessionID,
+	)
+	if err != nil {
+		return false, fmt.Errorf("update session %s preview: %w", sessionID, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
-// latestSaidPayload returns the newest message of the session that has a
-// preview, or nil.
-func latestSaidPayload(ctx context.Context, q sqlite.Querier, sessionID string) (payload []byte, at time.Time, err error) {
+// newestPreview returns the preview of the session's newest message that has
+// one, and when it was written.
+func newestPreview(ctx context.Context, q sqlite.Querier, sessionID string) (preview, stamp string, err error) {
 	rows, err := q.QueryContext(ctx,
 		`SELECT payload_json, created_at FROM runtime_event
 		 WHERE session_id = ? AND kind = ? ORDER BY sequence DESC LIMIT ?`,
 		sessionID, EventKindMessage, previewBackfillEvents,
 	)
 	if err != nil {
-		return nil, at, err
+		return "", "", err
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
 	for rows.Next() {
 		var raw, created string
 		if err := rows.Scan(&raw, &created); err != nil {
-			return nil, at, err
+			return "", "", err
 		}
-		if sessionPreview([]byte(raw)) == "" {
-			continue
+		if text := sessionPreview([]byte(raw)); text != "" {
+			return text, created, nil
 		}
-		if parsed, parseErr := sqlite.ParseTime(created); parseErr == nil {
-			at = parsed
-		}
-		return []byte(raw), at, nil
 	}
-	return nil, at, rows.Err()
+	return "", "", rows.Err()
 }
 
 func stringColumn(ctx context.Context, q sqlite.Querier, query string, args ...any) (values []string, err error) {

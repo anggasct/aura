@@ -323,7 +323,10 @@ func appendEventCore(ctx context.Context, q sqlite.Querier, exec func(context.Co
 	if inserted, err := result.RowsAffected(); err != nil || inserted == 0 {
 		return err
 	}
-	return touchSessionPreview(ctx, q, e.SessionID, e.Payload, e.CreatedAt)
+	// The preview is derived from an event that is already written: failing here
+	// must not fail the turn, and the next message writes it again.
+	_ = touchSessionPreview(ctx, q, e.SessionID, e.Payload, e.CreatedAt)
+	return nil
 }
 
 func nullableJSON(raw json.RawMessage) any {

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/anggasct/aura/internal/platform/appdevice"
+	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 // SessionExport is a chat as a file the owner can keep. HasPrivateWork tells
@@ -29,6 +30,10 @@ func (h *Handler) handleSessionTranscript(w http.ResponseWriter, r *http.Request
 	}
 	if sessionID == "" {
 		writeAppError(w, http.StatusNotFound, ErrorCodeNotFound, "session endpoint not found")
+		return
+	}
+	if turn.IsReservedSessionID(sessionID) {
+		writeAppError(w, http.StatusForbidden, ErrorCodeForbidden, "internal session events cannot be accessed directly")
 		return
 	}
 	if format := strings.TrimSpace(r.URL.Query().Get("format")); format != "" && format != "markdown" {

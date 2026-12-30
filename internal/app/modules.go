@@ -44470,7 +44470,7 @@ func (s *homeSources) featureAvailability(id string) (availability, settingsPath
 	case "apps":
 		return when(s.apps, true), "/settings/tools_extensions"
 	case "memory":
-		return when(s.memory, true), "/settings/memory"
+		return when(s.memory, cfg.Memory.Enabled), "/settings/memory"
 	case "views":
 		return when(s.views != nil, true), "/settings/nodes"
 	case "devices":
@@ -44527,14 +44527,29 @@ func (s *homeSources) readNeeds(ctx context.Context, req appchannel.HomeRequest)
 		first := &list.Items[0]
 		part.Needs.First = &appchannel.HomeNeedsItem{ID: first.ID, Kind: first.Kind, Title: first.Title, Detail: homeDetail(first)}
 	}
-	for i := range list.Items {
-		if list.Items[i].Kind == inbox.KindAutomation {
-			part.States = append(part.States, appchannel.HomeFeatureState{ID: "automations", State: "1 to fix", Tone: appchannel.HomeToneProblem})
+	broken := 0
+	for page := 1; ; page++ {
+		for i := range list.Items {
+			if list.Items[i].Kind == inbox.KindAutomation {
+				broken++
+			}
+		}
+		if list.NextCursor == "" || page == homeNeedsPages {
 			break
 		}
+		list, err = s.inbox.Open(ctx, appchannel.InboxListRequest{OwnerID: req.OwnerID, View: inbox.ViewNeeds, Cursor: list.NextCursor})
+		if err != nil {
+			return part, fmt.Errorf("open more needs: %w", err)
+		}
+	}
+	if broken > 0 {
+		part.States = homeState("automations", strconv.Itoa(broken)+" to fix", appchannel.HomeToneProblem)
 	}
 	return part, nil
 }
+
+// homeNeedsPages bounds how far Home reads the Inbox to count what to fix.
+const homeNeedsPages = 10
 
 // readFinished shows what is unseen, or what finished today once all is seen.
 func (s *homeSources) readFinished(ctx context.Context, req appchannel.HomeRequest) (appchannel.HomePart, error) {
@@ -44624,6 +44639,11 @@ func (s *homeSources) readBrief(ctx context.Context, req appchannel.HomeRequest)
 		return part, nil
 	}
 	loc := s.location()
+	if state.Timezone != "" {
+		if zone, zoneErr := time.LoadLocation(state.Timezone); zoneErr == nil {
+			loc = zone
+		}
+	}
 	for _, brief := range []struct{ id, title, at string }{
 		{"brief:morning", "Morning brief", state.MorningBriefTime},
 		{"brief:evening", "Evening brief", state.EveningBriefTime},
