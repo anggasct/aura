@@ -183,4 +183,10 @@ func TestWatchDelayGrowsWithASlowCheck(t *testing.T) {
 	if got := watchDelay(5*time.Second, time.Second); got != watchBackoff*time.Second {
 		t.Fatalf("delay after a slow check = %v, want %v", got, watchBackoff*time.Second)
 	}
+	if got := watchDelay(5*time.Second, 10*time.Second); got != watchMaxDelay {
+		t.Fatalf("delay after a stalled check = %v, want the cap %v", got, watchMaxDelay)
+	}
+	if got := watchDelay(time.Hour, 10*time.Second); got != time.Hour {
+		t.Fatalf("delay = %v, want the longer interval kept", got)
+	}
 }

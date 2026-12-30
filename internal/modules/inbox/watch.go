@@ -18,6 +18,8 @@ const (
 	// A check that grows slow with history waits this many times its own
 	// duration, so watching never takes more than a twentieth of the time.
 	watchBackoff = 20
+	// Caps that wait, so one stalled check does not delay the next by minutes.
+	watchMaxDelay = 30 * time.Second
 
 	// Not source names a module would pick, so they cannot collide with one.
 	watchUpdatesKey  = "\x00updates"
@@ -83,7 +85,7 @@ func (s *Service) Watch(ctx context.Context, ownerID string, interval time.Durat
 }
 
 func watchDelay(interval, took time.Duration) time.Duration {
-	return max(interval, watchBackoff*took)
+	return max(interval, min(watchBackoff*took, watchMaxDelay))
 }
 
 // MarkAnnounced records the current Inbox as already known to subscribers, so a
