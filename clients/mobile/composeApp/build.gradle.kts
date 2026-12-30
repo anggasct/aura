@@ -285,3 +285,11 @@ tasks.matching { it.name == "testPlayStoreDebugUnitTest" }.configureEach {
 tasks.matching { it.name == "testDirectFossDebugUnitTest" }.configureEach {
     dependsOn("processDirectFossDebugManifest")
 }
+
+// The console otherwise shows only the first frame of a failed test, which says
+// nothing about where a cancelled coroutine was.
+tasks.withType<Test>().configureEach {
+    testLogging {
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
+}

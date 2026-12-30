@@ -135,7 +135,9 @@ func TestObserver_RetryFallbackAndRateDelay(t *testing.T) {
 	fixture := newRunnerFixtureWithPolicy(policy, []sendScript{{outcome: SendOutcome{IntentID: "intent-bad"}}})
 	fixture.runner.observer = recorder.observe
 	now := time.Now().UTC()
-	if _, err := fixture.store.ClaimDispatchSlot(t.Context(), "default", now.Add(time.Hour), time.Minute); err != nil {
+	// One dispatch gap of waiting: waitBroadcastState moves the clock a second
+	// per step, so a longer wait does not fit its deadline on a busy machine.
+	if _, err := fixture.store.ClaimDispatchSlot(t.Context(), "default", now, time.Minute); err != nil {
 		t.Fatalf("pre-claim: %v", err)
 	}
 	seedRunItem(fixture, "bcst-1", StateScheduled, now)
