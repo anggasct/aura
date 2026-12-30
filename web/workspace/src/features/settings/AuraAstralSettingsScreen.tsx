@@ -257,15 +257,31 @@ export function AuraAstralSettingsScreen({
     }
   }, [configuredDefaultMode, modeDirty]);
 
-  useEffect(() => {
-    if (!groundingDirty) {
-      setGroundingPreset(configuredPreset);
-      setLocalEndpointURL(configuredEndpoint || 'http://127.0.0.1:11434/v1');
-      setLocalModel(configuredModel);
-      setLocalAPIKeyRef(configuredKeyRef);
-      setAllowLANLocalHTTP(configuredAllowLAN);
-    }
-  }, [configuredAllowLAN, configuredEndpoint, configuredKeyRef, configuredModel, configuredPreset, groundingDirty]);
+  const showConfiguredGrounding = useCallback(() => {
+    setGroundingPreset(configuredPreset);
+    setLocalEndpointURL(configuredEndpoint || 'http://127.0.0.1:11434/v1');
+    setLocalModel(configuredModel);
+    setLocalAPIKeyRef(configuredKeyRef);
+    setAllowLANLocalHTTP(configuredAllowLAN);
+  }, [configuredAllowLAN, configuredEndpoint, configuredKeyRef, configuredModel, configuredPreset]);
+
+  // Follow the config each time it is read, unless the owner has unsaved edits.
+  // Saving alone must not: when a restart is pending the config here is still the
+  // old one, and the form would jump back to it. Done while rendering, so no click
+  // can land between a new config and the form showing it.
+  const configRead = JSON.stringify([
+    doc?.active_revision,
+    configuredPreset,
+    configuredEndpoint,
+    configuredModel,
+    configuredKeyRef,
+    configuredAllowLAN,
+  ]);
+  const [shownConfigRead, setShownConfigRead] = useState(configRead);
+  if (configRead !== shownConfigRead) {
+    setShownConfigRead(configRead);
+    if (!groundingDirty) showConfiguredGrounding();
+  }
 
   useEffect(() => {
     let active = true;
@@ -509,6 +525,7 @@ export function AuraAstralSettingsScreen({
   const handleSwitchToCloudLive = () => {
     const needsSave = configuredPreset !== 'cloud_live';
     setGroundingDirty(needsSave);
+    if (!needsSave) showConfiguredGrounding();
     setGroundingPreset('cloud_live');
     setProbeError(null);
     setProbeLatencyMS(null);
@@ -1005,6 +1022,8 @@ export function AuraAstralSettingsScreen({
                 aria-pressed={active}
                 onClick={() => {
                   setGroundingDirty(preset.id !== configuredPreset);
+                  // Back to the saved preset: drop the edits made since.
+                  if (preset.id === configuredPreset) showConfiguredGrounding();
                   setGroundingPreset(preset.id);
                   setProbeError(null);
                   setSwitchedToCloudNotice(false);

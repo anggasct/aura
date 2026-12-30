@@ -789,6 +789,15 @@ describe('Aura Astral Overlay HUD & End-User Onboarding', () => {
       },
     });
 
+    // The request has only arrived. Until the screen has finished saving, the
+    // passkey dialog is still open and the form is about to reload its values.
+    await screen.findByText('Visual grounding settings saved.');
+    expect(screen.queryByTestId('trusted-passkey-modal')).not.toBeInTheDocument();
+    // Aura is restarting and the config is not read again yet: the form keeps
+    // showing what was just saved instead of the value from before.
+    await act(async () => {});
+    expect(screen.getByTestId('astral-grounding-preset-hybrid_turbo')).toHaveAttribute('aria-pressed', 'true');
+
     failProbe = true;
     fireEvent.click(screen.getByTestId('astral-grounding-preset-local_only'));
     fireEvent.click(screen.getByRole('button', { name: 'Test & Discover Models' }));
