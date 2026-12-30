@@ -449,6 +449,10 @@ func (s *ControlService) Apply(ctx context.Context, dev *appdevice.Device, req a
 	return res, nil
 }
 
+// commitAttempts bounds how often a save is planned again after another writer
+// moved the active revision.
+const commitAttempts = 3
+
 func (s *ControlService) applyPatchLocked(
 	ctx context.Context,
 	dev *appdevice.Device,
@@ -629,8 +633,16 @@ func (s *ControlService) applyPatchLocked(
 		afterEff = plan.ResultEffective
 		return nil
 	}
-	if err := planAndCommit(); err != nil {
-		return nil, err
+	// Some writers commit without s.mu. Planning again rebases an apply on their
+	// revision; undo, rollback and import still end in the conflict.
+	for attempt := 1; ; attempt++ {
+		err := planAndCommit()
+		if err == nil {
+			break
+		}
+		if attempt == commitAttempts || !fault.HasCode(err, configcontrol.ErrorCodeRevisionConflict) {
+			return nil, err
+		}
 	}
 
 	var reloaded []string

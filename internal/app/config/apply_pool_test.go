@@ -2,9 +2,11 @@ package config
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +23,79 @@ import (
 // every other connection waits for the write lock, so one connection is enough
 // to show it.
 func TestApplyReadsVaultSecretsWithoutHoldingAConnection(t *testing.T) {
+	ctx := t.Context()
+	var (
+		lookups   int
+		lookupErr error
+	)
+	svc, _ := newVaultControlService(t, func(db *sql.DB) {
+		lookups++
+		lookupCtx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		var one int
+		if err := db.QueryRowContext(lookupCtx, "SELECT 1").Scan(&one); err != nil {
+			lookupErr = errors.Join(lookupErr, err)
+		}
+	})
+
+	res, err := svc.Apply(ctx, nil, appchannel.ConfigApplyRequest{
+		Patch:  map[string]any{"logging": map[string]any{"level": "debug"}},
+		Reason: "one connection",
+	})
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if res.ActiveRevision != 1 {
+		t.Fatalf("ActiveRevision = %d, want 1", res.ActiveRevision)
+	}
+	if lookups == 0 {
+		t.Fatal("the save read no vault secret, so this test shows nothing")
+	}
+	if lookupErr != nil {
+		t.Fatalf("vault lookup while saving: %v", lookupErr)
+	}
+}
+
+func TestApplyRebasesOnARevisionCommittedWhileItPlanned(t *testing.T) {
+	ctx := t.Context()
+	var (
+		store     *configcontrol.Store
+		svc       *ControlService
+		other     sync.Once
+		commitErr error
+	)
+	svc, store = newVaultControlService(t, func(*sql.DB) {
+		other.Do(func() {
+			_, _, commitErr = store.CommitRevision(ctx, &configcontrol.CommitRequest{
+				MeshScope:        configcontrol.MeshScopeGlobal,
+				PatchJSON:        `{"logging":{"format":"json"}}`,
+				SnapshotJSON:     `{"logging":{"format":"json"}}`,
+				TierApplied:      1,
+				Reason:           "another writer",
+				ActorPrincipalID: "owner",
+			})
+		})
+	})
+
+	res, err := svc.Apply(ctx, nil, appchannel.ConfigApplyRequest{
+		Patch:  map[string]any{"logging": map[string]any{"level": "debug"}},
+		Reason: "planned twice",
+	})
+	if commitErr != nil {
+		t.Fatalf("the other writer: %v", commitErr)
+	}
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if res.ActiveRevision != 2 || !res.AutoRebased {
+		t.Fatalf("ActiveRevision = %d, AutoRebased = %t; want 2, true", res.ActiveRevision, res.AutoRebased)
+	}
+}
+
+// newVaultControlService serves a configuration whose saves read a vault secret,
+// over a pool of one connection. onLookup runs at each read.
+func newVaultControlService(t *testing.T, onLookup func(*sql.DB)) (*ControlService, *configcontrol.Store) {
+	t.Helper()
 	ctx := t.Context()
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
@@ -53,15 +128,8 @@ agents:
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	var lookupErr error
 	t.Cleanup(secret.RegisterVaultResolver(func(string) (string, error) {
-		lookupCtx, cancel := context.WithTimeout(ctx, time.Second)
-		defer cancel()
-		var one int
-		if err := db.QueryRowContext(lookupCtx, "SELECT 1").Scan(&one); err != nil {
-			lookupErr = errors.Join(lookupErr, err)
-			return "", err
-		}
+		onLookup(db)
 		return "provider-key-value", nil
 	}))
 
@@ -73,18 +141,5 @@ agents:
 	if err != nil {
 		t.Fatalf("NewControlService: %v", err)
 	}
-
-	res, err := svc.Apply(ctx, nil, appchannel.ConfigApplyRequest{
-		Patch:  map[string]any{"logging": map[string]any{"level": "debug"}},
-		Reason: "one connection",
-	})
-	if err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-	if res.ActiveRevision != 1 {
-		t.Fatalf("ActiveRevision = %d, want 1", res.ActiveRevision)
-	}
-	if lookupErr != nil {
-		t.Fatalf("vault lookup while saving: %v", lookupErr)
-	}
+	return svc, store
 }
