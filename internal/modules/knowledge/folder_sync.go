@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -176,7 +177,15 @@ func (s *Service) RemoveFolder(ctx context.Context, collection, folderID string)
 	return outcome, nil
 }
 
+// syncingFolders counts the folders being read now, by any service.
+var syncingFolders atomic.Int32
+
+// Syncing reports whether a folder is being read now.
+func Syncing() bool { return syncingFolders.Load() > 0 }
+
 func (s *Service) SyncFolder(ctx context.Context, folder *FolderRecord) (FolderSyncResult, error) {
+	syncingFolders.Add(1)
+	defer syncingFolders.Add(-1)
 	if folder == nil {
 		return FolderSyncResult{}, Errorf(ErrorCodeInvalidArgument, "folder must not be nil")
 	}

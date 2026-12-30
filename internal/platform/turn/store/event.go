@@ -56,7 +56,7 @@ func (s *sqliteEventStore) AppendBatch(ctx context.Context, events []turn.Event)
 		defer func() { _ = stmt.Close() }()
 
 		for i := range events {
-			if err := appendEventCore(ctx, stmt.ExecContext, &events[i]); err != nil {
+			if err := appendEventCore(ctx, sqlite.Conn(ctx, s.db), stmt.ExecContext, &events[i]); err != nil {
 				return err
 			}
 		}
@@ -260,12 +260,12 @@ func schemaVersionToDB(version uint16) (int64, error) {
 }
 
 func appendEvent(ctx context.Context, q sqlite.Querier, e *turn.Event) error {
-	return appendEventCore(ctx, func(ctx context.Context, args ...any) (sql.Result, error) {
+	return appendEventCore(ctx, q, func(ctx context.Context, args ...any) (sql.Result, error) {
 		return q.ExecContext(ctx, insertRuntimeEventSQL, args...)
 	}, e)
 }
 
-func appendEventCore(ctx context.Context, exec func(context.Context, ...any) (sql.Result, error), e *turn.Event) error {
+func appendEventCore(ctx context.Context, q sqlite.Querier, exec func(context.Context, ...any) (sql.Result, error), e *turn.Event) error {
 	if !json.Valid(e.Payload) {
 		return fault.New(
 			ErrorCodeEventPayloadInvalid,
@@ -292,7 +292,7 @@ func appendEventCore(ctx context.Context, exec func(context.Context, ...any) (sq
 	if err != nil {
 		return err
 	}
-	_, err = exec(ctx,
+	result, err := exec(ctx,
 		e.ID, e.SessionID, sequence, e.TurnID, e.InvocationID, e.Branch, e.Author, e.Kind,
 		schemaVersion, string(e.Payload), nullableJSON(e.ProviderUsage), sqlite.FormatTime(e.CreatedAt),
 	)
@@ -317,7 +317,13 @@ func appendEventCore(ctx context.Context, exec func(context.Context, ...any) (sq
 		}
 		return classify(fmt.Errorf("append event %s: %w", e.ID, err))
 	}
-	return nil
+	if e.Kind != EventKindMessage {
+		return nil
+	}
+	if inserted, err := result.RowsAffected(); err != nil || inserted == 0 {
+		return err
+	}
+	return touchSessionPreview(ctx, q, e.SessionID, e.Payload, e.CreatedAt)
 }
 
 func nullableJSON(raw json.RawMessage) any {

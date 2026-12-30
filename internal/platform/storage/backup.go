@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -218,7 +219,15 @@ func Backup(ctx context.Context, db *sql.DB, destDir string) (BackupManifest, er
 	})
 }
 
+// runningBackups counts the backups being written now, whoever started them.
+var runningBackups atomic.Int32
+
+// BackupRunning reports whether a backup is being written.
+func BackupRunning() bool { return runningBackups.Load() > 0 }
+
 func BackupV2(ctx context.Context, db *sql.DB, destDir string, opts *BackupOptions) (BackupManifest, error) {
+	runningBackups.Add(1)
+	defer runningBackups.Add(-1)
 	if db == nil {
 		return BackupManifest{}, errNilArgument("database handle")
 	}

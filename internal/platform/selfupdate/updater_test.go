@@ -581,9 +581,15 @@ func TestUpdaterCheckETagCacheAndRefreshThrottle(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 
+	if _, ok := updater.CachedStatus(); ok || relReqs.Load() != 0 {
+		t.Fatalf("CachedStatus before any check = %v, %d requests", ok, relReqs.Load())
+	}
 	res1, err := updater.Check(t.Context(), &selfupdate.CheckRequest{Channel: selfupdate.ChannelStable})
 	if err != nil {
 		t.Fatalf("first Check: %v", err)
+	}
+	if cached, ok := updater.CachedStatus(); !ok || !cached.UpdateAvailable || relReqs.Load() != 1 {
+		t.Fatalf("CachedStatus after a check = %+v, %v, %d requests", cached, ok, relReqs.Load())
 	}
 	if !res1.UpdateAvailable || !res1.SignatureValid || res1.SHA256 != sha256Hex(archive) {
 		t.Fatalf("unexpected first Check: %+v", res1)

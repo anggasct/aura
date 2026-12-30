@@ -760,6 +760,14 @@ func (m *JobManager) Check(ctx context.Context, req *CheckRequest) (CheckResult,
 	return m.updater.Check(ctx, req)
 }
 
+// CachedStatus is Updater.CachedStatus for the updater of the manager.
+func (m *JobManager) CachedStatus() (CheckResult, bool) {
+	if m == nil {
+		return CheckResult{}, false
+	}
+	return m.updater.CachedStatus()
+}
+
 func (m *JobManager) AvailableBackups(ctx context.Context) []BackupInfo {
 	if m == nil || m.updater == nil {
 		return nil

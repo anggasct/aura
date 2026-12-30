@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -1328,6 +1329,24 @@ func (e *Engine) SessionActivity(sessionID string) (activeTurnID string, queued 
 		queued++
 	}
 	return activeTurnID, queued
+}
+
+// ActiveSessionIDs names the sessions with a turn running or queued.
+func (e *Engine) ActiveSessionIDs() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	seen := make(map[string]struct{}, len(e.turns))
+	for _, t := range e.turns {
+		if t.running {
+			seen[t.req.SessionID] = struct{}{}
+		}
+	}
+	for sessionID, queued := range e.sessions {
+		if queued != nil && len(queued.queue) > 0 {
+			seen[sessionID] = struct{}{}
+		}
+	}
+	return slices.Sorted(maps.Keys(seen))
 }
 
 func (e *Engine) runningTurnLocked(sessionID string) *turnState {

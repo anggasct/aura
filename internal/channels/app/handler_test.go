@@ -777,3 +777,15 @@ func TestAppChannel_PairCancelExpiresRequestAndClosesCard(t *testing.T) {
 		t.Fatalf("status after cancel = %q, want expired", statusOut.State)
 	}
 }
+
+func (r *recordingTurns) ActiveSessionIDs(context.Context) ([]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var ids []string
+	for id, running := range r.active {
+		if running {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}

@@ -31,7 +31,7 @@ func FuzzEventPayload(f *testing.F) {
 			CreatedAt:     time.Now().UTC(),
 		}
 		exec := func(context.Context, ...any) (sql.Result, error) { return driver.RowsAffected(1), nil }
-		err := appendEventCore(context.Background(), exec, e)
+		err := appendEventCore(context.Background(), nil, exec, e)
 		if err != nil {
 			var storeErr *fault.Error[ErrorCode]
 			if !errors.As(err, &storeErr) {

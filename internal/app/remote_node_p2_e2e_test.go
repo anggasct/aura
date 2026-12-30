@@ -1176,3 +1176,5 @@ func TestOpenContainmentExecPromptAndFullAccessGate(t *testing.T) {
 		t.Fatal("expected open exec without decider or bypass to fail closed")
 	}
 }
+
+func (s *stubTurnSubmitter) ActiveSessionIDs(context.Context) ([]string, error) { return nil, nil }

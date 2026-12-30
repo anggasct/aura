@@ -1949,6 +1949,9 @@ func (b *build) buildKernel(ctx context.Context) error {
 		auraagent.LogPersonas(ctx, b.logger, registry)
 		logRetiredConfigRefs(ctx, b.cfg, registry, b.logger)
 		reconcileRetiredPersonas(ctx, b.db, registry, b.logger)
+		if _, err := turnstore.BackfillSessionPreviews(ctx, b.db); err != nil {
+			b.logger.WarnContext(ctx, "chat previews could not be filled in", "component", "turn", "error", err)
+		}
 		b.wiring, err = b.serverToolWiring(ctx)
 	} else {
 		b.wiring, err = b.chatToolWiring(ctx)

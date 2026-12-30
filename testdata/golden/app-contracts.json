@@ -21940,6 +21940,22 @@
       ]
     },
     {
+      "method": "GET",
+      "path": "/v1/app/home",
+      "auth": "owner_chat",
+      "response_fields": [
+        "as_of",
+        "features",
+        "finished",
+        "has_chats",
+        "needs",
+        "next",
+        "owner_name",
+        "suggestions",
+        "unavailable"
+      ]
+    },
+    {
       "method": "POST",
       "path": "/v1/app/home-alerts/:id/ack",
       "auth": "owner_approvals",
@@ -22240,6 +22256,14 @@
       "response_fields": [
         "id",
         "override_cleared"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/home/dismiss",
+      "auth": "owner_chat",
+      "request_fields": [
+        "suggestion"
       ]
     },
     {
@@ -24135,6 +24159,18 @@
     },
     {
       "method": "GET",
+      "path": "/v1/app/sessions/:session_id/transcript",
+      "auth": "owner_chat",
+      "response_fields": [
+        "has_private_work",
+        "markdown",
+        "session_id",
+        "title",
+        "truncated"
+      ]
+    },
+    {
+      "method": "GET",
       "path": "/v1/app/sessions/:session_id/turns/:turn_id/used",
       "auth": "owner_chat",
       "response_fields": [
@@ -25330,6 +25366,133 @@
       {
         "id": "settings",
         "label": "Settings"
+      }
+    ],
+    "destinations": [
+      {
+        "id": "home",
+        "label": "Home",
+        "description": "",
+        "path": "/",
+        "place": "menu",
+        "requires_any": []
+      },
+      {
+        "id": "inbox",
+        "label": "Inbox",
+        "description": "",
+        "path": "/inbox",
+        "place": "menu",
+        "requires_any": []
+      },
+      {
+        "id": "team",
+        "label": "Team",
+        "description": "Who is working, and your personas",
+        "path": "/team",
+        "place": "menu,features",
+        "requires_any": []
+      },
+      {
+        "id": "features",
+        "label": "All features",
+        "description": "",
+        "path": "/features",
+        "place": "menu",
+        "requires_any": []
+      },
+      {
+        "id": "automations",
+        "label": "Automations",
+        "description": "Things Aura does without being asked",
+        "path": "/automations",
+        "place": "features",
+        "requires_any": []
+      },
+      {
+        "id": "goals",
+        "label": "Goals",
+        "description": "Things Aura works on until they are done",
+        "path": "/goals",
+        "place": "features",
+        "requires_any": []
+      },
+      {
+        "id": "apps",
+        "label": "Apps",
+        "description": "Gmail, Calendar, GitHub, and more",
+        "path": "/apps",
+        "place": "features",
+        "requires_any": []
+      },
+      {
+        "id": "memory",
+        "label": "Memory",
+        "description": "What Aura knows, and your documents",
+        "path": "/memory",
+        "place": "features",
+        "requires_any": []
+      },
+      {
+        "id": "views",
+        "label": "Saved views",
+        "description": "Charts, tables, and forms Aura made",
+        "path": "/views",
+        "place": "features",
+        "requires_any": []
+      },
+      {
+        "id": "devices",
+        "label": "Devices",
+        "description": "Where Aura can work",
+        "path": "/devices",
+        "place": "features",
+        "requires_any": []
+      },
+      {
+        "id": "screen",
+        "label": "Screen control",
+        "description": "Aura clicks and types while you watch",
+        "path": "/screen-control",
+        "place": "features",
+        "requires_any": []
+      },
+      {
+        "id": "health",
+        "label": "Health",
+        "description": "Problems, updates, and backups",
+        "path": "/health",
+        "place": "features",
+        "requires_any": []
+      },
+      {
+        "id": "smart_home",
+        "label": "Smart home",
+        "description": "Lights, climate, and scenes",
+        "path": "/smart-home",
+        "place": "features",
+        "requires_any": [
+          "smarthome",
+          "ambient"
+        ]
+      },
+      {
+        "id": "meetings",
+        "label": "Meetings",
+        "description": "Notes and summaries of your talks",
+        "path": "/meetings",
+        "place": "features",
+        "requires_any": [
+          "meetings"
+        ]
+      },
+      {
+        "id": "settings",
+        "label": "Settings",
+        "description": "",
+        "path": "/settings",
+        "place": "footer",
+        "requires_any": []
       }
     ],
     "inbox_tabs": [
@@ -26893,6 +27056,7 @@
       "move_to_project",
       "rename",
       "fork",
+      "save_as_file",
       "delete"
     ],
     "tune_label": "Tune"

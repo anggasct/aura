@@ -358,6 +358,18 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 		},
 		{
 			Method:         http.MethodGet,
+			Path:           "/v1/app/home",
+			Auth:           "owner_chat",
+			ResponseFields: fieldsOf[homeResponse](),
+		},
+		{
+			Method:        http.MethodPost,
+			Path:          "/v1/app/home/dismiss",
+			Auth:          "owner_chat",
+			RequestFields: fieldsOf[homeDismissRequest](),
+		},
+		{
+			Method:         http.MethodGet,
 			Path:           "/v1/app/home-state",
 			Auth:           "owner_chat",
 			ResponseFields: fieldsOf[homeStateResponse](),
@@ -694,6 +706,12 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 			Path:           "/v1/app/projects/:project_id/folders/:folder_id",
 			Auth:           "owner_approvals",
 			ResponseFields: sortedFields("project"),
+		},
+		{
+			Method:         http.MethodGet,
+			Path:           "/v1/app/sessions/:session_id/transcript",
+			Auth:           "owner_chat",
+			ResponseFields: fieldsOf[SessionExport](),
 		},
 		{
 			Method:         http.MethodGet,

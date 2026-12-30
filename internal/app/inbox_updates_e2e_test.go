@@ -633,3 +633,5 @@ func TestAppInboxUpdatesReviewHardening(t *testing.T) {
 		t.Fatalf("isSessionTainted must fail closed (true) on DB error")
 	}
 }
+
+func (c *captureAppTurns) ActiveSessionIDs(context.Context) ([]string, error) { return nil, nil }

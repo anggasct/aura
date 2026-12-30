@@ -1007,3 +1007,5 @@ func TestAppAPIE2ECanvasFlow(t *testing.T) {
 		t.Fatalf("unexpected dismiss frame: %+v", dismissFrame)
 	}
 }
+
+func (s *e2eTurnSubmitter) ActiveSessionIDs(context.Context) ([]string, error) { return nil, nil }
