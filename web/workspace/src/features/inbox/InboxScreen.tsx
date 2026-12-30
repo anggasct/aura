@@ -130,6 +130,8 @@ export interface InboxScreenProps {
   disconnected?: boolean;
   liveNeedsCount?: number;
   liveUpdatesUnseen?: number;
+  /** Goes up each time the server says the Inbox changed: the open tab loads again. */
+  changeSeq?: number;
   externalDecidedElsewhere?: Record<string, string>;
   fallbackItems?: InboxItem[];
   onCountsChanged?: (needs: number, updatesUnseen?: number) => void;
@@ -149,6 +151,7 @@ export function InboxScreen({
   disconnected = false,
   liveNeedsCount,
   liveUpdatesUnseen,
+  changeSeq,
   externalDecidedElsewhere,
   fallbackItems,
   onCountsChanged,
@@ -394,7 +397,7 @@ export function InboxScreen({
     } else if (activeTab === 'updates') {
       void loadUpdates();
     }
-  }, [activeTab, singleItem, loadNeeds, loadDone, loadUpdates, loadSingleItem]);
+  }, [activeTab, singleItem, changeSeq, loadNeeds, loadDone, loadUpdates, loadSingleItem]);
 
   useEffect(() => {
     if (typeof liveNeedsCount === 'number' && !singleItem && activeTab === 'needs_you') {

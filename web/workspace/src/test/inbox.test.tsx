@@ -1338,4 +1338,44 @@ describe('Inbox Needs you, Done, Rewind, and Shared Chat Card', () => {
     expect(screen.getByText('Allow editing readme file?')).toBeInTheDocument();
     expect(answers).toHaveLength(1);
   });
+
+  it('reloads the open tab when the server says the Inbox changed without new counts', async () => {
+    window.history.replaceState({}, '', '/inbox/updates');
+    const update = (id: string, title: string): InboxItem =>
+      ({
+        id,
+        kind: 'update',
+        group: 'update',
+        status: 'open',
+        title,
+        summary: title,
+        created_at: '2026-12-26T09:00:00Z',
+        update: { kind: 'brief', text: title, unseen: false },
+      }) as InboxItem;
+    const updates = [update('upd_1', 'Your morning brief')];
+    const bridge = new MockRuntimeBridge((path) => {
+      if (path === '/v1/app/web/me') {
+        return { device_id: 'dev_web_1', owner_id: 'owner_1', platform: 'web', capabilities: ['chat', 'approvals'] };
+      }
+      if (path.startsWith('/v1/app/inbox')) {
+        const items = path.includes('view=updates') ? [...updates] : [];
+        return { view: path.includes('view=updates') ? 'updates' : 'needs', needs: 0, updates_unseen: 0, items };
+      }
+      if (path.startsWith('/v1/app/sessions')) return { sessions: [] };
+      if (path === '/v1/app/approvals') return { approvals: [] };
+      if (path === '/v1/app/clarifications') return { clarifications: [] };
+      return {};
+    });
+
+    render(<App initialClient={new AuraWorkspaceClient(bridge)} />);
+    expect((await screen.findAllByText('Your morning brief')).length).toBeGreaterThan(0);
+
+    updates.unshift(update('upd_2', 'Message from another agent'));
+    await bridge.subscribed;
+    act(() => {
+      bridge.emitFrame({ stream: 'system', type: 'inbox.changed', payload: { kind: 'update' } });
+    });
+
+    expect((await screen.findAllByText('Message from another agent')).length).toBeGreaterThan(0);
+  });
 });
