@@ -1058,6 +1058,17 @@ func TestDigestParentRecoversAfterCrashBetweenReleaseAndStart(t *testing.T) {
 				return false
 			}
 		})
+		// Stopping the host in the middle of the first parent's send would leave
+		// it unknown, which recovery rightly does not send again.
+		host.await("first digest parent delivered", func() bool {
+			for _, parent := range host.digestParents() {
+				state, ok := host.durableRunState(parent.ID)
+				if ok && state == string(durable.RunSucceeded) && host.itemState(parent.ID).State == StateSucceeded {
+					return true
+				}
+			}
+			return false
+		})
 		host.stopHost()
 		host.beforeStart = nil
 

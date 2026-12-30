@@ -969,11 +969,28 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 		}
 	}
 	r.RefreshContainment(ctx)
-	helloPayload, err := r.buildHelloPayload(ctx)
-	if err != nil {
-		return err
+	// Built and written under one lock, so that the last hello the server reads
+	// is the newest one. It is registered before the first send: a folder change
+	// that arrives meanwhile must reach the server too.
+	var helloMu sync.Mutex
+	sendHello := func(sCtx context.Context) error {
+		helloMu.Lock()
+		defer helloMu.Unlock()
+		payload, hErr := r.buildHelloPayload(sCtx)
+		if hErr != nil {
+			return hErr
+		}
+		return writeFrame(sCtx, "node.hello", payload)
 	}
-	if err := writeFrame(ctx, "node.hello", helloPayload); err != nil {
+	r.containmentMu.Lock()
+	r.sendHelloFn = sendHello
+	r.containmentMu.Unlock()
+	defer func() {
+		r.containmentMu.Lock()
+		r.sendHelloFn = nil
+		r.containmentMu.Unlock()
+	}()
+	if err := sendHello(ctx); err != nil {
 		return wrapErr(ErrorCodeNetworkFailed, "send node.hello", err)
 	}
 
@@ -984,21 +1001,6 @@ func (r *Runner) RunOnce(ctx context.Context) error {
 	}
 	connCtx, connCancel := context.WithCancel(ctx)
 	defer connCancel()
-
-	r.containmentMu.Lock()
-	r.sendHelloFn = func(sCtx context.Context) error {
-		payload, hErr := r.buildHelloPayload(sCtx)
-		if hErr != nil {
-			return hErr
-		}
-		return writeFrame(sCtx, "node.hello", payload)
-	}
-	r.containmentMu.Unlock()
-	defer func() {
-		r.containmentMu.Lock()
-		r.sendHelloFn = nil
-		r.containmentMu.Unlock()
-	}()
 
 	var wg sync.WaitGroup
 	wg.Add(1)

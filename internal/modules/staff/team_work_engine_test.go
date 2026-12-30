@@ -2217,15 +2217,16 @@ func TestSyncMessageWaiterLeaseCrashResumeAndLostRace(t *testing.T) {
 	tasks, _ := h.store.ListGroupTasks(ctx, resp.GroupID)
 	childID := tasks[0].ChildID
 
-	go func() {
-		time.Sleep(40 * time.Millisecond)
+	// Settle once Message is waiting: a worker that settled before the message
+	// reached it would start a new generation that nothing here settles.
+	h.backend.onSubscribe = sync.OnceFunc(func() {
 		h.backend.mu.Lock()
 		rec := h.backend.records[childID]
 		rec.Generation = 2
 		h.backend.records[childID] = rec
 		h.backend.mu.Unlock()
 		h.backend.settle(childID, "succeeded", "steered result", 15, 150, false)
-	}()
+	})
 
 	syncResp, err := h.svc.Message(ctx, &MessageRequest{
 		IdempotencyKey:  "sync-msg-key-1",
