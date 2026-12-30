@@ -40,7 +40,10 @@ export class MockRuntimeBridge implements RuntimeBridge {
   readonly sentFrames: Array<Omit<HubFrame, 'ws_seq' | 'hub_epoch'>> = [];
   readonly sentBinary: Uint8Array[] = [];
   listeners: RealtimeListeners | null = null;
-  private heldFrames: HubFrame[] = [];
+  private markSubscribed!: () => void;
+  readonly subscribed = new Promise<void>((resolve) => {
+    this.markSubscribed = resolve;
+  });
   pickWorkspaceFolder?: () => Promise<string | null>;
   listProfiles?: () => Promise<DesktopProfile[]>;
   upsertProfile?: (input: {
@@ -309,11 +312,8 @@ export class MockRuntimeBridge implements RuntimeBridge {
 
   connectRealtime(listeners: RealtimeListeners): RealtimeTransport {
     this.listeners = listeners;
+    this.markSubscribed();
     listeners.onStatusChange?.('connected');
-    const held = this.heldFrames.splice(0);
-    if (held.length > 0) {
-      queueMicrotask(() => held.forEach((frame) => this.emitFrame(frame)));
-    }
     return {
       sendFrame: (f) => {
         this.sentFrames.push(f);
@@ -326,12 +326,12 @@ export class MockRuntimeBridge implements RuntimeBridge {
     };
   }
 
-  // A screen can show loaded data before the app has subscribed. The server
-  // replays what a client missed, so a frame sent that early is kept, not lost.
+  // As on a first connection to the server, nothing is replayed: a test must
+  // await `subscribed` before its first frame, because loaded data can be on
+  // screen before the app's realtime effect has run.
   emitFrame(frame: HubFrame) {
     if (!this.listeners) {
-      this.heldFrames.push(frame);
-      return;
+      throw new Error(`${frame.type} sent before the app subscribed: await bridge.subscribed first`);
     }
     if (frame.type === 'sync.required') {
       this.listeners?.onSyncRequired?.(frame);

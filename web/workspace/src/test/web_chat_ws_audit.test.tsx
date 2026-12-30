@@ -1411,6 +1411,7 @@ describe('Web Chat, Live WS, Clarifications, Commands, Command Center & Talk Mod
       expect(screen.getByTestId('chat-attachment-image-art_opt_img')).toBeInTheDocument(),
     );
 
+    await bridge.subscribed;
     act(() => {
       bridge.emitFrame({
         ws_seq: 50,
@@ -1683,6 +1684,7 @@ describe('Web Chat, Live WS, Clarifications, Commands, Command Center & Talk Mod
         expect(screen.getByTestId('chat-attachment-chip-art_spoofed_png')).toBeInTheDocument(),
       );
 
+      await bridge.subscribed;
       act(() => {
         bridge.emitFrame({
           ws_seq: 90,

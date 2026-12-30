@@ -196,6 +196,7 @@ describe('Staff delegation wakeup notices and live Inbox clarifications', () => 
         },
       },
     };
+    await bridge.subscribed;
     act(() => {
       bridge.emitFrame(liveExecFrame);
     });

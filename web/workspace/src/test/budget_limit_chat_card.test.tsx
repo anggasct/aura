@@ -82,6 +82,7 @@ describe('Daily and monthly spending-limit chat cards', () => {
     render(<App initialClient={new AuraWorkspaceClient(bridge)} />);
     await waitFor(() => expect(screen.getByText('Summarize my notes')).toBeInTheDocument());
 
+    await bridge.subscribed;
     bridge.emitFrame({
       stream: 'chat',
       type: 'turn.failed',
