@@ -23,6 +23,8 @@ type turnMessagePayload struct {
 	Partial            bool             `json:"partial,omitempty"`
 	FinishReason       llm.FinishReason `json:"finishReason,omitempty"`
 	Wakeup             *turn.WakeupMeta `json:"wakeup,omitempty"`
+	// Automatic marks a message the server wrote in the owner's place.
+	Automatic bool `json:"automatic,omitempty"`
 }
 
 func eventWakeupMetadata(ev *llm.Event) *turn.WakeupMeta {
@@ -67,6 +69,7 @@ func RuntimeEventFromLLM(sessionID, turnID string, ev *llm.Event) (turn.Event, e
 		Partial:            ev.Partial,
 		FinishReason:       ev.FinishReason,
 		Wakeup:             eventWakeupMetadata(ev),
+		Automatic:          strings.HasPrefix(ev.ID, turn.StopFeedbackEventPrefix),
 	})
 	if err != nil {
 		return turn.Event{}, fmt.Errorf("marshal turn message event %s payload: %w", ev.ID, err)

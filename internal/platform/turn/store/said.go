@@ -3,12 +3,22 @@ package turnstore
 import (
 	"encoding/json"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
-var attachedFileLine = regexp.MustCompile(`^\[attached file: (.+) \([^()]*, \d+ bytes\) artifact_id=[^\]]*\]$`)
+// The lines channels write for a file: the app, documents kept as artifacts,
+// and Slack.
+var (
+	attachedFileLine   = regexp.MustCompile(`^\[attached file: (.+) \([^()]*, \d+ bytes\) artifact_id=[^\]]*\]$`)
+	referencedFileLine = regexp.MustCompile(`^\[attachment ("(?:[^"\\]|\\.)*") \S+ \d+ bytes artifact:[^\]]*\]$`)
+	describedFileLine  = regexp.MustCompile(`^\[attachment (.+) \([^()]*, \d+ bytes, ref=[^)]*\)\]$`)
+)
+
+const unnamedAttachmentLine = "Attached file"
 
 // SaidMessage returns who wrote a stored message, "user" or "model", and what
 // a person would recognise as said in it: context the server added is left out,
@@ -24,13 +34,14 @@ func SaidMessage(payload []byte) (role, text string) {
 				FileData json.RawMessage `json:"fileData"`
 			} `json:"parts"`
 		} `json:"content"`
-		Partial bool            `json:"partial"`
-		Wakeup  json.RawMessage `json:"wakeup"`
+		Partial   bool            `json:"partial"`
+		Wakeup    json.RawMessage `json:"wakeup"`
+		Automatic bool            `json:"automatic"`
 	}
 	if err := json.Unmarshal(payload, &decoded); err != nil {
 		return "", ""
 	}
-	if decoded.Content == nil || decoded.Partial || len(decoded.Wakeup) > 0 && string(decoded.Wakeup) != "null" {
+	if decoded.Content == nil || decoded.Partial || decoded.Automatic || len(decoded.Wakeup) > 0 && string(decoded.Wakeup) != "null" {
 		return "", ""
 	}
 	role = decoded.Content.Role
@@ -54,8 +65,24 @@ func SaidMessage(payload []byte) (role, text string) {
 	separator := "\n\n"
 	if role == "model" {
 		separator = ""
+	} else {
+		said = withoutRepeatedAttachments(said)
 	}
 	return role, strings.TrimSpace(strings.Join(said, separator))
+}
+
+// withoutRepeatedAttachments drops unnamed attachment lines that add nothing: a
+// file can reach the model as several parts.
+func withoutRepeatedAttachments(said []string) []string {
+	named := slices.ContainsFunc(said, func(line string) bool {
+		return strings.HasPrefix(line, unnamedAttachmentLine+": ")
+	})
+	if named {
+		return slices.DeleteFunc(said, func(line string) bool { return line == unnamedAttachmentLine })
+	}
+	return slices.CompactFunc(said, func(a, b string) bool {
+		return a == unnamedAttachmentLine && b == unnamedAttachmentLine
+	})
 }
 
 // ownerText is what one part of an owner message says. Parts the server wraps
@@ -85,7 +112,10 @@ func ownerText(part string) string {
 		}
 		return body
 	case turn.PartSourceAttachment:
-		return attachedName(body)
+		if name := attachedName(body); name != "" {
+			return name
+		}
+		return unnamedAttachmentLine
 	case turn.PartSourceRelayed:
 		if name := attachedName(body); name != "" {
 			return name
@@ -96,11 +126,19 @@ func ownerText(part string) string {
 	}
 }
 
+// attachedName returns how an attachment block names its file, or "".
 func attachedName(block string) string {
 	first, _, _ := strings.Cut(block, "\n")
-	match := attachedFileLine.FindStringSubmatch(strings.TrimSpace(first))
-	if match == nil {
-		return ""
+	first = strings.TrimSpace(first)
+	for _, line := range []*regexp.Regexp{attachedFileLine, describedFileLine} {
+		if match := line.FindStringSubmatch(first); match != nil {
+			return unnamedAttachmentLine + ": " + match[1]
+		}
 	}
-	return "Attached file: " + match[1]
+	if match := referencedFileLine.FindStringSubmatch(first); match != nil {
+		if name, err := strconv.Unquote(match[1]); err == nil {
+			return unnamedAttachmentLine + ": " + name
+		}
+	}
+	return ""
 }

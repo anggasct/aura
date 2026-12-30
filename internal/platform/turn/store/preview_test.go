@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anggasct/aura/internal/platform/llm"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/sqlite/sqlitetest"
@@ -272,5 +273,67 @@ func TestSaidMessageKeepsOnlyWhatWasSaid(t *testing.T) {
 	want := "look at this\n\nAttached file: notes (old).pdf\n\nwater the plants\n\nAttached image"
 	if role != "user" || text != want {
 		t.Errorf("SaidMessage = %q, %q; want %q", role, text, want)
+	}
+}
+
+func TestSaidMessageNamesFilesFromChatChannels(t *testing.T) {
+	cases := map[string]struct {
+		parts []string
+		want  string
+	}{
+		"kept document":  {[]string{`[attachment "r.pdf" application/pdf 12 bytes artifact:art1]`}, "Attached file: r.pdf"},
+		"slack":          {[]string{"[attachment plan v2.docx (application/msword, 9 bytes, ref=art2)]"}, "Attached file: plan v2.docx"},
+		"no name":        {[]string{"[attachment]", "[attachment]"}, "Attached file"},
+		"bare file name": {[]string{"holiday.zip"}, "Attached file"},
+		"named and not":  {[]string{`[attachment "r.pdf" application/pdf 12 bytes artifact:art1]`, "extracted words"}, "Attached file: r.pdf"},
+	}
+	for name, tc := range cases {
+		parts := make([]map[string]any, 0, len(tc.parts))
+		for _, part := range tc.parts {
+			parts = append(parts, map[string]any{"text": turn.RenderUntrustedInput(turn.PartSourceAttachment, part)})
+		}
+		payload, err := json.Marshal(map[string]any{"content": map[string]any{"role": "user", "parts": parts}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, text := turnstore.SaidMessage(payload); text != tc.want {
+			t.Errorf("%s: SaidMessage = %q, want %q", name, text, tc.want)
+		}
+	}
+}
+
+func TestSaidMessageSkipsStopHookFeedback(t *testing.T) {
+	event := llm.NewEvent("inv")
+	event.ID = turn.StopFeedbackEventPrefix + "1"
+	event.Author = "user"
+	event.Content = llm.NewContentFromText("tests still fail", llm.RoleUser)
+	stored, err := turnstore.RuntimeEventFromLLM("main/app/1", "turn", event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if role, text := turnstore.SaidMessage(stored.Payload); text != "" {
+		t.Errorf("SaidMessage = %q, %q; want nothing", role, text)
+	}
+}
+
+func TestOwnerHasChatsBeforeTheirPreviewIsFilled(t *testing.T) {
+	ctx := t.Context()
+	db := sqlitetest.OpenMigrated(t, turnstore.Schema())
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO session (id, owner_id, agent_id, origin, title, preview, created_at, updated_at)
+		VALUES ('main/app/1', ?, 'main', 'app', '', '', '2026-12-09T02:00:00Z', '2026-12-09T02:00:00Z')`, principal.OwnerID); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+	has, err := turnstore.OwnerHasChats(ctx, db, principal.OwnerID)
+	if err != nil || has {
+		t.Fatalf("empty chat: has = %t, %v", has, err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO runtime_event (id, session_id, sequence, turn_id, invocation_id, branch, author, kind, schema_version, payload_json, created_at)
+		VALUES ('e1', 'main/app/1', 1, '', '', '', 'user', ?, 1, '{}', '2026-12-09T02:00:00Z')`, turnstore.EventKindMessage); err != nil {
+		t.Fatalf("seed message: %v", err)
+	}
+	if has, err = turnstore.OwnerHasChats(ctx, db, principal.OwnerID); err != nil || !has {
+		t.Errorf("chat with a message: has = %t, %v", has, err)
 	}
 }

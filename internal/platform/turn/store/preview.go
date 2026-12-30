@@ -18,6 +18,7 @@ const (
 	sessionPreviewRunes    = 512
 	previewBackfillEvents  = 50
 	previewBackfillBatch   = 200
+	previewBackfillPause   = 50 * time.Millisecond
 	previewBackfillSelects = `
 		SELECT s.id FROM session s
 		WHERE s.preview = ''
@@ -57,7 +58,8 @@ func touchSessionPreview(ctx context.Context, q sqlite.Querier, sessionID string
 
 // BackfillSessionPreviews fills the preview and the last activity of sessions
 // that have messages and no preview yet. It is safe to run at every start and
-// while new messages arrive, and writes in short batches.
+// while new messages arrive: messages are read outside a transaction, and each
+// short write is followed by a pause so that turns get the write lock.
 func BackfillSessionPreviews(ctx context.Context, db *sql.DB) (int, error) {
 	if db == nil {
 		return 0, errNilArgument("db")
@@ -68,47 +70,67 @@ func BackfillSessionPreviews(ctx context.Context, db *sql.DB) (int, error) {
 	}
 	filled := 0
 	for batch := range slices.Chunk(ids, previewBackfillBatch) {
-		written := 0
-		err := sqlite.RunInImmediateTx(ctx, db, func(txCtx context.Context) error {
-			for _, id := range batch {
-				ok, err := backfillSessionPreview(txCtx, sqlite.Conn(txCtx, db), id)
-				if err != nil {
-					return err
-				}
-				if ok {
-					written++
-				}
-			}
-			return nil
-		})
+		previews, err := readSessionPreviews(ctx, sqlite.Conn(ctx, db), batch)
+		if err != nil {
+			return filled, classify(err)
+		}
+		written, err := writeSessionPreviews(ctx, db, previews)
 		if err != nil {
 			return filled, classify(fmt.Errorf("fill session previews: %w", err))
 		}
 		filled += written
+		select {
+		case <-ctx.Done():
+			return filled, classify(ctx.Err())
+		case <-time.After(previewBackfillPause):
+		}
 	}
 	return filled, nil
 }
 
-// backfillSessionPreview fills one session from its newest message that has a
-// preview. A preview written meanwhile by a new message is kept.
-func backfillSessionPreview(ctx context.Context, q sqlite.Querier, sessionID string) (bool, error) {
-	preview, stamp, err := newestPreview(ctx, q, sessionID)
-	if err != nil {
-		return false, fmt.Errorf("read messages of session %s: %w", sessionID, err)
+type backfilledPreview struct {
+	sessionID, preview, stamp string
+}
+
+func readSessionPreviews(ctx context.Context, q sqlite.Querier, ids []string) ([]backfilledPreview, error) {
+	previews := make([]backfilledPreview, 0, len(ids))
+	for _, id := range ids {
+		preview, stamp, err := newestPreview(ctx, q, id)
+		if err != nil {
+			return nil, fmt.Errorf("read messages of session %s: %w", id, err)
+		}
+		if preview != "" {
+			previews = append(previews, backfilledPreview{sessionID: id, preview: preview, stamp: stamp})
+		}
 	}
-	if preview == "" {
-		return false, nil
-	}
-	res, err := q.ExecContext(ctx,
-		`UPDATE session SET preview = ?, updated_at = CASE WHEN ? > updated_at THEN ? ELSE updated_at END
-		 WHERE id = ? AND preview = ''`,
-		preview, stamp, stamp, sessionID,
-	)
-	if err != nil {
-		return false, fmt.Errorf("update session %s preview: %w", sessionID, err)
-	}
-	n, err := res.RowsAffected()
-	return n > 0, err
+	return previews, nil
+}
+
+// writeSessionPreviews stores previews in one transaction. A preview written
+// meanwhile by a new message is kept.
+func writeSessionPreviews(ctx context.Context, db *sql.DB, previews []backfilledPreview) (int, error) {
+	written := 0
+	err := sqlite.RunInImmediateTx(ctx, db, func(txCtx context.Context) error {
+		written = 0
+		for i := range previews {
+			p := &previews[i]
+			res, err := sqlite.Conn(txCtx, db).ExecContext(txCtx,
+				`UPDATE session SET preview = ?, updated_at = CASE WHEN ? > updated_at THEN ? ELSE updated_at END
+				 WHERE id = ? AND preview = ''`,
+				p.preview, p.stamp, p.stamp, p.sessionID,
+			)
+			if err != nil {
+				return fmt.Errorf("update session %s preview: %w", p.sessionID, err)
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			written += int(n)
+		}
+		return nil
+	})
+	return written, err
 }
 
 // newestPreview returns the preview of the session's newest message that has
@@ -155,8 +177,10 @@ func stringColumn(ctx context.Context, q sqlite.Querier, query string, args ...a
 func OwnerHasChats(ctx context.Context, db *sql.DB, ownerID string) (bool, error) {
 	var has bool
 	err := sqlite.Conn(ctx, db).QueryRowContext(ctx,
-		`SELECT EXISTS(SELECT 1 FROM session s WHERE s.owner_id = ? AND s.preview <> '' AND NOT (`+backgroundSessionPredicate+`))`,
-		ownerID,
+		`SELECT EXISTS(SELECT 1 FROM session s WHERE s.owner_id = ?
+			AND (s.preview <> '' OR EXISTS (SELECT 1 FROM runtime_event e WHERE e.session_id = s.id AND e.kind = ? AND e.author = 'user'))
+			AND NOT (`+backgroundSessionPredicate+`))`,
+		ownerID, EventKindMessage,
 	).Scan(&has)
 	if err != nil {
 		return false, fmt.Errorf("check for chats: %w", err)
