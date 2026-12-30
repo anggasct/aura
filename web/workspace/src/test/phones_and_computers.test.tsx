@@ -367,8 +367,10 @@ describe('Phones and computers: AC-04, AC-18, AC-19, State Matrix, and Accessibi
     await waitFor(() => expect(screen.getByTestId('pair-turn-on-official-btn')).toHaveTextContent('Turning on'));
     expect(screen.getByTestId('pair-turn-on-official-btn')).toHaveAttribute('aria-busy', 'true');
     expect(screen.getByTestId('pair-turn-on-cancel-btn')).toBeInTheDocument();
+    // The request is sent after the passkey step: cancel one that is under way.
+    await waitFor(() => expect(enableAttempt).toBe(1));
     fireEvent.click(screen.getByTestId('pair-turn-on-cancel-btn'));
-    resolveEnable?.();
+    resolveEnable();
     await waitFor(() => expect(screen.getByTestId('pair-turn-on-official-btn')).toHaveTextContent(
       'Turn on and show the code',
     ));
