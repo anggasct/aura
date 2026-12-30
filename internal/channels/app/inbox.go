@@ -300,6 +300,8 @@ type InboxService interface {
 	ResolveAbout(ctx context.Context, ownerID, inboxUpdateID, automationID string) (InboxAboutContext, error)
 	SessionNeedsCounts(ctx context.Context, ownerID string) (map[string]int, error)
 	Subscribe(fn func(ownerID string)) func()
+	// MarkAnnounced is called before inbox.changed is published.
+	MarkAnnounced(ctx context.Context, ownerID string)
 }
 
 type inboxSeenRequest struct {
@@ -663,6 +665,7 @@ func (h *Handler) broadcastInboxChanged(ctx context.Context, ownerID string) {
 	if h == nil || h.inbox == nil || h.hub == nil || strings.TrimSpace(ownerID) == "" {
 		return
 	}
+	h.inbox.MarkAnnounced(ctx, ownerID)
 	counts, err := h.inbox.Count(ctx, ownerID)
 	if err != nil {
 		return

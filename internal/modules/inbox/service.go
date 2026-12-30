@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/turn"
@@ -28,6 +29,8 @@ type Service struct {
 	subs      map[uint64]func(ownerID string)
 	sourceUns []func()
 	closeOnce sync.Once
+
+	watch atomic.Pointer[ownerWatch]
 }
 
 func NewService(deps *Deps) *Service {

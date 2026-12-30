@@ -188,6 +188,8 @@ func (s *testInboxService) SessionNeedsCounts(_ context.Context, _ string) (map[
 	return out, nil
 }
 
+func (s *testInboxService) MarkAnnounced(context.Context, string) {}
+
 func (s *testInboxService) Subscribe(fn func(ownerID string)) func() {
 	s.mu.Lock()
 	s.subs = append(s.subs, fn)

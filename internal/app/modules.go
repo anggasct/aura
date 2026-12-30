@@ -34582,6 +34582,7 @@ type inboxWiringDeps struct {
 	botsMod       *bots.Module
 	hooks         *inbox.SourceHooks
 	clock         func() time.Time
+	watchInterval time.Duration
 }
 
 type inboxUpdateSinkAdapter struct {
@@ -35656,7 +35657,10 @@ func buildAppInbox(deps *inboxWiringDeps) (appchannel.InboxService, appchannel.I
 		Clock:         clock,
 	})
 
+	stopWatch := svc.Watch(context.Background(), principal.OwnerID, deps.watchInterval)
+
 	cleanup := func() {
+		stopWatch()
 		for _, fn := range unsubs {
 			if fn != nil {
 				fn()
@@ -36153,6 +36157,10 @@ func fallbackString(primary, fallback string) string {
 
 type appInboxServiceAdapter struct {
 	svc *inbox.Service
+}
+
+func (a appInboxServiceAdapter) MarkAnnounced(ctx context.Context, ownerID string) {
+	a.svc.MarkAnnounced(ctx, ownerID)
 }
 
 func (a appInboxServiceAdapter) Open(ctx context.Context, req appchannel.InboxListRequest) (appchannel.InboxListResponse, error) {
