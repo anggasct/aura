@@ -715,3 +715,5 @@ func soakPairOwnerDevice(t *testing.T, baseURL string, store *appdevice.Store, c
 	}
 	return statusOut.Credential, dev
 }
+
+func (s *soakTurnSubmitter) ActiveSessionIDs(context.Context) ([]string, error) { return nil, nil }

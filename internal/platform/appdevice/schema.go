@@ -13,7 +13,17 @@ const (
 	webSignInV2StepVersion        = 147
 	notificationTierStepVersion   = 166
 	pushReminderEventStepVersion  = 171
+	homeDismissedStepVersion      = 191
 )
+
+const homeDismissedStepSQL = `
+CREATE TABLE home_dismissed (
+    owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0),
+    suggestion TEXT NOT NULL CHECK (suggestion IN ('pair_phone', 'project_folder', 'morning_brief', 'connect_app')),
+    dismissed_at TEXT NOT NULL,
+    PRIMARY KEY (owner_id, suggestion)
+);
+`
 
 const schemaStepSQL = `
 CREATE TABLE app_pairing_code (
@@ -520,6 +530,10 @@ func Schema() dbsqlite.SchemaOwner {
 				Version:            pushReminderEventStepVersion,
 				SQL:                pushReminderEventStepSQL,
 				DisableForeignKeys: true,
+			},
+			{
+				Version: homeDismissedStepVersion,
+				SQL:     homeDismissedStepSQL,
 			},
 		},
 	}

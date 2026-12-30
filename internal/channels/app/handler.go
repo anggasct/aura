@@ -78,6 +78,7 @@ type TurnSubmitter interface {
 	Submit(ctx context.Context, req *turn.TurnRequest) (SubmitResult, error)
 	Cancel(ctx context.Context, sessionID string) (bool, error)
 	HasActiveTurn(ctx context.Context, sessionID string) (bool, error)
+	ActiveSessionIDs(ctx context.Context) ([]string, error)
 }
 
 type PersonaSummary struct {
@@ -200,6 +201,8 @@ type HandlerOptions struct {
 	Automations           AutomationsService
 	Goals                 GoalsService
 	Backups               BackupService
+	HomeAdapters          []HomeAdapter
+	SessionExporter       SessionExporter
 	Clock                 func() time.Time
 	OwnerLocation         func() *time.Location
 	Logger                *slog.Logger
@@ -284,6 +287,8 @@ type Handler struct {
 	draftKeys             DraftKeyStore
 	inboxNotifier         InboxNotifier
 	backups               BackupService
+	homeAdapters          []HomeAdapter
+	sessionExporter       SessionExporter
 	webPolicy             atomic.Pointer[liveWebPolicy]
 	reviewerResumeNonces  *reviewerResumeNonceStore
 	commands              *command.Dispatcher
@@ -423,6 +428,8 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		draftKeys:                opts.DraftKeys,
 		inboxNotifier:            opts.InboxNotifier,
 		backups:                  opts.Backups,
+		homeAdapters:             slices.Clone(opts.HomeAdapters),
+		sessionExporter:          opts.SessionExporter,
 		reviewerResumeNonces:     newReviewerResumeNonceStore(clock),
 		commands:                 opts.Commands,
 		commandEffects:           opts.CommandEffects,
@@ -957,6 +964,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.routeApprovals(w, r, dev, strings.TrimPrefix(path, "/v1/app/approvals/"))
+		return
+	case path == "/v1/app/home" && r.Method == http.MethodGet:
+		if !requireOwnerDevice(w, dev) || !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.handleGetHome(w, r, dev)
+		return
+	case path == "/v1/app/home/dismiss" && r.Method == http.MethodPost:
+		if !requireOwnerDevice(w, dev) || !requireCap(w, dev, appdevice.CapabilityChat) {
+			return
+		}
+		h.handleDismissHomeSuggestion(w, r, dev)
 		return
 	case path == "/v1/app/inbox" && r.Method == http.MethodGet:
 		h.handleGetInbox(w, r, dev)
@@ -2166,11 +2185,31 @@ func (h *Handler) handleListSessions(w http.ResponseWriter, r *http.Request, dev
 		}
 		limit = parsed
 	}
+	var onlyIDs []string
+	if raw := strings.TrimSpace(q.Get("running")); raw != "" {
+		running, err := strconv.ParseBool(raw)
+		if err != nil {
+			writeAppError(w, http.StatusBadRequest, ErrorCodeInvalidArgument, "running must be a boolean")
+			return
+		}
+		if running {
+			ids, idsErr := h.runningSessionIDs(r.Context(), dev.OwnerID)
+			if idsErr != nil {
+				writeFaultError(w, idsErr)
+				return
+			}
+			onlyIDs = ids
+		}
+	}
 	page, err := h.sessions.ListOwnerSessions(r.Context(), &turnstore.ListSessionsFilter{
 		OwnerID:   dev.OwnerID,
 		AgentID:   q.Get("agent_id"),
 		Origin:    q.Get("origin"),
 		ProjectID: q.Get("project_id"),
+		View:      q.Get("origins"),
+		Query:     q.Get("q"),
+		Sort:      q.Get("sort"),
+		OnlyIDs:   onlyIDs,
 		Cursor:    q.Get("cursor"),
 		Limit:     limit,
 	})
@@ -2239,8 +2278,38 @@ func (h *Handler) handleListSessions(w http.ResponseWriter, r *http.Request, dev
 	})
 }
 
+// runningSessionIDs names the chats where Aura or a worker is at work. The
+// result is never nil, so that nothing running matches no chat.
+func (h *Handler) runningSessionIDs(ctx context.Context, ownerID string) ([]string, error) {
+	ids := []string{}
+	if h.turns != nil {
+		active, err := h.turns.ActiveSessionIDs(ctx)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, active...)
+	}
+	if h.team != nil {
+		groups, err := h.team.ListGroups(ctx, &TeamGroupFilter{OwnerID: ownerID, View: "active", Limit: 100})
+		if err != nil {
+			return nil, err
+		}
+		for i := range groups {
+			if teamGroupWorking(&groups[i]) {
+				ids = append(ids, groups[i].SessionID)
+			}
+		}
+	}
+	return ids, nil
+}
+
 func (h *Handler) routeSessions(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, tail string) {
 	switch {
+	case strings.HasSuffix(tail, "/transcript") && r.Method == http.MethodGet:
+		if !requireOwnerDevice(w, dev) {
+			return
+		}
+		h.handleSessionTranscript(w, r, dev, strings.TrimSuffix(tail, "/transcript"))
 	case strings.HasSuffix(tail, "/events") && r.Method == http.MethodGet:
 		sessionID := strings.TrimSuffix(tail, "/events")
 		h.handleListSessionEvents(w, r, dev, sessionID)

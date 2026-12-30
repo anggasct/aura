@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/sqlite"
@@ -20,6 +21,25 @@ const (
 	ProjectFilterNone        = "none"
 
 	internalSessionPredicate = "(s.id GLOB 'wf-*' OR s.id GLOB 'cron:*' OR s.id GLOB 'child:*' OR s.id GLOB 'child/*' OR s.id GLOB 'broadcast:*')"
+
+	// backgroundSessionPredicate matches the sessions of automations and
+	// workers, which the chat list shows only when asked for.
+	backgroundSessionPredicate = "(" + internalSessionPredicate + " OR s.id GLOB 'proactive:*' OR s.id GLOB 'smarthome:escalate:*' OR s.id GLOB 'ambient:escalate:*')"
+
+	interactiveOriginPredicate = "s.origin IN ('app', 'web', 'terminal')"
+	channelOriginPredicate     = "(s.origin GLOB 'discord*' OR s.origin GLOB 'telegram*' OR s.origin GLOB 'slack*' OR s.origin GLOB 'whatsapp*' OR s.origin GLOB 'matrix*' OR s.origin GLOB 'email*')"
+
+	SessionViewAll         = "all"
+	SessionViewInteractive = "interactive"
+	SessionViewChannels    = "channels"
+	SessionViewBackground  = "background"
+
+	SessionSortUpdated = "updated"
+	SessionSortCreated = "created"
+
+	MinSessionQueryRunes      = 2
+	maxSessionQueryRunes      = 100
+	defaultSearchSessionLimit = 30
 )
 
 type ListSessionsFilter struct {
@@ -27,8 +47,16 @@ type ListSessionsFilter struct {
 	AgentID   string
 	Origin    string
 	ProjectID string
-	Cursor    string
-	Limit     int
+	// View is one of the SessionView values; empty means SessionViewAll.
+	View string
+	// Query keeps the sessions whose title or preview holds the text.
+	Query string
+	// Sort is one of the SessionSort values; empty means SessionSortUpdated.
+	Sort string
+	// OnlyIDs, when not nil, keeps the sessions it names; empty keeps none.
+	OnlyIDs []string
+	Cursor  string
+	Limit   int
 }
 
 type SessionSummary struct {
@@ -38,6 +66,7 @@ type SessionSummary struct {
 	Origin            string              `json:"origin"`
 	DeliveryMode      turn.DeliveryMode   `json:"delivery_mode,omitempty"`
 	Title             string              `json:"title,omitempty"`
+	Preview           string              `json:"preview,omitempty"`
 	TitleLocked       bool                `json:"title_locked,omitempty"`
 	ProjectID         string              `json:"project_id,omitempty"`
 	ApprovalMode      string              `json:"approval_mode,omitempty"`
@@ -61,31 +90,54 @@ type ListSessionsPage struct {
 }
 
 type sessionListCursor struct {
-	UpdatedAt string `json:"u"`
-	ID        string `json:"i"`
+	// At is the value of the column the list is sorted by.
+	At   string `json:"u"`
+	ID   string `json:"i"`
+	Sort string `json:"s,omitempty"`
 }
 
-func encodeSessionListCursor(updatedAt, id string) string {
-	raw, err := json.Marshal(sessionListCursor{UpdatedAt: updatedAt, ID: id})
+func encodeSessionListCursor(sort, at, id string) string {
+	if sort == SessionSortUpdated {
+		sort = ""
+	}
+	raw, err := json.Marshal(sessionListCursor{At: at, ID: id, Sort: sort})
 	if err != nil {
 		return ""
 	}
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
-func decodeSessionListCursor(cursor string) (sessionListCursor, error) {
+func decodeSessionListCursor(cursor, sort string) (sessionListCursor, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(cursor)
 	if err != nil {
 		return sessionListCursor{}, fault.New(ErrorCodeInvalidCursor, "invalid session cursor")
 	}
 	var c sessionListCursor
-	if err := json.Unmarshal(raw, &c); err != nil || strings.TrimSpace(c.UpdatedAt) == "" || strings.TrimSpace(c.ID) == "" {
+	if err := json.Unmarshal(raw, &c); err != nil || strings.TrimSpace(c.At) == "" || strings.TrimSpace(c.ID) == "" {
 		return sessionListCursor{}, fault.New(ErrorCodeInvalidCursor, "invalid session cursor")
 	}
-	if _, err := time.Parse(time.RFC3339Nano, c.UpdatedAt); err != nil {
+	if c.Sort == "" {
+		c.Sort = SessionSortUpdated
+	}
+	if c.Sort != sort {
+		return sessionListCursor{}, fault.New(ErrorCodeInvalidCursor, "session cursor belongs to another sort order")
+	}
+	if _, err := time.Parse(time.RFC3339Nano, c.At); err != nil {
 		return sessionListCursor{}, fault.New(ErrorCodeInvalidCursor, "invalid session cursor")
 	}
 	return c, nil
+}
+
+// knownOrigin reports whether value names one source of chats, such as
+// "telegram" or "telegram:123".
+func knownOrigin(value string) bool {
+	name, _, _ := strings.Cut(value, ":")
+	switch name {
+	case "app", "web", "terminal", "discord", "telegram", "slack", "whatsapp", "matrix", "email":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter *ListSessionsFilter) (ListSessionsPage, error) {
@@ -103,20 +155,78 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter *ListSessionsF
 	if limit < 0 || limit > maxListSessionsLimit {
 		return ListSessionsPage{}, fault.New(ErrorCodeInvalidArgument, "limit must be between 1 and 100")
 	}
+	search := strings.TrimSpace(filter.Query)
+	if search != "" {
+		if n := utf8.RuneCountInString(search); n < MinSessionQueryRunes || n > maxSessionQueryRunes {
+			return ListSessionsPage{}, fault.New(ErrorCodeInvalidArgument, fmt.Sprintf("q must be between %d and %d characters", MinSessionQueryRunes, maxSessionQueryRunes))
+		}
+	}
 	if limit == 0 {
 		limit = defaultListSessionsLimit
+		if search != "" {
+			limit = defaultSearchSessionLimit
+		}
+	}
+	sort := strings.TrimSpace(filter.Sort)
+	if sort == "" {
+		sort = SessionSortUpdated
+	}
+	sortColumn := "s.updated_at"
+	switch sort {
+	case SessionSortUpdated:
+	case SessionSortCreated:
+		sortColumn = "s.created_at"
+	default:
+		return ListSessionsPage{}, fault.New(ErrorCodeInvalidArgument, "sort must be updated or created")
 	}
 
 	var conds []string
 	var args []any
-	conds = append(conds, "s.owner_id = ?", "NOT "+internalSessionPredicate)
+	conds = append(conds, "s.owner_id = ?")
 	args = append(args, ownerID)
+
+	channel := ""
+	switch strings.TrimSpace(filter.View) {
+	case "", SessionViewAll:
+		conds = append(conds, "NOT "+backgroundSessionPredicate)
+	case SessionViewInteractive:
+		conds = append(conds, "NOT "+backgroundSessionPredicate, interactiveOriginPredicate)
+	case SessionViewChannels:
+		conds = append(conds, "NOT "+backgroundSessionPredicate, channelOriginPredicate)
+		channel = strings.TrimSpace(filter.Origin)
+	case SessionViewBackground:
+		conds = append(conds, backgroundSessionPredicate)
+	default:
+		view := strings.TrimSpace(filter.View)
+		if !knownOrigin(view) {
+			return ListSessionsPage{}, fault.New(ErrorCodeInvalidArgument, "origins must be all, interactive, channels, background or the name of one source")
+		}
+		conds = append(conds, "NOT "+backgroundSessionPredicate)
+		channel = view
+	}
+	if search != "" {
+		pattern := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(search) + "%"
+		conds = append(conds, `(s.title LIKE ? ESCAPE '\' OR s.preview LIKE ? ESCAPE '\')`)
+		args = append(args, pattern, pattern)
+	}
+	if filter.OnlyIDs != nil {
+		encoded, err := json.Marshal(filter.OnlyIDs)
+		if err != nil {
+			return ListSessionsPage{}, fmt.Errorf("encode session ids: %w", err)
+		}
+		conds = append(conds, "s.id IN (SELECT value FROM json_each(?))")
+		args = append(args, string(encoded))
+	}
 
 	if agentID := strings.TrimSpace(filter.AgentID); agentID != "" {
 		conds = append(conds, "s.agent_id = ?")
 		args = append(args, agentID)
 	}
-	if origin := strings.TrimSpace(filter.Origin); origin != "" {
+	switch origin := strings.TrimSpace(filter.Origin); {
+	case channel != "":
+		conds = append(conds, "(s.origin = ? OR instr(s.origin, ?) = 1)")
+		args = append(args, channel, channel+":")
+	case origin != "":
 		conds = append(conds, "s.origin = ?")
 		args = append(args, origin)
 	}
@@ -129,12 +239,12 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter *ListSessionsF
 		}
 	}
 	if cursorRaw := strings.TrimSpace(filter.Cursor); cursorRaw != "" {
-		cur, err := decodeSessionListCursor(cursorRaw)
+		cur, err := decodeSessionListCursor(cursorRaw, sort)
 		if err != nil {
 			return ListSessionsPage{}, err
 		}
-		conds = append(conds, "(s.updated_at < ? OR (s.updated_at = ? AND s.id < ?))")
-		args = append(args, cur.UpdatedAt, cur.UpdatedAt, cur.ID)
+		conds = append(conds, "("+sortColumn+" < ? OR ("+sortColumn+" = ? AND s.id < ?))")
+		args = append(args, cur.At, cur.At, cur.ID)
 	}
 
 	query := `
@@ -146,6 +256,7 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter *ListSessionsF
 			s.delivery_mode,
 			s.title,
 			s.title_locked,
+			s.preview,
 			s.project_id,
 			s.approval_mode,
 			s.approval_expires_at,
@@ -162,7 +273,7 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter *ListSessionsF
 		FROM session s
 		LEFT JOIN session_fork f ON f.child_session_id = s.id
 		WHERE ` + strings.Join(conds, " AND ") + `
-		ORDER BY s.updated_at DESC, s.id DESC
+		ORDER BY ` + sortColumn + ` DESC, s.id DESC
 		LIMIT ?`
 	queryArgs := append([]any{turn.EventKindSessionTainted}, args...)
 	queryArgs = append(queryArgs, limit+1)
@@ -174,7 +285,7 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter *ListSessionsF
 	defer func() { _ = rows.Close() }()
 
 	items := make([]SessionSummary, 0, limit)
-	rawUpdated := make([]string, 0, limit)
+	rawSorted := make([]string, 0, limit)
 	hasMore := false
 	for rows.Next() {
 		var item SessionSummary
@@ -191,6 +302,7 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter *ListSessionsF
 			&deliveryModeRaw,
 			&item.Title,
 			&titleLocked,
+			&item.Preview,
 			&projectID,
 			&approvalMode,
 			&approvalExpiresRaw,
@@ -261,7 +373,11 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter *ListSessionsF
 			return ListSessionsPage{}, fmt.Errorf("parse session updated_at: %w", pErr)
 		}
 		items = append(items, item)
-		rawUpdated = append(rawUpdated, updatedRaw)
+		if sort == SessionSortCreated {
+			rawSorted = append(rawSorted, createdRaw)
+		} else {
+			rawSorted = append(rawSorted, updatedRaw)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return ListSessionsPage{}, classify(fmt.Errorf("iterate owner sessions: %w", err))
@@ -270,7 +386,7 @@ func (s *TurnStore) ListOwnerSessions(ctx context.Context, filter *ListSessionsF
 	page := ListSessionsPage{Sessions: items}
 	if hasMore && len(items) > 0 {
 		last := items[len(items)-1]
-		page.NextCursor = encodeSessionListCursor(rawUpdated[len(rawUpdated)-1], last.ID)
+		page.NextCursor = encodeSessionListCursor(sort, rawSorted[len(rawSorted)-1], last.ID)
 		page.HasMore = true
 	}
 	return page, nil

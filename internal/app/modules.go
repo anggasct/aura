@@ -7181,6 +7181,13 @@ func (s *appTurnSubmitter) HasActiveTurn(ctx context.Context, sessionID string) 
 	return s.engine.HasActiveTurn(ctx, sessionID)
 }
 
+func (s *appTurnSubmitter) ActiveSessionIDs(_ context.Context) ([]string, error) {
+	if s == nil || s.engine == nil {
+		return nil, fault.New(ErrorCodeInvalidArgument, "app turn submitter is not configured")
+	}
+	return s.engine.ActiveSessionIDs(), nil
+}
+
 type broadcastQuietHoursPolicy struct {
 	mu       sync.RWMutex
 	enabled  bool
@@ -9075,8 +9082,40 @@ func buildAppChannel(
 			registry:    registry,
 		}
 	}
+	automationsSvc := newAppAutomationsService(wsWiring, approvalCards, cfg, logger)
+	goalsSvc := newAppGoalsService(wsWiring, cfg, logger)
+	var sessionExporter appchannel.SessionExporter
+	if db != nil {
+		exporter, err := newAppSessionExporter(db, secretVault)
+		if err != nil {
+			return nil, nil, err
+		}
+		sessionExporter = exporter
+	}
+	home := &homeSources{
+		cfg: cfg, liveCfg: liveCfg, db: db, devices: store,
+		inbox: inboxSvc, automations: automationsSvc, goals: goalsSvc, team: teamSvc,
+		diagnostics: diagnosticsSvc, views: newAppViewsServiceAdapter(canvasSvc),
+		memory: memoryPageSvc != nil, apps: appsProvider != nil, projects: wsProjects,
+		desktop: desktopSvc, nodes: nodesSvc,
+	}
+	if db != nil {
+		states, err := apps.NewStore(db)
+		if err != nil {
+			return nil, nil, err
+		}
+		home.appStates = states
+	}
+	if wsWiring != nil {
+		home.proactive, home.smartHome = wsWiring.proactiveMod, wsWiring.smarthomeMod
+	}
+	if systemUpdateAdapter != nil {
+		home.cachedCheck = systemUpdateAdapter.jobMgr.CachedStatus
+	}
 	srv, err := appchannel.New(&appchannel.Deps{
 		Handler: appchannel.HandlerOptions{
+			HomeAdapters:        home.adapters(),
+			SessionExporter:     sessionExporter,
 			Config:              settings,
 			DefaultDeliveryMode: cfg.Runtime.DeliveryMode,
 			Identity:            identity,
@@ -9185,8 +9224,8 @@ func buildAppChannel(
 			WorkspaceCheckpoints: wsCheckpoints,
 			SecretRedactor:       secretVault,
 			DraftKeys:            draftKeyStore,
-			Automations:          newAppAutomationsService(wsWiring, approvalCards, cfg, logger),
-			Goals:                newAppGoalsService(wsWiring, cfg, logger),
+			Automations:          automationsSvc,
+			Goals:                goalsSvc,
 			Backups:              backupSvc,
 			Logger:               logger,
 		},
@@ -44339,4 +44378,530 @@ func retiredChats(ctx context.Context, db *sql.DB, id string) ([]string, error) 
 		sessions = append(sessions, sessionID)
 	}
 	return sessions, rows.Err()
+}
+
+// homeSources holds what Home reads from. A nil field means this computer
+// runs without that part.
+type homeSources struct {
+	cfg         *appconfig.Config
+	liveCfg     *atomic.Pointer[appconfig.Config]
+	db          *sql.DB
+	devices     *appdevice.Store
+	inbox       appchannel.InboxService
+	automations appchannel.AutomationsService
+	goals       appchannel.GoalsService
+	team        appchannel.TeamService
+	diagnostics appchannel.DiagnosticsService
+	views       appchannel.ViewsService
+	memory      bool
+	apps        bool
+	appStates   *apps.Store
+	projects    *workspace.ProjectStore
+	proactive   *proactive.Module
+	smartHome   *smarthome.Module
+	desktop     *desktop.Service
+	nodes       *nodes.Service
+	cachedCheck func() (selfupdate.CheckResult, bool)
+}
+
+func (s *homeSources) config() *appconfig.Config {
+	if s.liveCfg != nil {
+		if loaded := s.liveCfg.Load(); loaded != nil {
+			return loaded
+		}
+	}
+	return s.cfg
+}
+
+func (s *homeSources) location() *time.Location {
+	if cfg := s.config(); cfg.Owner != nil {
+		if loc, err := time.LoadLocation(strings.TrimSpace(cfg.Owner.Timezone)); err == nil {
+			return loc
+		}
+	}
+	return time.UTC
+}
+
+func (s *homeSources) adapters() []appchannel.HomeAdapter {
+	all := []appchannel.HomeAdapter{{Name: "features", Read: s.readFeatures}}
+	add := func(present bool, name string, read func(context.Context, appchannel.HomeRequest) (appchannel.HomePart, error)) {
+		if present {
+			all = append(all, appchannel.HomeAdapter{Name: name, Read: read})
+		}
+	}
+	add(s.inbox != nil, "needs", s.readNeeds)
+	add(s.inbox != nil, "finished", s.readFinished)
+	add(s.automations != nil, "automations", s.readAutomations)
+	add(s.proactive != nil && s.proactive.Service() != nil, "brief", s.readBrief)
+	add(s.goals != nil, "goals", s.readGoals)
+	add(s.team != nil, "team", s.readTeam)
+	add(s.appStates != nil && s.apps, "apps", s.readApps)
+	add(s.views != nil, "views", s.readViews)
+	add(s.nodes != nil, "devices", s.readDevices)
+	add(s.desktop != nil, "screen", s.readScreen)
+	add(true, "health", s.readHealth)
+	add(s.memory, "memory", s.readMemory)
+	add(s.smartHome != nil && s.smartHome.Service() != nil, "smart_home", s.readSmartHome)
+	add(s.db != nil, "chats", s.readChats)
+	add(s.devices != nil, "phones", s.readPhones)
+	add(s.projects != nil, "projects", s.readProjects)
+	return all
+}
+
+func (s *homeSources) featureAvailability(id string) (availability, settingsPath string) {
+	cfg := s.config()
+	when := func(present, on bool) string {
+		switch {
+		case !on:
+			return appchannel.HomeFeatureDisabled
+		case !present:
+			return appchannel.HomeFeatureUnsupported
+		default:
+			return appchannel.HomeFeatureEnabled
+		}
+	}
+	switch id {
+	case "team":
+		return appchannel.HomeFeatureEnabled, "/settings/personas"
+	case "automations":
+		return when(s.automations != nil, cfg.Scheduler.Enabled), "/settings/proactive_broadcast"
+	case "goals":
+		return when(s.goals != nil, cfg.Goals.Enabled), "/settings/proactive_broadcast"
+	case "apps":
+		return when(s.apps, true), "/settings/tools_extensions"
+	case "memory":
+		return when(s.memory, cfg.Memory.Enabled), "/settings/memory"
+	case "views":
+		return when(s.views != nil, true), "/settings/nodes"
+	case "devices":
+		return when(s.nodes != nil, cfg.Nodes.Enabled), "/settings/nodes"
+	case "screen":
+		return when(s.desktop != nil, cfg.Desktop.Enabled), "/settings/tools_extensions"
+	case "health":
+		return appchannel.HomeFeatureEnabled, "/settings/operations_runtime"
+	case "smart_home":
+		return when(true, cfg.SmartHome.Enabled || cfg.Ambient.Enabled), "/settings/nodes"
+	case "meetings":
+		return when(true, cfg.Meetings.Enabled), "/settings/voice_media"
+	default:
+		return appchannel.HomeFeatureEnabled, ""
+	}
+}
+
+func (s *homeSources) readFeatures(context.Context, appchannel.HomeRequest) (appchannel.HomePart, error) {
+	var part appchannel.HomePart
+	if owner := s.config().Owner; owner != nil {
+		part.OwnerName = strings.TrimSpace(owner.Name)
+	}
+	for _, destination := range appconfig.SurfaceIAContract().Destinations {
+		if !slices.Contains(strings.Split(destination.Place, ","), appconfig.PlaceFeatures) {
+			continue
+		}
+		availability, path := s.featureAvailability(destination.ID)
+		part.Features = append(part.Features, appchannel.HomeFeature{ID: destination.ID, Availability: availability, SettingsPath: path})
+	}
+	return part, nil
+}
+
+func homeState(id, state, tone string) []appchannel.HomeFeatureState {
+	return []appchannel.HomeFeatureState{{ID: id, State: state, Tone: tone}}
+}
+
+func homeDetail(item *appchannel.InboxItem) string {
+	for _, text := range []string{item.Subtitle, item.Summary} {
+		if text = strings.TrimSpace(text); text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+func (s *homeSources) readNeeds(ctx context.Context, req appchannel.HomeRequest) (appchannel.HomePart, error) {
+	var part appchannel.HomePart
+	list, err := s.inbox.Open(ctx, appchannel.InboxListRequest{OwnerID: req.OwnerID, View: inbox.ViewNeeds})
+	if err != nil {
+		return part, fmt.Errorf("open needs: %w", err)
+	}
+	part.Needs = &appchannel.HomeNeeds{Count: list.Needs}
+	if len(list.Items) > 0 {
+		first := &list.Items[0]
+		part.Needs.First = &appchannel.HomeNeedsItem{ID: first.ID, Kind: first.Kind, Title: first.Title, Detail: homeDetail(first)}
+	}
+	broken := 0
+	for page := 1; ; page++ {
+		for i := range list.Items {
+			if list.Items[i].Kind == inbox.KindAutomation {
+				broken++
+			}
+		}
+		if list.NextCursor == "" || page == homeNeedsPages {
+			break
+		}
+		list, err = s.inbox.Open(ctx, appchannel.InboxListRequest{OwnerID: req.OwnerID, View: inbox.ViewNeeds, Cursor: list.NextCursor})
+		if err != nil {
+			return part, fmt.Errorf("open more needs: %w", err)
+		}
+	}
+	if broken > 0 {
+		part.States = homeState("automations", strconv.Itoa(broken)+" to fix", appchannel.HomeToneProblem)
+	}
+	return part, nil
+}
+
+// homeNeedsPages bounds how far Home reads the Inbox to count what to fix.
+const homeNeedsPages = 10
+
+// readFinished shows what is unseen, or what finished today once all is seen.
+func (s *homeSources) readFinished(ctx context.Context, req appchannel.HomeRequest) (appchannel.HomePart, error) {
+	var part appchannel.HomePart
+	list, err := s.inbox.Open(ctx, appchannel.InboxListRequest{OwnerID: req.OwnerID, View: inbox.ViewUpdates})
+	if err != nil {
+		return part, fmt.Errorf("open updates: %w", err)
+	}
+	loc := s.location()
+	today := req.Now.In(loc).Format(time.DateOnly)
+	var unseen, fromToday []appchannel.HomeFinished
+	for i := range list.Items {
+		item := &list.Items[i]
+		row := appchannel.HomeFinished{
+			ID: item.ID, Title: item.Title, Detail: homeDetail(item), SessionID: item.SessionID,
+			CreatedAt: item.CreatedAt, Unseen: item.Update != nil && item.Update.Unseen,
+		}
+		if row.Unseen {
+			unseen = append(unseen, row)
+		} else if item.CreatedAt.In(loc).Format(time.DateOnly) == today {
+			fromToday = append(fromToday, row)
+		}
+	}
+	part.Finished = unseen
+	if len(unseen) == 0 {
+		part.Finished = fromToday
+	}
+	return part, nil
+}
+
+func (s *homeSources) readAutomations(ctx context.Context, req appchannel.HomeRequest) (appchannel.HomePart, error) {
+	var part appchannel.HomePart
+	list, err := s.automations.List(ctx, req.OwnerID)
+	if err != nil {
+		return part, fmt.Errorf("list automations: %w", err)
+	}
+	on := 0
+	for i := range list.Items {
+		item := &list.Items[i]
+		live := item.State == schedule.JobActive || item.State == "waiting" || item.State == "failing"
+		if !live {
+			continue
+		}
+		kind := "schedule"
+		if item.Source == "reminder" {
+			kind = "reminder"
+		} else {
+			on++
+		}
+		if item.NextAt != nil && item.NextAt.After(req.Now) {
+			part.Next = append(part.Next, appchannel.HomeNext{Kind: kind, ID: item.ID, Title: item.Title, NextAt: *item.NextAt, Ref: item.ID})
+		}
+	}
+	if on > 0 {
+		part.States = homeState("automations", strconv.Itoa(on)+" on", appchannel.HomeToneInfo)
+	}
+	return part, nil
+}
+
+// nextClockTime is the next moment after now at which the clock of loc shows
+// hhmm.
+func nextClockTime(now time.Time, loc *time.Location, hhmm string) (time.Time, bool) {
+	clock, err := time.Parse("15:04", hhmm)
+	if err != nil {
+		return time.Time{}, false
+	}
+	local := now.In(loc)
+	next := time.Date(local.Year(), local.Month(), local.Day(), clock.Hour(), clock.Minute(), 0, 0, loc)
+	if !next.After(now) {
+		next = next.AddDate(0, 0, 1)
+	}
+	return next.UTC(), true
+}
+
+func (s *homeSources) readBrief(ctx context.Context, req appchannel.HomeRequest) (appchannel.HomePart, error) {
+	var part appchannel.HomePart
+	snapshot, err := s.proactive.Service().Status(ctx)
+	if err != nil {
+		return part, fmt.Errorf("read proactive state: %w", err)
+	}
+	if snapshot == nil || snapshot.State == nil {
+		return part, nil
+	}
+	state := snapshot.State
+	if !state.Enabled || state.MorningBriefTime == "" && state.EveningBriefTime == "" {
+		part.Suggestions = []string{appchannel.HomeSuggestionMorningBrief}
+		return part, nil
+	}
+	loc := s.location()
+	if state.Timezone != "" {
+		if zone, zoneErr := time.LoadLocation(state.Timezone); zoneErr == nil {
+			loc = zone
+		}
+	}
+	for _, brief := range []struct{ id, title, at string }{
+		{"brief:morning", "Morning brief", state.MorningBriefTime},
+		{"brief:evening", "Evening brief", state.EveningBriefTime},
+	} {
+		if at, ok := nextClockTime(req.Now, loc, brief.at); ok {
+			part.Next = append(part.Next, appchannel.HomeNext{Kind: "brief", ID: brief.id, Title: brief.title, NextAt: at, Ref: brief.id})
+		}
+	}
+	return part, nil
+}
+
+func (s *homeSources) readGoals(ctx context.Context, req appchannel.HomeRequest) (appchannel.HomePart, error) {
+	var part appchannel.HomePart
+	list, err := s.goals.List(ctx, req.OwnerID)
+	if err != nil {
+		return part, fmt.Errorf("list goals: %w", err)
+	}
+	waiting, running := 0, 0
+	for i := range list.Items {
+		goal := &list.Items[i]
+		switch {
+		case goal.Question != nil || goal.PendingPlan != nil:
+			waiting++
+		case goal.State == goals.StatusActive || goal.State == goals.StatusWatching:
+			running++
+		}
+	}
+	switch {
+	case waiting == 1:
+		part.States = homeState("goals", "1 needs you", appchannel.HomeToneProblem)
+	case waiting > 1:
+		part.States = homeState("goals", strconv.Itoa(waiting)+" need you", appchannel.HomeToneProblem)
+	case running > 0:
+		part.States = homeState("goals", strconv.Itoa(running)+" running", appchannel.HomeToneInfo)
+	}
+	return part, nil
+}
+
+func (s *homeSources) readTeam(ctx context.Context, req appchannel.HomeRequest) (appchannel.HomePart, error) {
+	var part appchannel.HomePart
+	groups, err := s.team.ListGroups(ctx, &appchannel.TeamGroupFilter{OwnerID: req.OwnerID})
+	if err != nil {
+		return part, fmt.Errorf("list team groups: %w", err)
+	}
+	working := 0
+	for i := range groups {
+		if groups[i].NeedsYou {
+			part.States = homeState("team", "Needs you", appchannel.HomeToneProblem)
+			return part, nil
+		}
+		if groups[i].State == "working" || groups[i].State == "checking" {
+			working++
+		}
+	}
+	if working > 0 {
+		part.States = homeState("team", strconv.Itoa(working)+" working", appchannel.HomeToneRunning)
+	}
+	return part, nil
+}
+
+func (s *homeSources) readApps(ctx context.Context, _ appchannel.HomeRequest) (appchannel.HomePart, error) {
+	var part appchannel.HomePart
+	states, err := s.appStates.ListStates(ctx)
+	if err != nil {
+		return part, fmt.Errorf("list app states: %w", err)
+	}
+	connected, broken := 0, 0
+	for i := range states {
+		switch states[i].State {
+		case apps.StateConnected:
+			connected++
+		case apps.StateSignIn, apps.StateChanged, apps.StateStopped, apps.StateMissing:
+			broken++
+		}
+	}
+	if connected == 0 {
+		part.Suggestions = []string{appchannel.HomeSuggestionConnectApp}
+	}
+	if broken > 0 {
+		part.States = homeState("apps", strconv.Itoa(broken)+" to fix", appchannel.HomeToneProblem)
+	}
+	return part, nil
+}
+
+func (s *homeSources) readMemory(context.Context, appchannel.HomeRequest) (appchannel.HomePart, error) {
+	var part appchannel.HomePart
+	if knowledge.Syncing() {
+		part.States = homeState("memory", "Reading documents", appchannel.HomeToneRunning)
+	}
+	return part, nil
+}
+
+func (s *homeSources) readViews(ctx context.Context, req appchannel.HomeRequest) (appchannel.HomePart, error) {
+	var part appchannel.HomePart
+	views, _, _, err := s.views.ListViews(ctx, appchannel.ViewsListFilter{OwnerID: req.OwnerID, Limit: 100})
+	if err != nil {
+		return part, fmt.Errorf("list views: %w", err)
+	}
+	if len(views) > 0 {
+		part.States = homeState("views", strconv.Itoa(len(views)), appchannel.HomeToneInfo)
+	}
+	return part, nil
+}
+
+func (s *homeSources) readDevices(ctx context.Context, req appchannel.HomeRequest) (appchannel.HomePart, error) {
+	var part appchannel.HomePart
+	targets, err := s.nodes.ListTargets(ctx, req.OwnerID)
+	if err != nil {
+		return part, fmt.Errorf("list targets: %w", err)
+	}
+	stopped, online := 0, 0
+	for i := range targets {
+		switch {
+		case targets[i].PanicHalted:
+			stopped++
+		case targets[i].Online:
+			online++
+		}
+	}
+	switch {
+	case stopped > 0:
+		part.States = homeState("devices", strconv.Itoa(stopped)+" stopped", appchannel.HomeToneProblem)
+	case online > 0:
+		part.States = homeState("devices", strconv.Itoa(online)+" online", appchannel.HomeToneInfo)
+	}
+	return part, nil
+}
+
+func (s *homeSources) readScreen(ctx context.Context, req appchannel.HomeRequest) (appchannel.HomePart, error) {
+	var part appchannel.HomePart
+	sessions, err := s.desktop.ListDesktopSessions(ctx, req.OwnerID, 20)
+	if err != nil {
+		return part, fmt.Errorf("list screen sessions: %w", err)
+	}
+	for i := range sessions {
+		if sessions[i].State == desktop.StateStarting || sessions[i].State == desktop.StateActive {
+			part.States = homeState("screen", "In use", appchannel.HomeToneRunning)
+			break
+		}
+	}
+	return part, nil
+}
+
+func (s *homeSources) readHealth(ctx context.Context, _ appchannel.HomeRequest) (appchannel.HomePart, error) {
+	var part appchannel.HomePart
+	problems := 0
+	if s.diagnostics != nil {
+		list, err := s.diagnostics.List(ctx, diagnostics.ListFilter{Status: diagnostics.StatusOpen, Limit: 100})
+		if err != nil {
+			return part, fmt.Errorf("list problems: %w", err)
+		}
+		for i := range list.Groups {
+			if severity := list.Groups[i].Severity; severity == diagnostics.SeverityError || severity == diagnostics.SeverityFatal {
+				problems++
+			}
+		}
+		for i := range list.HealthFindings {
+			if status := list.HealthFindings[i].Status; status == health.StatusDown || status == health.StatusDegraded {
+				problems++
+			}
+		}
+	}
+	updateReady := false
+	if s.cachedCheck != nil {
+		check, ok := s.cachedCheck()
+		updateReady = ok && check.UpdateAvailable
+	}
+	switch {
+	case problems == 1:
+		part.States = homeState("health", "1 problem", appchannel.HomeToneProblem)
+	case problems > 1:
+		part.States = homeState("health", strconv.Itoa(problems)+" problems", appchannel.HomeToneProblem)
+	case updateReady:
+		part.States = homeState("health", "Update ready", appchannel.HomeToneProblem)
+	case storage.BackupRunning():
+		part.States = homeState("health", "Backing up", appchannel.HomeToneRunning)
+	default:
+		part.States = homeState("health", "All good", appchannel.HomeToneInfo)
+	}
+	return part, nil
+}
+
+func (s *homeSources) readSmartHome(context.Context, appchannel.HomeRequest) (appchannel.HomePart, error) {
+	var part appchannel.HomePart
+	if s.config().SmartHome.Enabled && !s.smartHome.Service().BridgeStatus().Online {
+		part.States = homeState("smart_home", "Not reachable", appchannel.HomeToneProblem)
+	}
+	return part, nil
+}
+
+func (s *homeSources) readChats(ctx context.Context, req appchannel.HomeRequest) (appchannel.HomePart, error) {
+	has, err := turnstore.OwnerHasChats(ctx, s.db, req.OwnerID)
+	return appchannel.HomePart{HasChats: has}, err
+}
+
+func (s *homeSources) readPhones(ctx context.Context, req appchannel.HomeRequest) (appchannel.HomePart, error) {
+	var part appchannel.HomePart
+	paired, err := s.devices.ListDevices(ctx, req.OwnerID)
+	if err != nil {
+		return part, fmt.Errorf("list devices: %w", err)
+	}
+	for i := range paired {
+		phone := paired[i].Platform == appdevice.PlatformIOS || paired[i].Platform == appdevice.PlatformAndroid
+		if phone && paired[i].RevokedAt.IsZero() {
+			return part, nil
+		}
+	}
+	part.Suggestions = []string{appchannel.HomeSuggestionPairPhone}
+	return part, nil
+}
+
+func (s *homeSources) readProjects(ctx context.Context, req appchannel.HomeRequest) (appchannel.HomePart, error) {
+	var part appchannel.HomePart
+	projects, err := s.projects.ListProjects(ctx, req.OwnerID, false)
+	if err != nil {
+		return part, fmt.Errorf("list projects: %w", err)
+	}
+	if !slices.ContainsFunc(projects, func(p workspace.Project) bool { return len(p.Folders) > 0 }) {
+		part.Suggestions = []string{appchannel.HomeSuggestionProjectFolder}
+	}
+	return part, nil
+}
+
+type appSessionExporter struct {
+	db       *sql.DB
+	vault    *secret.Vault
+	children *child.SQLiteStore
+	staff    *staff.SQLiteStore
+}
+
+func newAppSessionExporter(db *sql.DB, vault *secret.Vault) (*appSessionExporter, error) {
+	children, err := child.NewSQLiteStore(db)
+	if err != nil {
+		return nil, err
+	}
+	team, err := staff.NewSQLiteStore(db)
+	if err != nil {
+		return nil, err
+	}
+	return &appSessionExporter{db: db, vault: vault, children: children, staff: team}, nil
+}
+
+func (e *appSessionExporter) ExportSession(ctx context.Context, ownerID, sessionID string) (appchannel.SessionExport, error) {
+	transcript, err := turnops.MarkdownTranscript(ctx, e.db, e.vault, sessionID, ownerID)
+	if err != nil {
+		return appchannel.SessionExport{}, err
+	}
+	private, err := e.children.HasPrivateWork(ctx, sessionID)
+	if err != nil {
+		return appchannel.SessionExport{}, err
+	}
+	if !private {
+		if private, err = e.staff.HasPrivateWork(ctx, sessionID); err != nil {
+			return appchannel.SessionExport{}, err
+		}
+	}
+	return appchannel.SessionExport{
+		SessionID: sessionID, Title: transcript.Title, Markdown: transcript.Markdown,
+		HasPrivateWork: private, Truncated: transcript.Truncated,
+	}, nil
 }

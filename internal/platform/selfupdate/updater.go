@@ -332,6 +332,26 @@ func (u *Updater) Check(ctx context.Context, req *CheckRequest) (CheckResult, er
 	return result, nil
 }
 
+// CachedStatus returns the newest answer of Check that is still held in
+// memory. It never asks for a release.
+func (u *Updater) CachedStatus() (CheckResult, bool) {
+	if u == nil {
+		return CheckResult{}, false
+	}
+	u.cacheMu.Lock()
+	defer u.cacheMu.Unlock()
+	var newest *checkCacheEntry
+	for _, entry := range u.checkCache {
+		if entry != nil && (newest == nil || entry.cachedAt.After(newest.cachedAt)) {
+			newest = entry
+		}
+	}
+	if newest == nil {
+		return CheckResult{}, false
+	}
+	return newest.result, true
+}
+
 func (u *Updater) storeCheckCacheEntry(key string, entry *checkCacheEntry, now time.Time) {
 	u.cacheMu.Lock()
 	defer u.cacheMu.Unlock()

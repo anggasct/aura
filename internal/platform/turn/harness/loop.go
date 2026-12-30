@@ -282,7 +282,7 @@ func (l *turnLoop) run(ctx context.Context, userID, sessionID string, userMsg *l
 						stopRetries++
 						if stopRetries <= l.maxStopRetries {
 							ev := llm.NewEvent(invocationID)
-							ev.ID = fmt.Sprintf("hook:stop:%d", stopCheckStep)
+							ev.ID = fmt.Sprintf("%s%d", turn.StopFeedbackEventPrefix, stopCheckStep)
 							ev.Author = userAuthor
 							ev.Content = llm.NewContentFromText(outcome.Feedback, llm.RoleUser)
 							if appErr := l.sessions.AppendEvent(ctx, sess, ev); appErr != nil {

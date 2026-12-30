@@ -74,6 +74,11 @@ type TeamTask struct {
 	Approval    *TeamTaskApproval `json:"approval"`
 }
 
+// teamGroupWorking reports whether a worker or the check of the group runs.
+func teamGroupWorking(group *TeamGroup) bool {
+	return group.State == "working" || group.State == "checking"
+}
+
 type TeamCheckFinding struct {
 	Severity   string `json:"severity"`
 	Location   string `json:"location"`

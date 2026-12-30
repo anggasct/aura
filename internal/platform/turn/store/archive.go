@@ -247,6 +247,12 @@ func (s *TurnStore) ImportArchiveEvent(ctx context.Context, rec *ArchiveEvent) (
 	if err != nil {
 		return false, sqlite.Classify(err)
 	}
+	if n > 0 && rec.Kind == EventKindMessage {
+		at, _ := sqlite.ParseTime(rec.CreatedAt)
+		if err := touchSessionPreview(ctx, sqlite.Conn(ctx, s.db), rec.SessionID, []byte(rec.PayloadJSON), at); err != nil {
+			return false, err
+		}
+	}
 	return n > 0, nil
 }
 

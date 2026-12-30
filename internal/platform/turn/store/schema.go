@@ -172,6 +172,13 @@ SET learn = 0
 WHERE json_extract(options_json, '$.learn') = 0;
 `
 
+const sessionPreviewStepVersion = 190
+
+const sessionPreviewStepSQL = `
+ALTER TABLE session ADD COLUMN preview TEXT NOT NULL DEFAULT '';
+CREATE INDEX idx_session_owner_created_id ON session(owner_id, created_at DESC, id DESC);
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "turn",
@@ -188,6 +195,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: sessionOwnerUpdatedIndexStepVersion, SQL: sessionOwnerUpdatedIndexStepSQL},
 			{Version: sessionApprovalExpiryAndOptionsStepVersion, SQL: sessionApprovalExpiryAndOptionsStepSQL},
 			{Version: sessionLearnStepVersion, SQL: sessionLearnStepSQL},
+			{Version: sessionPreviewStepVersion, SQL: sessionPreviewStepSQL},
 		},
 	}
 }

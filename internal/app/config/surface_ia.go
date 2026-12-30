@@ -13,6 +13,46 @@ type SurfaceNamedItem struct {
 	Label string `json:"label"`
 }
 
+const (
+	PlaceMenu     = "menu"
+	PlaceFeatures = "features"
+	PlaceFooter   = "footer"
+)
+
+// SurfaceDestination is one page both clients can open. Place names where it
+// is listed, several places joined by a comma.
+type SurfaceDestination struct {
+	ID          string   `json:"id"`
+	Label       string   `json:"label"`
+	Description string   `json:"description"`
+	Path        string   `json:"path"`
+	Place       string   `json:"place"`
+	RequiresAny []string `json:"requires_any"`
+}
+
+func surfaceDestinations() []SurfaceDestination {
+	page := func(id, label, description, path, place string, requiresAny ...string) SurfaceDestination {
+		return SurfaceDestination{ID: id, Label: label, Description: description, Path: path, Place: place, RequiresAny: append([]string{}, requiresAny...)}
+	}
+	return []SurfaceDestination{
+		page("home", "Home", "", "/", PlaceMenu),
+		page("inbox", "Inbox", "", "/inbox", PlaceMenu),
+		page("team", "Team", "Who is working, and your personas", "/team", PlaceMenu+","+PlaceFeatures),
+		page("features", "All features", "", "/features", PlaceMenu),
+		page("automations", "Automations", "Things Aura does without being asked", "/automations", PlaceFeatures),
+		page("goals", "Goals", "Things Aura works on until they are done", "/goals", PlaceFeatures),
+		page("apps", "Apps", "Gmail, Calendar, GitHub, and more", "/apps", PlaceFeatures),
+		page("memory", "Memory", "What Aura knows, and your documents", "/memory", PlaceFeatures),
+		page("views", "Saved views", "Charts, tables, and forms Aura made", "/views", PlaceFeatures),
+		page("devices", "Devices", "Where Aura can work", "/devices", PlaceFeatures),
+		page("screen", "Screen control", "Aura clicks and types while you watch", "/screen-control", PlaceFeatures),
+		page("health", "Health", "Problems, updates, and backups", "/health", PlaceFeatures),
+		page("smart_home", "Smart home", "Lights, climate, and scenes", "/smart-home", PlaceFeatures, "smarthome", "ambient"),
+		page("meetings", "Meetings", "Notes and summaries of your talks", "/meetings", PlaceFeatures, "meetings"),
+		page("settings", "Settings", "", "/settings", PlaceFooter),
+	}
+}
+
 type SurfaceSettingsGroup struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
@@ -29,6 +69,7 @@ type SurfaceSettingsDomain struct {
 type SurfaceIA struct {
 	Version           int                       `json:"version"`
 	TopDestinations   []SurfaceNamedItem        `json:"top_destinations"`
+	Destinations      []SurfaceDestination      `json:"destinations"`
 	InboxTabs         []SurfaceNamedItem        `json:"inbox_tabs"`
 	OperationsTabs    []SurfaceNamedItem        `json:"operations_tabs"`
 	SettingsGroups    []SurfaceSettingsGroup    `json:"settings_groups"`
@@ -60,6 +101,7 @@ func SurfaceIAContract() SurfaceIA {
 			{ID: "operations", Label: "Operations"},
 			{ID: "settings", Label: "Settings"},
 		},
+		Destinations: surfaceDestinations(),
 		InboxTabs: []SurfaceNamedItem{
 			{ID: "needs_you", Label: "Needs you"},
 			{ID: "updates", Label: "Updates"},
@@ -117,7 +159,7 @@ func SurfaceIAContract() SurfaceIA {
 			{ID: "high", Label: "High"},
 			{ID: "max", Label: "Max"},
 		},
-		SessionRowActions: []string{"move_to_project", "rename", "fork", "delete"},
+		SessionRowActions: []string{"move_to_project", "rename", "fork", "save_as_file", "delete"},
 		TuneLabel:         "Tune",
 	}
 }

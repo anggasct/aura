@@ -844,6 +844,32 @@ func TestLifecycleSmokeGateRealServerRestartConfigAndVisionTurn(t *testing.T) {
 		t.Fatalf("persisted session events missing multi-tool todo_update calls: %s", eventsResp.Body)
 	}
 
+	// Every source of Home answers on a real server, and the chat just held is
+	// found by search and can be saved as a file.
+	homeResp := doE2EJSON(t, client, http.MethodGet, baseURL2+"/v1/app/home", claimBody.Credential, nil)
+	if homeResp.Status != http.StatusOK {
+		t.Fatalf("GET /v1/app/home = %d, body=%s", homeResp.Status, homeResp.Body)
+	}
+	var homeBody struct {
+		HasChats    bool                     `json:"has_chats"`
+		Features    []appchannel.HomeFeature `json:"features"`
+		Unavailable []string                 `json:"unavailable"`
+	}
+	if err := json.Unmarshal(homeResp.Body, &homeBody); err != nil {
+		t.Fatalf("decode home: %v", err)
+	}
+	if !homeBody.HasChats || len(homeBody.Features) == 0 || len(homeBody.Unavailable) != 0 {
+		t.Fatalf("home has_chats=%v features=%d unavailable=%v body=%s", homeBody.HasChats, len(homeBody.Features), homeBody.Unavailable, homeResp.Body)
+	}
+	searchResp := doE2EJSON(t, client, http.MethodGet, baseURL2+"/v1/app/sessions?q=updated+checklist", claimBody.Credential, nil)
+	if searchResp.Status != http.StatusOK || !strings.Contains(string(searchResp.Body), sessionID) {
+		t.Fatalf("search = %d, body=%s", searchResp.Status, searchResp.Body)
+	}
+	transcriptResp := doE2EJSON(t, client, http.MethodGet, baseURL2+"/v1/app/sessions/"+sessionID+"/transcript?format=markdown", claimBody.Credential, nil)
+	if transcriptResp.Status != http.StatusOK || !strings.Contains(string(transcriptResp.Body), "Analyzed image and updated checklist.") {
+		t.Fatalf("transcript = %d, body=%s", transcriptResp.Status, transcriptResp.Body)
+	}
+
 	stop2()
 }
 
