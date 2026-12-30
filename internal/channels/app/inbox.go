@@ -300,6 +300,8 @@ type InboxService interface {
 	ResolveAbout(ctx context.Context, ownerID, inboxUpdateID, automationID string) (InboxAboutContext, error)
 	SessionNeedsCounts(ctx context.Context, ownerID string) (map[string]int, error)
 	Subscribe(fn func(ownerID string)) func()
+	// MarkAnnounced is called before inbox.changed is published.
+	MarkAnnounced(ctx context.Context, ownerID string)
 }
 
 type inboxSeenRequest struct {
@@ -659,11 +661,20 @@ func (h *Handler) handleInboxEffectMark(w http.ResponseWriter, r *http.Request, 
 	})
 }
 
+const inboxChangedTimeout = 2 * time.Second
+
 func (h *Handler) broadcastInboxChanged(ctx context.Context, ownerID string) {
 	if h == nil || h.inbox == nil || h.hub == nil || strings.TrimSpace(ownerID) == "" {
 		return
 	}
-	counts, err := h.inbox.Count(ctx, ownerID)
+	// Separate deadlines: a MarkAnnounced held up by another writer must not
+	// leave Count an expired context, which would publish zero counts.
+	markCtx, cancelMark := context.WithTimeout(context.WithoutCancel(ctx), inboxChangedTimeout)
+	defer cancelMark()
+	h.inbox.MarkAnnounced(markCtx, ownerID)
+	countCtx, cancelCount := context.WithTimeout(context.WithoutCancel(ctx), inboxChangedTimeout)
+	defer cancelCount()
+	counts, err := h.inbox.Count(countCtx, ownerID)
 	if err != nil {
 		return
 	}

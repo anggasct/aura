@@ -315,8 +315,18 @@ func (s *Store) DecideProposal(ctx context.Context, id, status, runID string, at
 }
 
 func (s *Store) expireProposals(ctx context.Context, now time.Time) error {
+	cutoff := now.Add(-ProposalTTL).UTC().Format(time.RFC3339Nano)
+	// Listing is polled, so take the write lock only when something is due.
+	var due bool
+	if err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM workflow_proposal WHERE status = ? AND created_at < ?)`,
+		ProposalProposed, cutoff).Scan(&due); err != nil {
+		return sqlite.Classify(fmt.Errorf("expire proposals: %w", err))
+	}
+	if !due {
+		return nil
+	}
 	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `UPDATE workflow_proposal SET status = ? WHERE status = ? AND created_at < ?`,
-		ProposalExpired, ProposalProposed, now.Add(-ProposalTTL).UTC().Format(time.RFC3339Nano)); err != nil {
+		ProposalExpired, ProposalProposed, cutoff); err != nil {
 		return sqlite.Classify(fmt.Errorf("expire proposals: %w", err))
 	}
 	return nil

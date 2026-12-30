@@ -471,9 +471,7 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 	h.relay = newRelayManager(h, opts.Identity, opts.Config.Relay, clock, logger)
 	if h.inbox != nil {
 		h.inboxUnsub = h.inbox.Subscribe(func(ownerID string) {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			h.broadcastInboxChanged(ctx, ownerID)
+			h.broadcastInboxChanged(context.Background(), ownerID)
 		})
 	}
 	return h, nil
