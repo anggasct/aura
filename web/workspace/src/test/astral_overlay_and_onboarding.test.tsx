@@ -804,6 +804,15 @@ describe('Aura Astral Overlay HUD & End-User Onboarding', () => {
     await waitFor(() => expect(screen.getByTestId('astral-grounder-probe-error')).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: 'Switch to Cloud Live' }));
     expect(screen.getByTestId('astral-grounding-preset-cloud_live')).toHaveAttribute('aria-pressed', 'true');
+
+    // Cloud Live is what this screen last read, so going there drops the edits.
+    fireEvent.click(screen.getByTestId('astral-grounding-preset-hybrid_turbo'));
+    expect(screen.getByLabelText(/Server API Key/i)).toHaveValue('');
+    // So does clicking that preset's own card.
+    fireEvent.change(screen.getByLabelText(/Server API Key/i), { target: { value: 'vault://homelab_vllm_key' } });
+    fireEvent.click(screen.getByTestId('astral-grounding-preset-cloud_live'));
+    fireEvent.click(screen.getByTestId('astral-grounding-preset-hybrid_turbo'));
+    expect(screen.getByLabelText(/Server API Key/i)).toHaveValue('');
   });
 
   it('routes aura://astral-focus-approval from overlay to Inbox and highlights the target approval card in main App', async () => {

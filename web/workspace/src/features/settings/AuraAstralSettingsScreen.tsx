@@ -265,10 +265,10 @@ export function AuraAstralSettingsScreen({
     setAllowLANLocalHTTP(configuredAllowLAN);
   }, [configuredAllowLAN, configuredEndpoint, configuredKeyRef, configuredModel, configuredPreset]);
 
-  // Follow the config each time it is read, unless the owner has unsaved edits.
-  // Saving alone must not: when a restart is pending the config here is still the
-  // old one, and the form would jump back to it. Done while rendering, so no click
-  // can land between a new config and the form showing it.
+  // Follow the config when its revision or a grounding value changes, unless the
+  // owner has unsaved edits. Saving alone must not copy it back: while a restart is
+  // pending this screen has not read the new config yet. Done while rendering, so
+  // no click can land between a new config and the form showing it.
   const configRead = JSON.stringify([
     doc?.active_revision,
     configuredPreset,
