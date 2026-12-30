@@ -221,6 +221,25 @@ func TestAppInboxAnnouncesChangesNoWriterReports(t *testing.T) {
 		return err
 	})
 
+	grants := principal.NewStandingGrantStore(db)
+	var grant principal.StandingGrant
+	expectAnnouncement("a standing permission is given", func() error {
+		var err error
+		grant, err = grants.Grant(ctx, &principal.StandingGrant{
+			PrincipalID: principal.OwnerID,
+			AgentID:     "main",
+			ToolName:    "files.write",
+			GrantedBy:   principal.OwnerID,
+			GrantedAt:   clock(),
+			ExpiresAt:   clock().Add(24 * time.Hour),
+		})
+		return err
+	})
+	expectAnnouncement("the standing permission is revoked from the terminal", func() error {
+		_, err := grants.Revoke(ctx, grant.ID, clock())
+		return err
+	})
+
 	limits := &appConstitutionLimitsNotifier{inboxUpdates: updates, now: clock}
 	expectAnnouncement("a spending limit notice is written", func() error {
 		return limits.dispatch(ctx, principal.OwnerID, "limits:announce", "daily", "Daily limit reached", "Aura paused paid work.", false, "reached")

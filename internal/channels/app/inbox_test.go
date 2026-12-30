@@ -45,6 +45,8 @@ type testInboxService struct {
 	about   map[string]appchannel.InboxAboutContext
 	subs    []func(string)
 	unsubs  int
+	// holdMark makes MarkAnnounced last until its deadline, as behind a lock.
+	holdMark bool
 }
 
 func (s *testInboxService) Open(_ context.Context, req appchannel.InboxListRequest) (appchannel.InboxListResponse, error) {
@@ -89,7 +91,10 @@ func (s *testInboxService) Open(_ context.Context, req appchannel.InboxListReque
 	}, nil
 }
 
-func (s *testInboxService) Count(_ context.Context, _ string) (appchannel.InboxCounts, error) {
+func (s *testInboxService) Count(ctx context.Context, _ string) (appchannel.InboxCounts, error) {
+	if ctx.Err() != nil {
+		return appchannel.InboxCounts{}, nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	unseen := 0
@@ -188,7 +193,11 @@ func (s *testInboxService) SessionNeedsCounts(_ context.Context, _ string) (map[
 	return out, nil
 }
 
-func (s *testInboxService) MarkAnnounced(context.Context, string) {}
+func (s *testInboxService) MarkAnnounced(ctx context.Context, _ string) {
+	if s.holdMark {
+		<-ctx.Done()
+	}
+}
 
 func (s *testInboxService) Subscribe(fn func(ownerID string)) func() {
 	s.mu.Lock()
@@ -944,5 +953,42 @@ func TestInboxUpdatesSeenAndAboutMessages(t *testing.T) {
 	}
 	if !submitted[3].InputTainted || submitted[3].InputTaintSource != turn.TaintSourceScheduleOrigin {
 		t.Fatalf("tainted automation turn taint = (%v, %q), want (true, schedule_origin)", submitted[3].InputTainted, submitted[3].InputTaintSource)
+	}
+}
+
+func TestInboxChangedKeepsCountsWhenMarkAnnouncedIsHeldUp(t *testing.T) {
+	hub := turn.NewSessionHub(turn.SessionHubOptions{})
+	cfg := appchannel.Default()
+	cfg.Enabled = true
+	inboxSvc := &testInboxService{open: []appchannel.InboxItem{{ID: "waiting"}}, holdMark: true}
+	h, err := appchannel.NewHandler(&appchannel.HandlerOptions{Config: &cfg, Hub: hub, Inbox: inboxSvc})
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	t.Cleanup(func() { h.Close() })
+	frames := hub.Subscribe(t.Context(), principal.OwnerID, "", 0)
+	t.Cleanup(frames.Close)
+
+	inboxSvc.mu.Lock()
+	subs := slices.Clone(inboxSvc.subs)
+	inboxSvc.mu.Unlock()
+	for _, notify := range subs {
+		notify(principal.OwnerID)
+	}
+
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case frame := <-frames.Frames():
+			if frame.Type != "inbox.changed" {
+				continue
+			}
+			if !strings.Contains(string(frame.Payload), `"needs":1`) {
+				t.Fatalf("inbox.changed payload = %s, want needs 1", frame.Payload)
+			}
+			return
+		case <-timeout:
+			t.Fatal("no inbox.changed frame")
+		}
 	}
 }

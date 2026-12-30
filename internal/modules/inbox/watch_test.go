@@ -126,3 +126,61 @@ func TestWatchChecksOnItsIntervalUntilStopped(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 }
+
+type watchedDone struct {
+	rules    []StandingRule
+	approved int
+	settled  []Item
+}
+
+func (w *watchedDone) ListStandingRules(context.Context, string, time.Time) ([]StandingRule, error) {
+	return slices.Clone(w.rules), nil
+}
+
+func (w *watchedDone) CountApprovedSince(context.Context, string, time.Time) (int, error) {
+	return w.approved, nil
+}
+
+func TestWatchCoversWhatOnlyTheDoneViewShows(t *testing.T) {
+	ctx := t.Context()
+	done := &watchedDone{}
+	s := NewService(&Deps{
+		DoneSources: []DoneSource{&FuncDoneSource{SourceName: "done_silent", SettledFn: func(context.Context, string, time.Time) ([]Item, error) {
+			return slices.Clone(done.settled), nil
+		}}},
+		StandingRules: done,
+		ReviewerStats: done,
+	})
+	t.Cleanup(s.Close)
+	notified := 0
+	s.Subscribe(func(string) { notified++ })
+	stop := s.Watch(ctx, "owner", time.Hour)
+	t.Cleanup(stop)
+
+	steps := []struct {
+		name   string
+		change func()
+	}{
+		{name: "something settled", change: func() { done.settled = []Item{{ID: "a"}} }},
+		{name: "rule added", change: func() { done.rules = []StandingRule{{ID: "r"}} }},
+		{name: "rule revoked", change: func() { done.rules = nil }},
+		{name: "reviewer decided", change: func() { done.approved = 1 }},
+	}
+	for i, step := range steps {
+		step.change()
+		s.checkWatched(ctx)
+		s.checkWatched(ctx)
+		if notified != i+1 {
+			t.Fatalf("after %q: notified %d times, want %d", step.name, notified, i+1)
+		}
+	}
+}
+
+func TestWatchDelayGrowsWithASlowCheck(t *testing.T) {
+	if got := watchDelay(5*time.Second, 10*time.Millisecond); got != 5*time.Second {
+		t.Fatalf("delay after a quick check = %v, want the interval", got)
+	}
+	if got := watchDelay(5*time.Second, time.Second); got != watchBackoff*time.Second {
+		t.Fatalf("delay after a slow check = %v, want %v", got, watchBackoff*time.Second)
+	}
+}

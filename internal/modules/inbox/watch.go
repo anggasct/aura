@@ -15,8 +15,15 @@ const (
 
 	watchTimeout      = 10 * time.Second
 	watchUpdatesLimit = 200
-	// Not a source name a module would pick, so it cannot collide with one.
-	watchUpdatesKey = "\x00updates"
+	// A check that grows slow with history waits this many times its own
+	// duration, so watching never takes more than a twentieth of the time.
+	watchBackoff = 20
+
+	// Not source names a module would pick, so they cannot collide with one.
+	watchUpdatesKey  = "\x00updates"
+	watchUnseenKey   = "\x00unseen"
+	watchRulesKey    = "\x00rules"
+	watchReviewerKey = "\x00reviewer"
 )
 
 type inboxDigests map[string][sha256.Size]byte
@@ -56,14 +63,16 @@ func (s *Service) Watch(ctx context.Context, ownerID string, interval time.Durat
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
+		timer := time.NewTimer(interval)
+		defer timer.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
+			case <-timer.C:
+				started := time.Now()
 				s.checkWatched(ctx)
+				timer.Reset(watchDelay(interval, time.Since(started)))
 			}
 		}
 	}()
@@ -71,6 +80,10 @@ func (s *Service) Watch(ctx context.Context, ownerID string, interval time.Durat
 		cancel()
 		<-done
 	}
+}
+
+func watchDelay(interval, took time.Duration) time.Duration {
+	return max(interval, watchBackoff*took)
 }
 
 // MarkAnnounced records the current Inbox as already known to subscribers, so a
@@ -132,20 +145,51 @@ func (s *Service) digest(ctx context.Context, ownerID string) inboxDigests {
 			for i := range items {
 				items[i].CreatedAt = time.Time{}
 			}
-			if sum, ok := digestOf(items); ok {
-				out[src.Name()] = sum
-			}
+			addDigest(out, src.Name(), items)
 		}
 	}
+	now := s.now(time.Time{})
 	if s.updates != nil {
-		since := s.now(time.Time{}).Add(-UpdateRetention)
+		since := now.Add(-UpdateRetention)
 		if recs, err := s.updates.ListPage(ctx, ownerID, since, nil, watchUpdatesLimit); err == nil {
-			if sum, ok := digestOf(recs); ok {
-				out[watchUpdatesKey] = sum
-			}
+			addDigest(out, watchUpdatesKey, recs)
+		}
+		// Covers entries older than the newest page.
+		if unseen, err := s.updates.CountUnseen(ctx, ownerID, since); err == nil {
+			addDigest(out, watchUnseenKey, []int{unseen})
 		}
 	}
+	s.digestDone(ctx, ownerID, now, out)
 	return out
+}
+
+// digestDone covers what only the Done view shows.
+func (s *Service) digestDone(ctx context.Context, ownerID string, now time.Time, out inboxDigests) {
+	since := now.Add(-DoneRetention)
+	for _, src := range s.doneSources {
+		if src == nil {
+			continue
+		}
+		if items, err := src.SettledSince(ctx, ownerID, since); err == nil {
+			addDigest(out, src.Name(), items)
+		}
+	}
+	if s.standingRules != nil {
+		if rules, err := s.standingRules.ListStandingRules(ctx, ownerID, now); err == nil {
+			addDigest(out, watchRulesKey, rules)
+		}
+	}
+	if s.reviewerStats != nil {
+		if approved, err := s.reviewerStats.CountApprovedSince(ctx, ownerID, since); err == nil {
+			addDigest(out, watchReviewerKey, []int{approved})
+		}
+	}
+}
+
+func addDigest[T any](out inboxDigests, key string, entries []T) {
+	if sum, ok := digestOf(entries); ok {
+		out[key] = sum
+	}
 }
 
 // digestOf ignores order, so a source that lists the same entries in another
