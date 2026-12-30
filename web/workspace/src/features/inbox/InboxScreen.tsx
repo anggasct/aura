@@ -130,6 +130,8 @@ export interface InboxScreenProps {
   disconnected?: boolean;
   liveNeedsCount?: number;
   liveUpdatesUnseen?: number;
+  /** Goes up each time the server says the Inbox changed: the open tab loads again. */
+  changeSeq?: number;
   externalDecidedElsewhere?: Record<string, string>;
   fallbackItems?: InboxItem[];
   onCountsChanged?: (needs: number, updatesUnseen?: number) => void;
@@ -149,6 +151,7 @@ export function InboxScreen({
   disconnected = false,
   liveNeedsCount,
   liveUpdatesUnseen,
+  changeSeq,
   externalDecidedElsewhere,
   fallbackItems,
   onCountsChanged,
@@ -215,8 +218,11 @@ export function InboxScreen({
     [externalDecidedElsewhere, decidedElsewhere],
   );
 
+  const needsRequestRef = useRef(0);
   const loadNeeds = useCallback(
     async (cursor?: string) => {
+      // Only the latest load may write: an older answer can arrive after a newer one.
+      const request = ++needsRequestRef.current;
       setNeedsLoading(true);
       if (!cursor) {
         setNeedsError(null);
@@ -224,6 +230,7 @@ export function InboxScreen({
       }
       try {
         const res = await client.getInbox({ view: 'needs', cursor, limit: 50 });
+        if (request !== needsRequestRef.current) return;
         if (typeof res?.view !== 'string' && !Array.isArray(res?.items) && fallbackItems) {
           setUsesFallback(true);
           setNeedsItems(fallbackItems);
@@ -237,18 +244,19 @@ export function InboxScreen({
         setUpdatesUnseen(res.updates_unseen ?? 0);
         setNeedsCursor(res.next_cursor || undefined);
         setUnavailableSources(res.unavailable || []);
-        onCountsChanged?.(res.needs ?? 0, res.updates_unseen ?? 0);
+        onCountsChangedRef.current?.(res.needs ?? 0, res.updates_unseen ?? 0);
       } catch (err) {
+        if (request !== needsRequestRef.current) return;
         if (err instanceof AuraApiError && err.status === 403 && err.code === 'capability_denied') {
           setNoPermission(true);
         } else {
           setNeedsError(err instanceof Error ? err.message : 'Could not load your inbox.');
         }
       } finally {
-        setNeedsLoading(false);
+        if (request === needsRequestRef.current) setNeedsLoading(false);
       }
     },
-    [client, onCountsChanged, fallbackItems],
+    [client, fallbackItems],
   );
 
   useEffect(() => {
@@ -270,7 +278,7 @@ export function InboxScreen({
         setNeedsTotal(res.needs ?? 0);
         setUpdatesUnseen(res.updates_unseen ?? 0);
         setUnavailableSources(res.unavailable || []);
-        onCountsChanged?.(res.needs ?? 0, res.updates_unseen ?? 0);
+        onCountsChangedRef.current?.(res.needs ?? 0, res.updates_unseen ?? 0);
       } catch (err) {
         if (err instanceof AuraApiError && err.status === 403 && err.code === 'capability_denied') {
           setNoPermission(true);
@@ -281,7 +289,7 @@ export function InboxScreen({
         setDoneLoading(false);
       }
     },
-    [client, onCountsChanged, fallbackItems],
+    [client, fallbackItems],
   );
 
   useEffect(() => {
@@ -389,7 +397,7 @@ export function InboxScreen({
     } else if (activeTab === 'updates') {
       void loadUpdates();
     }
-  }, [activeTab, singleItem, loadNeeds, loadDone, loadUpdates, loadSingleItem]);
+  }, [activeTab, singleItem, changeSeq, loadNeeds, loadDone, loadUpdates, loadSingleItem]);
 
   useEffect(() => {
     if (typeof liveNeedsCount === 'number' && !singleItem && activeTab === 'needs_you') {

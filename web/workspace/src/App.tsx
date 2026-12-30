@@ -1363,6 +1363,8 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   teamGroupsRef.current = teamGroups;
   const [inboxNeedsCount, setInboxNeedsCount] = useState<number | null>(null);
   const [inboxUpdatesUnseen, setInboxUpdatesUnseen] = useState<number>(0);
+  // Counts alone do not say the Inbox changed: an update can leave both as they are.
+  const [inboxChangeSeq, setInboxChangeSeq] = useState(0);
   const [pendingAskAbout, setPendingAskAbout] = useState<AskAboutContext | null>(null);
   const [sessionInboxItems, setSessionInboxItems] = useState<InboxItem[]>([]);
   const [decidedElsewhereMap, setDecidedElsewhereMap] = useState<Record<string, string>>({});
@@ -2364,6 +2366,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         }
       },
       onSyncRequired: () => {
+        setInboxChangeSeq((n) => n + 1);
         if (activeSessionRef.current) {
           void loadSessionEvents(activeSessionRef.current, latestSeqRef.current || undefined, true);
         }
@@ -3014,6 +3017,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
           }
         } else if (frame.stream === 'system' && frame.type === 'inbox.changed') {
           const changed = payload as unknown as InboxChangedPayload;
+          setInboxChangeSeq((n) => n + 1);
           if (typeof changed.needs === 'number') {
             setInboxNeedsCount(changed.needs);
           }
@@ -5556,6 +5560,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
                     disconnected={wsStatus !== 'connected'}
                     liveNeedsCount={inboxNeedsCount ?? undefined}
                     liveUpdatesUnseen={inboxUpdatesUnseen}
+                    changeSeq={inboxChangeSeq}
                     externalDecidedElsewhere={decidedElsewhereMap}
                     fallbackItems={fallbackInboxItems}
                     onCountsChanged={(needs, unseen) => {

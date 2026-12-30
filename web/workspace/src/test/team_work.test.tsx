@@ -378,6 +378,7 @@ describe('Team Work contracts, monotonic sync, anchoring, notice, Team screen, a
     expect(replyPos).toBeGreaterThan(cardPos);
     expect(screen.getByText('Not checked')).toBeInTheDocument();
 
+    await bridge.subscribed;
     act(() => {
       bridge.emitFrame({
         ws_seq: 10,
@@ -1306,6 +1307,7 @@ describe('Team Work contracts, monotonic sync, anchoring, notice, Team screen, a
     });
     expect(screen.queryByTestId('tool-activity-group')).not.toBeInTheDocument();
 
+    await bridge.subscribed;
     act(() => {
       bridge.emitFrame({
         ws_seq: 30,

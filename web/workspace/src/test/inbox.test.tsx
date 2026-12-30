@@ -1281,4 +1281,101 @@ describe('Inbox Needs you, Done, Rewind, and Shared Chat Card', () => {
     fireEvent.click(screen.getByRole('button', { name: 'New Chat' }));
     await waitFor(() => expect(screen.queryByTestId('composer-about-quote')).not.toBeInTheDocument());
   });
+
+  it('ignores an older Needs you answer that arrives after a newer one', async () => {
+    const answers: Array<(res: InboxListResponse) => void> = [];
+    const bridge = new MockRuntimeBridge(
+      () => new Promise<InboxListResponse>((resolve) => answers.push(resolve)),
+    );
+    const onCountsChanged = vi.fn();
+    const view = (liveNeedsCount: number) => (
+      <InboxScreen
+        client={client}
+        activeTab="needs_you"
+        onSelectTab={vi.fn()}
+        liveNeedsCount={liveNeedsCount}
+        onCountsChanged={onCountsChanged}
+      />
+    );
+    const client = new AuraWorkspaceClient(bridge);
+    const { rerender } = render(view(1));
+    await waitFor(() => expect(answers).toHaveLength(1));
+    // The item is answered while the first load is still on its way.
+    rerender(view(0));
+    await waitFor(() => expect(answers).toHaveLength(2));
+
+    await act(async () => {
+      answers[1]({ view: 'needs', items: [], needs: 0, updates_unseen: 0 });
+    });
+    await act(async () => {
+      answers[0]({ view: 'needs', items: [makePermissionItem()], needs: 1, updates_unseen: 0 });
+    });
+
+    expect(screen.queryByText('Allow editing readme file?')).not.toBeInTheDocument();
+    expect(screen.getByText(/all caught up/i)).toBeInTheDocument();
+    expect(onCountsChanged).toHaveBeenLastCalledWith(0, 0);
+  });
+
+
+  it('keeps a load in flight when the parent re-renders with a new callback', async () => {
+    const answers: Array<(res: InboxListResponse) => void> = [];
+    const client = new AuraWorkspaceClient(
+      new MockRuntimeBridge(() => new Promise<InboxListResponse>((resolve) => answers.push(resolve))),
+    );
+    // A new function every time, as App passes while a reply is streaming.
+    const view = () => (
+      <InboxScreen client={client} activeTab="needs_you" onSelectTab={vi.fn()} onCountsChanged={() => {}} />
+    );
+    const { rerender } = render(view());
+    await waitFor(() => expect(answers).toHaveLength(1));
+    rerender(view());
+    rerender(view());
+
+    await act(async () => {
+      answers[0]({ view: 'needs', items: [makePermissionItem()], needs: 1, updates_unseen: 0 });
+    });
+
+    expect(screen.getByText('Allow editing readme file?')).toBeInTheDocument();
+    expect(answers).toHaveLength(1);
+  });
+
+  it('reloads the open tab when the server says the Inbox changed without new counts', async () => {
+    window.history.replaceState({}, '', '/inbox/updates');
+    const update = (id: string, title: string): InboxItem =>
+      ({
+        id,
+        kind: 'update',
+        group: 'update',
+        status: 'open',
+        title,
+        summary: title,
+        created_at: '2026-12-26T09:00:00Z',
+        update: { kind: 'brief', text: title, unseen: false },
+      }) as InboxItem;
+    const updates = [update('upd_1', 'Your morning brief')];
+    const bridge = new MockRuntimeBridge((path) => {
+      if (path === '/v1/app/web/me') {
+        return { device_id: 'dev_web_1', owner_id: 'owner_1', platform: 'web', capabilities: ['chat', 'approvals'] };
+      }
+      if (path.startsWith('/v1/app/inbox')) {
+        const items = path.includes('view=updates') ? [...updates] : [];
+        return { view: path.includes('view=updates') ? 'updates' : 'needs', needs: 0, updates_unseen: 0, items };
+      }
+      if (path.startsWith('/v1/app/sessions')) return { sessions: [] };
+      if (path === '/v1/app/approvals') return { approvals: [] };
+      if (path === '/v1/app/clarifications') return { clarifications: [] };
+      return {};
+    });
+
+    render(<App initialClient={new AuraWorkspaceClient(bridge)} />);
+    expect((await screen.findAllByText('Your morning brief')).length).toBeGreaterThan(0);
+
+    updates.unshift(update('upd_2', 'Message from another agent'));
+    await bridge.subscribed;
+    act(() => {
+      bridge.emitFrame({ stream: 'system', type: 'inbox.changed', payload: { kind: 'update' } });
+    });
+
+    expect((await screen.findAllByText('Message from another agent')).length).toBeGreaterThan(0);
+  });
 });

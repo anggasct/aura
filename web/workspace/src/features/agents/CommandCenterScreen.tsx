@@ -146,10 +146,18 @@ export function CommandCenterScreen({
   const selectedRunIdRef = useRef<string>('');
   selectedRunIdRef.current = selectedRun?.id || '';
 
-  useEffect(() => {
+  // A draft belongs to one run. Cleared while rendering: an effect would run after
+  // the box is on screen and could wipe what was just typed into it.
+  const steerRunKey = selectedRun ? `${selectedRun.kind}:${selectedRun.id}` : '';
+  const [steerDraftRunKey, setSteerDraftRunKey] = useState(steerRunKey);
+  if (steerRunKey !== steerDraftRunKey) {
+    setSteerDraftRunKey(steerRunKey);
     setSteerInterrupt(false);
     setSteerMessage('');
     setSteerTarget('');
+  }
+
+  useEffect(() => {
     if (!selectedRun) {
       setTrace(null);
       setLiveBoardMessages([]);

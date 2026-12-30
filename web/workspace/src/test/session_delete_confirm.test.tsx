@@ -154,6 +154,7 @@ describe('deleting a chat', () => {
     render(<App initialClient={new AuraWorkspaceClient(bridge)} />);
     await screen.findByRole('button', { name: 'Delete Weekend plan fork' });
 
+    await bridge.subscribed;
     act(() =>
       bridge.emitFrame({
         stream: 'chat',

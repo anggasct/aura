@@ -196,6 +196,7 @@ describe('Staff delegation wakeup notices and live Inbox clarifications', () => 
         },
       },
     };
+    await bridge.subscribed;
     act(() => {
       bridge.emitFrame(liveExecFrame);
     });
@@ -319,10 +320,11 @@ describe('Staff delegation wakeup notices and live Inbox clarifications', () => 
       });
     });
 
+    // The Inbox shows a skeleton while it loads again, so wait for the empty state.
     await waitFor(() => {
-      expect(screen.queryByText('Should the tone be formal or casual?')).not.toBeInTheDocument();
+      expect(screen.getByText(/all caught up/i)).toBeInTheDocument();
     });
+    expect(screen.queryByText('Should the tone be formal or casual?')).not.toBeInTheDocument();
     expect(screen.queryByTestId('inbox-badge')).not.toBeInTheDocument();
-    expect(screen.getByText(/all caught up/i)).toBeInTheDocument();
   });
 });

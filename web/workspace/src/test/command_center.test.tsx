@@ -222,4 +222,48 @@ describe('Command Center Live Agents, Trace, Worktree & Staff Clarifications', (
     });
     expect(executed[1].session_id).toBeUndefined();
   });
+
+  it('keeps what is typed as soon as the message box appears', async () => {
+    const executed: Array<Record<string, unknown>> = [];
+    const bridge = new MockRuntimeBridge((path, method, body) => {
+      if (path.startsWith('/v1/app/activity/runs') && method === 'GET') {
+        return {
+          runs: [
+            {
+              kind: 'staff',
+              id: 'child_eng_1',
+              name: 'Engineer',
+              state: 'running',
+              background: true,
+              tokens_used: 1800,
+              cost_micros: 400,
+              tainted: false,
+              created_at: '2026-12-23T08:00:00Z',
+              updated_at: '2026-12-23T08:01:00Z',
+            },
+          ],
+          pending_staff_clarifications: [],
+        };
+      }
+      if (path === '/v1/app/operations/staff.message' && method === 'POST') {
+        executed.push((body || {}) as Record<string, unknown>);
+        return { ok: true, data: { child_id: 'child_eng_1', state: 'running' } };
+      }
+      return {};
+    });
+    render(<CommandCenterScreen client={new AuraWorkspaceClient(bridge)} latestActivityFrame={null} />);
+
+    // Type in the same turn the box first shows up, before anything else runs.
+    let typed = false;
+    await waitFor(() => {
+      const input = screen.getByTestId('steer-run-input');
+      if (typed) return;
+      typed = true;
+      fireEvent.change(input, { target: { value: 'Skip integration tests' } });
+    });
+
+    expect((screen.getByTestId('steer-run-input') as HTMLInputElement).value).toBe('Skip integration tests');
+    fireEvent.click(screen.getByTestId('steer-run-btn'));
+    await waitFor(() => expect(executed).toHaveLength(1));
+  });
 });
