@@ -24,7 +24,6 @@ import (
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/model"
 	"github.com/anggasct/aura/internal/platform/secret"
-	dbsqlite "github.com/anggasct/aura/internal/platform/sqlite"
 )
 
 const (
@@ -471,8 +470,11 @@ func (s *ControlService) applyPatchLocked(
 		autoRebased bool
 	)
 
-	txErr := dbsqlite.RunInTx(ctx, s.store.DB(), func(txCtx context.Context) error {
-		eff, active, err := s.currentEffectiveLocked(txCtx)
+	// No transaction around this: planning reads vault secrets on their own pool
+	// connections, which deadlocks against a held one, and CommitRevision itself
+	// rejects a base revision that moved.
+	planAndCommit := func() error {
+		eff, active, err := s.currentEffectiveLocked(ctx)
 		if err != nil {
 			return err
 		}
@@ -481,9 +483,9 @@ func (s *ControlService) applyPatchLocked(
 
 		var domainOverrides map[string]any
 		if s.domainOverrides != nil {
-			domainOverrides = s.domainOverrides(txCtx)
+			domainOverrides = s.domainOverrides(ctx)
 		}
-		baselines, baseErr := s.computeBudgetBaselinesLocked(txCtx, eff, active.ActiveRevision, domainOverrides)
+		baselines, baseErr := s.computeBudgetBaselinesLocked(ctx, eff, active.ActiveRevision, domainOverrides)
 		if baseErr != nil {
 			return baseErr
 		}
@@ -497,7 +499,7 @@ func (s *ControlService) applyPatchLocked(
 			if actionKind != configcontrol.ActionConfigApply || baseRevision < 0 || baseRevision > active.ActiveRevision {
 				return fault.New(configcontrol.ErrorCodeRevisionConflict, fmt.Sprintf("base_revision %d does not match active revision %d", baseRevision, active.ActiveRevision))
 			}
-			rebasedPatch, basePlan, rebaseErr := s.attemptAutoRebaseLocked(txCtx, eff, active.ActiveRevision, baseRevision, patch, domainOverrides, baselines)
+			rebasedPatch, basePlan, rebaseErr := s.attemptAutoRebaseLocked(ctx, eff, active.ActiveRevision, baseRevision, patch, domainOverrides, baselines)
 			if rebaseErr != nil {
 				return rebaseErr
 			}
@@ -526,7 +528,7 @@ func (s *ControlService) applyPatchLocked(
 		if meshScope != "" && meshScope != configcontrol.MeshScopeGlobal && meshScope != configcontrol.MeshScopeNodeLocal {
 			return fault.New(configcontrol.ErrorCodeInvalidArgument, fmt.Sprintf("invalid mesh_scope %q", meshScope))
 		}
-		secretLookup, sErr := s.secretScopeLookup(txCtx)
+		secretLookup, sErr := s.secretScopeLookup(ctx)
 		if sErr != nil {
 			return sErr
 		}
@@ -618,7 +620,7 @@ func (s *ControlService) applyPatchLocked(
 			commitReq.UnlockProof = unlockProof
 		}
 
-		cRev, nState, cErr := s.store.CommitRevision(txCtx, &commitReq)
+		cRev, nState, cErr := s.store.CommitRevision(ctx, &commitReq)
 		if cErr != nil {
 			return cErr
 		}
@@ -626,9 +628,9 @@ func (s *ControlService) applyPatchLocked(
 		nextActive = nState
 		afterEff = plan.ResultEffective
 		return nil
-	})
-	if txErr != nil {
-		return nil, txErr
+	}
+	if err := planAndCommit(); err != nil {
+		return nil, err
 	}
 
 	var reloaded []string
