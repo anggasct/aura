@@ -67,6 +67,26 @@ function buildPairRoutes(options: {
   };
 }
 
+// Kept from before the timers are faked. Pairing hashes with WebCrypto, which
+// finishes on the real event loop, not after any fixed number of microtasks.
+const realSetTimeout = globalThis.setTimeout;
+
+async function startPairing(reached: () => boolean) {
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: /Verify Identity & Pair/i }));
+  });
+  for (let turn = 0; turn < 1000 && !reached(); turn += 1) {
+    await act(async () => {
+      await new Promise((resolve) => realSetTimeout(resolve, 1));
+    });
+  }
+  expect(reached()).toBe(true);
+}
+
+const showsMatchNumber = () => screen.queryByTestId('pair-match-number') !== null;
+const polls = (bridge: MockRuntimeBridge) =>
+  bridge.calls.filter((c) => c.path === '/v1/app/pair/status/pair_req_p256_01').length;
+
 describe('PairScreen pairing approval polling and cancellation', () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -123,10 +143,7 @@ describe('PairScreen pairing approval polling and cancellation', () => {
       target: { value: 'PAIR-1234-5678' },
     });
 
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Verify Identity & Pair/i }));
-      await Promise.resolve();
-    });
+    await startPairing(showsMatchNumber);
 
     expect(
       screen.getByText('Waiting for owner approval on your phone or terminal (5:00 remaining)...'),
@@ -177,10 +194,7 @@ describe('PairScreen pairing approval polling and cancellation', () => {
       target: { value: 'PAIR-CANCEL-1' },
     });
 
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Verify Identity & Pair/i }));
-      await Promise.resolve();
-    });
+    await startPairing(showsMatchNumber);
 
     const cancelButton = screen.getByRole('button', { name: 'Cancel' });
     await act(async () => {
@@ -231,10 +245,7 @@ describe('PairScreen pairing approval polling and cancellation', () => {
       target: { value: 'PAIR-UNMOUNT-1' },
     });
 
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Verify Identity & Pair/i }));
-      await Promise.resolve();
-    });
+    await startPairing(() => polls(bridge) > 0);
 
     const pollsBeforeUnmount = bridge.calls.filter(
       (c) => c.path === '/v1/app/pair/status/pair_req_p256_01',
@@ -278,10 +289,7 @@ describe('PairScreen pairing approval polling and cancellation', () => {
       target: { value: 'PAIR-PAGEHIDE-1' },
     });
 
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Verify Identity & Pair/i }));
-      await Promise.resolve();
-    });
+    await startPairing(() => polls(bridge) > 0);
 
     await act(async () => {
       window.dispatchEvent(new Event('pagehide'));
@@ -320,10 +328,7 @@ describe('PairScreen pairing approval polling and cancellation', () => {
         target: { value: 'PAIR-TERM-1' },
       });
 
-      await act(async () => {
-        fireEvent.click(screen.getByRole('button', { name: /Verify Identity & Pair/i }));
-        await vi.advanceTimersByTimeAsync(0);
-      });
+      await startPairing(() => screen.queryByRole('alert') !== null);
 
       expect(screen.getByRole('alert')).toHaveTextContent(`Pairing request was ${terminalState}`);
       expect(
@@ -355,10 +360,7 @@ describe('PairScreen pairing approval polling and cancellation', () => {
       target: { value: 'PAIR-EXPIRY-1' },
     });
 
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Verify Identity & Pair/i }));
-      await Promise.resolve();
-    });
+    await startPairing(showsMatchNumber);
 
     expect(
       screen.getByText('Waiting for owner approval on your phone or terminal (0:30 remaining)...'),
@@ -398,10 +400,7 @@ describe('PairScreen pairing approval polling and cancellation', () => {
       target: { value: 'PAIR-LEGACY-1' },
     });
 
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Verify Identity & Pair/i }));
-      await Promise.resolve();
-    });
+    await startPairing(showsMatchNumber);
 
     expect(screen.getByTestId('pair-match-number')).toHaveTextContent('12');
     const redeemCall = bridge.calls.find((c) => c.path === '/v1/app/pair/redeem');
