@@ -1195,17 +1195,19 @@ func setPreviewLines(req *setRequest, target *Fact, targetID string, actives []F
 	ordered := sortedSlotActives(actives)
 	for i := range ordered {
 		active := &ordered[i]
-		if active.ID == targetID || startsOnceEnded(active, req.validUntil, now) {
+		if active.ID == targetID {
 			continue
 		}
 		if historical && !shouldHistoricalFactSupersede(active, req.validFrom, req.validUntil) {
 			continue
 		}
-		line := "Supersedes active fact " + active.ID + ": " + turn.NeutralizeUntrustedMarkers(active.Key) + " = " + turn.NeutralizeUntrustedMarkers(active.Value)
-		if req.validFrom != nil && req.validFrom.After(now) && (active.ValidFrom == nil || active.ValidFrom.Before(*req.validFrom)) {
-			line += " (still in force until " + formatExpiryUTC(req.validFrom) + ")"
+		if !historical && !takesOver(active, req.validFrom, req.validUntil, now) {
+			if req.validFrom != nil && req.validFrom.After(now) && !startsLater(active, now) {
+				lines = append(lines, "Keeps active fact "+active.ID+" in force until "+formatExpiryUTC(req.validFrom)+": "+turn.NeutralizeUntrustedMarkers(active.Key)+" = "+turn.NeutralizeUntrustedMarkers(active.Value))
+			}
+			continue
 		}
-		lines = append(lines, line)
+		lines = append(lines, "Supersedes active fact "+active.ID+": "+turn.NeutralizeUntrustedMarkers(active.Key)+" = "+turn.NeutralizeUntrustedMarkers(active.Value))
 	}
 	lines = append(lines, "Approving stores this fact as owner-verified for every owner turn.")
 	return lines

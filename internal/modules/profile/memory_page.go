@@ -367,6 +367,9 @@ func (s *SQLiteStore) ListRememberedPage(ctx context.Context, ownerID, group, cu
 		"(valid_until IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', valid_until) > strftime('%Y-%m-%dT%H:%M:%fZ', ?))",
 	)
 	args = append(args, ownerID, formattedNow)
+	holds, holdsArgs := holdsSQL("profile_fact", now)
+	conds = append(conds, holds)
+	args = append(args, holdsArgs...)
 	if len(categories) > 0 {
 		placeholders := strings.Repeat("?,", len(categories))
 		placeholders = placeholders[:len(placeholders)-1]
@@ -470,7 +473,7 @@ func (s *SQLiteStore) ListActiveCandidates(ctx context.Context, ownerID string, 
 	return out, nil
 }
 
-func (s *SQLiteStore) ListEarlierVersions(ctx context.Context, fact *Fact, limit int, now time.Time) ([]Fact, error) {
+func (s *SQLiteStore) ListEarlierVersions(ctx context.Context, fact *Fact, limit int) ([]Fact, error) {
 	if s == nil || s.db == nil {
 		return nil, fault.New(ErrorCodeInvalidArgument, "database must not be nil")
 	}
@@ -485,11 +488,10 @@ func (s *SQLiteStore) ListEarlierVersions(ctx context.Context, fact *Fact, limit
 		 FROM profile_fact
 		 WHERE owner_id = ? AND agent_id = ? AND category = ? AND fact_key = ?
 		   AND id <> ?
-		   AND (status IN ('superseded', 'expired') OR faded_at IS NOT NULL
-		     OR (status = 'active' AND strftime('%Y-%m-%dT%H:%M:%fZ', valid_until) <= strftime('%Y-%m-%dT%H:%M:%fZ', ?)))
+		   AND (status IN ('superseded', 'expired') OR faded_at IS NOT NULL)
 		 ORDER BY updated_at DESC, id DESC
 		 LIMIT ?`,
-		fact.OwnerID, fact.NormalizedAgentID(), fact.Category, fact.Key, fact.ID, sqlite.FormatTime(now.UTC()), limit,
+		fact.OwnerID, fact.NormalizedAgentID(), fact.Category, fact.Key, fact.ID, limit,
 	)
 	if err != nil {
 		return nil, sqlite.Classify(fmt.Errorf("list earlier fact versions: %w", err))
@@ -565,21 +567,6 @@ func (s *SQLiteStore) RestoreDeletedFact(ctx context.Context, ownerID, factID st
 		}
 		if !rFound {
 			return fault.New(ErrorCodeProfileNotFound, "fact does not exist")
-		}
-		if restored.Status != StatusActive || restored.ValidFrom == nil || !restored.ValidFrom.After(nowUTC) {
-			return nil
-		}
-		actives, err := s.ListActive(txCtx, ownerID, restored.Category, restored.Key)
-		if err != nil {
-			return err
-		}
-		for i := range actives {
-			if actives[i].ID == restored.ID || actives[i].NormalizedAgentID() != restored.NormalizedAgentID() {
-				continue
-			}
-			if _, err := s.endFactLater(txCtx, actives[i].ID, restored.ID, *restored.ValidFrom, nowUTC); err != nil {
-				return err
-			}
 		}
 		return nil
 	})
@@ -867,9 +854,6 @@ func (s *SQLiteStore) DeleteSingleSourceSessionFacts(ctx context.Context, ownerI
 		for i, id := range factIDs {
 			args[i] = id
 		}
-		if err := s.releasePredecessors(txCtx, factIDs, time.Now().UTC()); err != nil {
-			return err
-		}
 		for _, stmt := range []string{
 			`UPDATE profile_fact SET conflicts_with_id = NULL WHERE conflicts_with_id IN (` + placeholders + `)`,
 			`UPDATE profile_fact SET superseded_by_id = NULL WHERE superseded_by_id IN (` + placeholders + `)`,
@@ -912,6 +896,7 @@ func (s *SQLiteStore) SearchOwnerFactsSafe(ctx context.Context, ownerID, rawQuer
 	}
 	formattedNow := sqlite.FormatTime(now.UTC())
 	conn := sqlite.Conn(ctx, s.db)
+	holds, holdsArgs := holdsSQL("f", now)
 	rows, err := conn.QueryContext(ctx, `
 		SELECT f.id, f.owner_id, f.agent_id, f.category, f.fact_key, f.fact_value, f.value_digest, f.status, f.origin,
 		       f.owner_verified, f.confidence, f.confidence_policy_version, f.conflicts_with_id,
@@ -925,9 +910,10 @@ func (s *SQLiteStore) SearchOwnerFactsSafe(ctx context.Context, ownerID, rawQuer
 		  AND f.owner_verified = 1
 		  AND f.faded_at IS NULL
 		  AND (f.valid_until IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_until) > strftime('%Y-%m-%dT%H:%M:%fZ', ?))
+		  AND `+holds+`
 		ORDER BY bm25(profile_fact_fts), COALESCE(f.last_used_at, '') DESC, f.id ASC
 		LIMIT ?
-	`, parsed.MatchExpr, ownerID, formattedNow, limit)
+	`, append(append([]any{parsed.MatchExpr, ownerID, formattedNow}, holdsArgs...), limit)...)
 	if err != nil {
 		return nil, sqlite.Classify(fmt.Errorf("search owner facts: %w", err))
 	}
@@ -947,6 +933,7 @@ func (s *SQLiteStore) SearchOwnerFactsSafe(ctx context.Context, ownerID, rawQuer
 	}
 	if len(out) < limit {
 		likePattern := "%" + strings.ToLower(parsed.Raw) + "%"
+		holds, holdsArgs := holdsSQL("profile_fact", now)
 		sRows, err := conn.QueryContext(ctx, `
 			SELECT `+selectProfileFactColumns+`
 			FROM profile_fact
@@ -956,9 +943,10 @@ func (s *SQLiteStore) SearchOwnerFactsSafe(ctx context.Context, ownerID, rawQuer
 			  AND faded_at IS NULL
 			  AND lower(sentence) LIKE ?
 			  AND (valid_until IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', valid_until) > strftime('%Y-%m-%dT%H:%M:%fZ', ?))
+			  AND `+holds+`
 			ORDER BY COALESCE(last_used_at, '') DESC, updated_at DESC, id DESC
 			LIMIT ?
-		`, ownerID, likePattern, formattedNow, limit-len(out))
+		`, append(append([]any{ownerID, likePattern, formattedNow}, holdsArgs...), limit-len(out))...)
 		if err != nil {
 			return nil, sqlite.Classify(fmt.Errorf("search owner fact sentences: %w", err))
 		}
@@ -1048,10 +1036,10 @@ func (s *Service) ChangeFactBySentence(ctx context.Context, ownerID, factID, sen
 	if key == "" {
 		key = "owner_note"
 	}
-	// Rewording keeps the dates that are still ahead, so a planned value stays
-	// planned and the current one still ends when the plan says.
+	// Rewording keeps the dates that are still ahead, and leaves a plan for
+	// the same subject in place.
 	var validFrom, validUntil *time.Time
-	if existing.ValidFrom != nil && existing.ValidFrom.After(now) {
+	if startsLater(&existing, now) {
 		validFrom = existing.ValidFrom
 	}
 	if existing.ValidUntil != nil && existing.ValidUntil.After(now) {
@@ -1060,6 +1048,7 @@ func (s *Service) ChangeFactBySentence(ctx context.Context, ownerID, factID, sen
 	updated, err := s.SetTemporalFact(ctx, &SetFactInput{
 		ValidFrom:    validFrom,
 		ValidUntil:   validUntil,
+		keepPlans:    validFrom == nil,
 		OwnerID:      ownerID,
 		AgentID:      existing.NormalizedAgentID(),
 		Category:     category,

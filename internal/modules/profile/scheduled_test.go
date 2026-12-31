@@ -1,12 +1,15 @@
 package profile_test
 
 import (
+	"context"
 	"database/sql"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/anggasct/aura/internal/modules/profile"
+	"github.com/anggasct/aura/internal/platform/secret"
 )
 
 type planRig struct {
@@ -82,8 +85,8 @@ func TestScheduledValueLeavesTheCurrentOneInForce(t *testing.T) {
 	plan.wantHeld(plan.start.Add(-time.Second), "Bandung")
 	plan.wantHeld(plan.start, "Surabaya")
 
-	got := plan.fact(current.ID)
-	if got.Status != profile.StatusActive || got.ValidUntil == nil || !got.ValidUntil.Equal(plan.start) || got.SupersededByID != planned.ID {
+	// Nothing about the current value changes before the date.
+	if got := plan.fact(current.ID); got.Status != profile.StatusActive || got.ValidUntil != nil || got.SupersededByID != "" {
 		t.Fatalf("current before the date = %+v", got)
 	}
 
@@ -98,8 +101,9 @@ func TestScheduledValueLeavesTheCurrentOneInForce(t *testing.T) {
 	if _, err := plan.svc.ExpireScopedFacts(t.Context(), "owner", []string{profile.DefaultAgentID}, plan.start.Add(day)); err != nil {
 		t.Fatalf("expire: %v", err)
 	}
-	if got := plan.fact(current.ID); got.Status != profile.StatusSuperseded {
-		t.Fatalf("status after the date = %s, want superseded", got.Status)
+	got := plan.fact(current.ID)
+	if got.Status != profile.StatusSuperseded || got.ValidUntil == nil || !got.ValidUntil.Equal(plan.start) || got.SupersededByID != planned.ID {
+		t.Fatalf("current after the sweep = %+v", got)
 	}
 	plan.wantHeld(plan.start.Add(2*day), "Surabaya")
 }
@@ -130,14 +134,11 @@ func TestDroppingThePlanKeepsTheCurrentValue(t *testing.T) {
 	after := func(p *planRig) time.Time { return p.start.AddDate(0, 0, 1) }
 
 	t.Run("forgotten then restored", func(t *testing.T) {
-		plan, current, planned := newPlanRig(t)
+		plan, _, planned := newPlanRig(t)
 		if err := plan.svc.DeleteFact(t.Context(), "owner", planned.ID, plan.now); err != nil {
 			t.Fatalf("delete: %v", err)
 		}
 		plan.wantHeld(after(plan), "Bandung")
-		if got := plan.fact(current.ID); got.ValidUntil != nil || got.SupersededByID != "" {
-			t.Fatalf("current after forgetting the plan = %+v", got)
-		}
 		if _, err := plan.store.RestoreDeletedFact(t.Context(), "owner", planned.ID, plan.now.Add(time.Second)); err != nil {
 			t.Fatalf("restore: %v", err)
 		}
@@ -180,8 +181,7 @@ func TestDroppingThePlanKeepsTheCurrentValue(t *testing.T) {
 func TestRewordingKeepsThePlan(t *testing.T) {
 	t.Run("current value", func(t *testing.T) {
 		plan, current, planned := newPlanRig(t)
-		updated, err := plan.svc.ChangeFactBySentence(t.Context(), "owner", current.ID, "I live in Bandung", plan.now)
-		if err != nil {
+		if _, err := plan.svc.ChangeFactBySentence(t.Context(), "owner", current.ID, "I live in Bandung", plan.now); err != nil {
 			t.Fatalf("change: %v", err)
 		}
 		plan.wantHeld(plan.now, "I live in Bandung")
@@ -189,9 +189,7 @@ func TestRewordingKeepsThePlan(t *testing.T) {
 		if err := plan.svc.DeleteFact(t.Context(), "owner", planned.ID, plan.now); err != nil {
 			t.Fatalf("delete: %v", err)
 		}
-		if got := plan.fact(updated.ID); got.ValidUntil != nil {
-			t.Fatalf("reworded value still ends at %s", got.ValidUntil)
-		}
+		plan.wantHeld(plan.start, "I live in Bandung")
 	})
 
 	t.Run("planned value", func(t *testing.T) {
@@ -234,4 +232,150 @@ func TestAcceptedPlanFromAChatWaitsForItsDate(t *testing.T) {
 	}
 	plan.wantHeld(plan.now, "Bandung")
 	plan.wantHeld(plan.start, "Jakarta")
+}
+
+func TestGoingBackOnADate(t *testing.T) {
+	plan, _, _ := newPlanRig(t)
+	back := plan.start.AddDate(0, 2, 0)
+	plan.set("Bandung", &back, nil)
+	plan.wantHeld(plan.now, "Bandung")
+	plan.wantHeld(plan.start, "Surabaya")
+	plan.wantHeld(back, "Bandung")
+}
+
+func TestPlannedStayReturnsToTheCurrentValue(t *testing.T) {
+	plan, _, _ := newPlanRig(t)
+	from, until := plan.now.AddDate(0, 0, 7), plan.now.AddDate(0, 0, 14)
+	trip := plan.set("Jakarta", &from, &until)
+	plan.wantHeld(plan.now, "Bandung")
+	plan.wantHeld(from, "Jakarta")
+	plan.wantHeld(until.Add(time.Hour), "Bandung")
+	plan.wantHeld(plan.start, "Surabaya")
+	if err := plan.svc.DeleteFact(t.Context(), "owner", trip.ID, plan.now); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	plan.wantHeld(from, "Bandung")
+	plan.wantHeld(plan.start, "Surabaya")
+}
+
+func TestForgettingAndRestoringNeverLeavesTwoValues(t *testing.T) {
+	afterStart := func(p *planRig) time.Time { return p.start.AddDate(0, 0, 2) }
+	remove := func(t *testing.T, p *planRig, id string, at time.Time) {
+		t.Helper()
+		if err := p.svc.DeleteFact(t.Context(), "owner", id, at); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
+	}
+	restore := func(t *testing.T, p *planRig, id string, at time.Time) {
+		t.Helper()
+		if _, err := p.store.RestoreDeletedFact(t.Context(), "owner", id, at); err != nil {
+			t.Fatalf("restore: %v", err)
+		}
+	}
+
+	t.Run("new value forgotten after it started", func(t *testing.T) {
+		plan, _, planned := newPlanRig(t)
+		remove(t, plan, planned.ID, afterStart(plan))
+		plan.wantHeld(afterStart(plan))
+		restore(t, plan, planned.ID, afterStart(plan).Add(time.Hour))
+		plan.wantHeld(afterStart(plan).Add(time.Hour), "Surabaya")
+	})
+
+	t.Run("both forgotten and restored", func(t *testing.T) {
+		plan, current, planned := newPlanRig(t)
+		remove(t, plan, current.ID, plan.now)
+		remove(t, plan, planned.ID, plan.now)
+		restore(t, plan, planned.ID, plan.now.Add(time.Second))
+		restore(t, plan, current.ID, plan.now.Add(2*time.Second))
+		plan.wantHeld(plan.now.Add(time.Minute), "Bandung")
+		plan.wantHeld(afterStart(plan), "Surabaya")
+	})
+}
+
+func TestEndDateTheOwnerSetSurvivesThePlan(t *testing.T) {
+	plan, current, planned := newPlanRig(t)
+	end := plan.start.AddDate(0, 3, 0)
+	if _, err := plan.svc.DateFact(t.Context(), &profile.DateFactInput{OwnerID: "owner", FactID: current.ID, ValidUntil: &end}, plan.now); err != nil {
+		t.Fatalf("date: %v", err)
+	}
+	plan.wantHeld(plan.start, "Surabaya")
+	plan.wantHeld(end.Add(time.Hour), "Surabaya")
+	if err := plan.svc.DeleteFact(t.Context(), "owner", planned.ID, plan.now); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	plan.wantHeld(end.Add(-time.Hour), "Bandung")
+	plan.wantHeld(end.Add(time.Hour))
+}
+
+func TestLaterChangeKeepsTheEarlierHistory(t *testing.T) {
+	plan, current, _ := newPlanRig(t)
+	plan.now = plan.start.AddDate(0, 0, 10)
+	plan.set("Medan", nil, nil)
+	if got := plan.fact(current.ID); got.ValidUntil == nil || !got.ValidUntil.Equal(plan.start) {
+		t.Fatalf("first value ended at %v, want %v", got.ValidUntil, plan.start)
+	}
+}
+
+func TestAcceptingWhatHoldsNowKeepsThePlan(t *testing.T) {
+	plan, current, _ := newPlanRig(t)
+	if _, err := plan.svc.AcceptFactWithOptions(t.Context(), "owner", nil, current.ID, true, plan.now); err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	plan.wantHeld(plan.now, "Bandung")
+	plan.wantHeld(plan.start, "Surabaya")
+}
+
+func TestTidyingUpKeepsAGuessedPlanBesideWhatHoldsNow(t *testing.T) {
+	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	rig, store := newScopedOpsRig(t, nil, now)
+	svc := rig.module.Service()
+	start := now.AddDate(0, 1, 0)
+	guess := func(value string, from *time.Time, seen time.Time) profile.Fact {
+		t.Helper()
+		var fact profile.Fact
+		for i := range 3 {
+			event := value + strconv.Itoa(i)
+			seedEventForTemporal(t, rig.DB, "main/app/"+event, event, seen)
+			var err error
+			fact, err = svc.ProposeTemporalFact(t.Context(), &profile.TemporalProposal{
+				OwnerID: "owner", AgentID: "main", Category: "identity", Key: "city", Value: value, ValidFrom: from,
+				Evidence: &profile.Evidence{SourceEventID: event, SourceDigest: event, Provider: "p", Model: "m", ObservedAt: seen},
+			}, seen)
+			if err != nil {
+				t.Fatalf("propose %s: %v", value, err)
+			}
+		}
+		return fact
+	}
+	current := guess("Bandung", nil, now.Add(-3*time.Hour))
+	planned := guess("Surabaya", &start, now.Add(-time.Hour))
+	if current.Status != profile.StatusActive || planned.Status != profile.StatusCandidate {
+		t.Fatalf("setup: current %s, planned %s", current.Status, planned.Status)
+	}
+
+	caller := &stubConsolidationCaller{classifyFn: func(_ context.Context, pairs []profile.ContradictionPair) ([]profile.ContradictionDecision, error) {
+		var out []profile.ContradictionDecision
+		for i := range pairs {
+			out = append(out, profile.ContradictionDecision{PairIndex: i, Relation: profile.RelationSupersedes})
+		}
+		return out, nil
+	}}
+	cfg := profile.Default()
+	cfg.ConsolidationEnabled = true
+	cons, err := profile.NewConsolidator(&profile.ConsolidatorDeps{
+		Config: cfg, Store: store, Service: svc, Episodes: &stubEpisodeReader{scopes: []string{"main"}},
+		Caller: caller, Scanner: secret.New(), Now: func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewConsolidator: %v", err)
+	}
+	for range 2 {
+		if _, err := cons.RunOnce(t.Context(), profile.ConsolidateOptions{OwnerID: "owner", ForceLLM: true}, now); err != nil {
+			t.Fatalf("RunOnce: %v", err)
+		}
+	}
+
+	plan := &planRig{t: t, svc: svc, store: store, now: now, start: start, db: rig.DB}
+	plan.wantHeld(now, "Bandung")
+	plan.wantHeld(start, "Surabaya")
 }

@@ -576,6 +576,9 @@ func (s *SQLiteStore) searchFactTier(ctx context.Context, ownerID string, allowe
 	nowUTC := now.UTC()
 	formattedNow := sqlite.FormatTime(nowUTC)
 	args := []any{match, ownerID, formattedNow, formattedNow}
+	holds, holdsArgs := holdsSQL("f", nowUTC)
+	sqlQuery += ` AND ` + holds
+	args = append(args, holdsArgs...)
 	if clause, agentArgs := agentInClause("f.agent_id", normalizeAgentFilter(allowedAgents)); clause != "" {
 		sqlQuery += ` AND ` + clause
 		args = append(args, agentArgs...)
@@ -642,6 +645,9 @@ func (s *SQLiteStore) SearchFactsScoped(ctx context.Context, ownerID string, all
 			AND (valid_from IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', valid_from) <= strftime('%Y-%m-%dT%H:%M:%fZ', ?))
 			AND (valid_until IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', valid_until) >= strftime('%Y-%m-%dT%H:%M:%fZ', ?))`
 		args := []any{ownerID, formattedNow, formattedNow}
+		holds, holdsArgs := holdsSQL("profile_fact", nowUTC)
+		sqlQuery += ` AND ` + holds
+		args = append(args, holdsArgs...)
 		if clause, agentArgs := agentInClause("agent_id", agents); clause != "" {
 			sqlQuery += ` AND ` + clause
 			args = append(args, agentArgs...)
@@ -871,17 +877,17 @@ func (s *SQLiteStore) SetState(ctx context.Context, factID, status, conflictsWit
 		return fault.New(ErrorCodeInvalidArgument, "database must not be nil")
 	}
 	return sqlite.RunInTx(ctx, s.db, func(ctx context.Context) error {
+		if status == StatusRejected || status == StatusDeleted {
+			if err := s.SettleStartedPlans(ctx, at); err != nil {
+				return err
+			}
+		}
 		fact, found, err := s.GetFact(ctx, factID)
 		if err != nil {
 			return err
 		}
 		if !found {
 			return fault.New(ErrorCodeProfileNotFound, "fact does not exist")
-		}
-		if status == StatusRejected || status == StatusDeleted {
-			if err := s.releasePredecessors(ctx, []string{factID}, at); err != nil {
-				return err
-			}
 		}
 		fact.Status = status
 		fact.ConflictsWithID = conflictsWith
@@ -1015,13 +1021,7 @@ func (s *SQLiteStore) PromoteTemporal(ctx context.Context, factID, origin string
 		fact.FadedAt = nil
 		fact.Origin = origin
 		fact.UpdatedAt = at
-		if err := s.UpdateFact(ctx, &fact); err != nil {
-			return err
-		}
-		if fact.Status == StatusExpired {
-			return s.releasePredecessors(ctx, []string{factID}, at)
-		}
-		return s.retimePredecessors(ctx, factID, fact.ValidFrom, at)
+		return s.UpdateFact(ctx, &fact)
 	})
 }
 
@@ -1090,6 +1090,9 @@ func (s *SQLiteStore) Expire(ctx context.Context, now time.Time) ([]Fact, error)
 	}
 	var expired []Fact
 	err := sqlite.RunInTx(ctx, s.db, func(ctx context.Context) error {
+		if err := s.SettleStartedPlans(ctx, now); err != nil {
+			return err
+		}
 		conn := sqlite.Conn(ctx, s.db)
 		ids, err := s.expireCandidateIDs(ctx, now)
 		if err != nil {
@@ -1115,7 +1118,7 @@ func (s *SQLiteStore) Expire(ctx context.Context, now time.Time) ([]Fact, error)
 		clause, idArgs := agentInClause("id", updateIDs)
 		args := append([]any{formatted}, idArgs...)
 		if _, err := conn.ExecContext(ctx,
-			`UPDATE profile_fact SET status = CASE WHEN superseded_by_id IS NULL THEN 'expired' ELSE 'superseded' END, updated_at = ? WHERE `+clause,
+			`UPDATE profile_fact SET status = 'expired', updated_at = ? WHERE `+clause,
 			args...,
 		); err != nil {
 			return sqlite.Classify(fmt.Errorf("expire profile facts: %w", err))

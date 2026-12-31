@@ -304,6 +304,11 @@ func (s *Service) ProposeTemporalFact(ctx stdcontext.Context, input *TemporalPro
 	var result Fact
 	apply := func(txCtx stdcontext.Context) error {
 		if s.store != nil {
+			if err := s.store.SettleStartedPlans(txCtx, now); err != nil {
+				return err
+			}
+		}
+		if s.store != nil {
 			blocked, err := s.store.IsTombstoned(txCtx, ownerID, agentID, category, key, value, digest, entityNames, observedAt)
 			if err != nil {
 				return err

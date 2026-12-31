@@ -38423,7 +38423,7 @@ func (a *appMemoryPageAdapter) buildFactItem(ctx context.Context, ownerID string
 		}
 	}
 	originText := formatFactOriginLine(fact, len(sessionIDs), firstOrigin, projectName, latestObserved, outside, now)
-	if dates := formatFactDates(fact, now); dates != "" {
+	if dates := a.factDates(ctx, fact, now); dates != "" {
 		originText = dates + " · " + originText
 	}
 	personaLabel := ""
@@ -38458,21 +38458,31 @@ func (a *appMemoryPageAdapter) buildFactItem(ctx context.Context, ownerID string
 	}
 }
 
-// formatFactDates says when a value that is not in force yet starts, or when the
-// current one stops.
-func formatFactDates(fact *profile.Fact, now time.Time) string {
+// factDates says when a value that is not in force yet starts, or when the
+// current one stops, by the owner's clock.
+func (a *appMemoryPageAdapter) factDates(ctx context.Context, fact *profile.Fact, now time.Time) string {
 	label, at := "Until", fact.ValidUntil
 	if fact.ValidFrom != nil && fact.ValidFrom.After(now) {
 		label, at = "Starts", fact.ValidFrom
+	} else if a.profileStore != nil {
+		if next, err := a.profileStore.NextPlannedStart(ctx, fact.ID, now); err == nil && next != nil {
+			at = next
+		}
 	}
 	if at == nil || !at.After(now) {
 		return ""
 	}
+	zone := time.UTC
+	if cfg := a.effectiveConfig(); cfg != nil && cfg.Owner != nil && cfg.Owner.Timezone != "" {
+		if loaded, err := time.LoadLocation(cfg.Owner.Timezone); err == nil {
+			zone = loaded
+		}
+	}
 	layout := "2 January"
-	if at.UTC().Year() != now.UTC().Year() {
+	if at.In(zone).Year() != now.In(zone).Year() {
 		layout = "2 January 2006"
 	}
-	return label + " " + at.UTC().Format(layout)
+	return label + " " + at.In(zone).Format(layout)
 }
 
 func formatFactOriginLine(fact *profile.Fact, chatCount int, sessionOrigin, projectName string, latestObserved time.Time, outside bool, now time.Time) string {
@@ -38699,7 +38709,7 @@ func (a *appMemoryPageAdapter) GetMemoryFact(ctx context.Context, ownerID, factI
 			ObservedAt: ev.ObservedAt,
 		})
 	}
-	earlierRaw, _ := a.profileStore.ListEarlierVersions(ctx, &fact, 20, a.now().UTC())
+	earlierRaw, _ := a.profileStore.ListEarlierVersions(ctx, &fact, 20)
 	earlier := make([]appchannel.MemoryEarlierVersion, 0, len(earlierRaw))
 	for i := range earlierRaw {
 		earlier = append(earlier, appchannel.MemoryEarlierVersion{
@@ -45077,7 +45087,15 @@ func (d *appEstateData) Export(ctx context.Context, ownerID string, keep []const
 // being erased, the same things an export of the kept chats leaves out.
 func (d *appEstateData) forgetLearnedFrom(ctx context.Context, ownerID string, gone []string) error {
 	ids := estateIDList(estateSet(gone))
+	facts, err := profile.NewSQLiteStore(d.db)
+	if err != nil {
+		return err
+	}
 	return sqlite.RunInTx(ctx, d.db, func(txCtx context.Context) error {
+		// Erasing a newer value must not bring the one it replaced back.
+		if err := facts.SettleStartedPlans(txCtx, time.Now().UTC()); err != nil {
+			return err
+		}
 		conn := sqlite.Conn(txCtx, d.db)
 		for _, query := range []string{
 			`DELETE FROM profile_fact WHERE owner_id = ?1 AND NOT (owner_verified = 1 AND origin <> 'derived')

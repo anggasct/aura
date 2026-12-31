@@ -208,6 +208,9 @@ func (s *SQLiteStore) ExpireScoped(ctx context.Context, ownerID string, agents [
 	}
 	var expired []Fact
 	err := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		if err := s.SettleStartedPlans(txCtx, now); err != nil {
+			return err
+		}
 		ids, err := s.expireScopedCandidateIDs(txCtx, ownerID, agents, now)
 		if err != nil {
 			return err
@@ -227,15 +230,12 @@ func (s *SQLiteStore) ExpireScoped(ctx context.Context, ownerID string, agents [
 				continue
 			}
 			if _, err := conn.ExecContext(txCtx,
-				`UPDATE profile_fact SET status = CASE WHEN superseded_by_id IS NULL THEN 'expired' ELSE 'superseded' END, updated_at = ? WHERE id = ?`,
+				`UPDATE profile_fact SET status = 'expired', updated_at = ? WHERE id = ?`,
 				sqlite.FormatTime(nowUTC), id,
 			); err != nil {
 				return sqlite.Classify(fmt.Errorf("expire scoped profile fact: %w", err))
 			}
 			f.Status = StatusExpired
-			if f.SupersededByID != "" {
-				f.Status = StatusSuperseded
-			}
 			f.UpdatedAt = nowUTC
 			expired = append(expired, f)
 		}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/anggasct/aura/internal/platform/secret"
@@ -125,19 +126,15 @@ func (r *exportRecords) selectProfile(now time.Time) {
 			kept[e.FactID] = true
 		}
 	}
+	replaced := overtaken(r.profileFacts, now)
 	listed := map[string]bool{}
 	r.profileFacts = slices.DeleteFunc(r.profileFacts, func(f ProfileFactRecord) bool {
 		told := f.OwnerVerified && f.Origin != "derived"
 		unsourced := !sourced[f.ID] && (f.Origin == "owner" || f.OwnerVerified)
-		drop := f.Status != "active" || !inForce(&f, now) || (!told && !unsourced && !kept[f.ID])
+		drop := f.Status != "active" || !inForce(&f, now) || replaced[f.ID] || (!told && !unsourced && !kept[f.ID])
 		listed[f.ID] = !drop
 		return drop
 	})
-	for i := range r.profileFacts {
-		if next := r.profileFacts[i].SupersededByID; next != nil && !listed[*next] {
-			r.profileFacts[i].SupersededByID = nil
-		}
-	}
 	r.profileEvidence = slices.DeleteFunc(r.profileEvidence, func(e ProfileEvidenceRecord) bool {
 		return !listed[e.FactID] || !fromChosen(&e)
 	})
@@ -157,6 +154,42 @@ func inForce(f *ProfileFactRecord, now time.Time) bool {
 		}
 	}
 	return true
+}
+
+// overtaken lists facts whose place a newer value of the same subject has taken
+// by the given time.
+func overtaken(facts []ProfileFactRecord, now time.Time) map[string]bool {
+	slot := func(f *ProfileFactRecord) string {
+		key := strings.NewReplacer("_", " ", "-", " ").Replace(strings.ToLower(f.FactKey))
+		return f.OwnerID + "\x00" + f.AgentID + "\x00" + f.Category + "\x00" + key
+	}
+	start := func(f *ProfileFactRecord) time.Time {
+		if f.ValidFrom == nil {
+			return time.Time{}
+		}
+		at, err := time.Parse(time.RFC3339Nano, *f.ValidFrom)
+		if err != nil {
+			return time.Time{}
+		}
+		return at
+	}
+	newest := map[string][]*ProfileFactRecord{}
+	for i := range facts {
+		f := &facts[i]
+		if f.Status == "active" && f.FadedAt == nil && f.ValidFrom != nil && inForce(f, now) {
+			newest[slot(f)] = append(newest[slot(f)], f)
+		}
+	}
+	out := map[string]bool{}
+	for i := range facts {
+		f := &facts[i]
+		for _, n := range newest[slot(f)] {
+			if n.ID != f.ID && (n.OwnerVerified || !f.OwnerVerified) && start(n).After(start(f)) {
+				out[f.ID] = true
+			}
+		}
+	}
+	return out
 }
 
 func redactText(text string, vault secret.Screen) string {

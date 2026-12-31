@@ -93,6 +93,11 @@ func (s *Service) AcceptFactWithOptions(ctx stdcontext.Context, ownerID string, 
 	var accepted Fact
 	var shouldEmbed bool
 	apply := func(txCtx stdcontext.Context) error {
+		if s.store != nil {
+			if err := s.store.SettleStartedPlans(txCtx, now); err != nil {
+				return err
+			}
+		}
 		fact, found, err := s.registry.Get(txCtx, factID)
 		if err != nil {
 			return err
@@ -118,13 +123,18 @@ func (s *Service) AcceptFactWithOptions(ctx stdcontext.Context, ownerID string, 
 		if err != nil {
 			return err
 		}
+		// Accepting a value for now keeps what was planned for later.
+		replaces := func(old *Fact) bool {
+			return old.ID != factID && takesOver(old, fact.ValidFrom, fact.ValidUntil, now) &&
+				(startsLater(&fact, now) || !startsLater(old, now))
+		}
 		for i := range actives {
-			if actives[i].ID != factID && actives[i].OwnerVerified && !supersede {
+			if replaces(&actives[i]) && actives[i].OwnerVerified && !supersede {
 				return fault.New(ErrorCodeProfileConflict, "an owner-verified fact already holds this slot")
 			}
 		}
 		for i := range actives {
-			if actives[i].ID == factID {
+			if !replaces(&actives[i]) {
 				continue
 			}
 			if s.store != nil {
@@ -333,6 +343,11 @@ func (s *Service) SetTemporalFact(ctx stdcontext.Context, input *SetFactInput, n
 	var out Fact
 	var shouldEmbed bool
 	apply := func(txCtx stdcontext.Context) error {
+		if s.store != nil {
+			if err := s.store.SettleStartedPlans(txCtx, now); err != nil {
+				return err
+			}
+		}
 		actives, err := s.matchingSlotActivesScoped(txCtx, ownerID, agentID, category, key)
 		if err != nil {
 			return err
@@ -342,15 +357,23 @@ func (s *Service) SetTemporalFact(ctx stdcontext.Context, input *SetFactInput, n
 				if actives[i].Key != key || actives[i].ValueDigest != valueDigest {
 					continue
 				}
+				// "Back to this from then on", said of what holds now, leaves it
+				// as it is and ends what was planned in between.
+				var returning *time.Time
+				from, until := input.ValidFrom, input.ValidUntil
+				if input.ValidFrom != nil && input.ValidFrom.After(now) && !startsLater(&actives[i], now) {
+					returning = input.ValidFrom
+					from, until = actives[i].ValidFrom, actives[i].ValidUntil
+				}
 				changed := !actives[i].OwnerVerified ||
 					actives[i].Confidence != 1.0 ||
 					actives[i].TaintSource != "" ||
 					actives[i].FadedAt != nil ||
-					!equalTimePtrUTC(actives[i].ValidFrom, input.ValidFrom) ||
-					!equalTimePtrUTC(actives[i].ValidUntil, input.ValidUntil) ||
+					!equalTimePtrUTC(actives[i].ValidFrom, from) ||
+					!equalTimePtrUTC(actives[i].ValidUntil, until) ||
 					(strings.TrimSpace(input.Sentence) != "" && actives[i].Sentence != input.Sentence)
 				if s.store != nil {
-					if err := s.store.PromoteTemporal(txCtx, actives[i].ID, actives[i].Origin, input.ValidFrom, true, input.ValidUntil, true, now); err != nil {
+					if err := s.store.PromoteTemporal(txCtx, actives[i].ID, actives[i].Origin, from, true, until, true, now); err != nil {
 						return err
 					}
 					if strings.TrimSpace(input.Sentence) != "" {
@@ -359,21 +382,28 @@ func (s *Service) SetTemporalFact(ctx stdcontext.Context, input *SetFactInput, n
 						}
 					}
 				} else {
-					if err := s.registry.Promote(txCtx, actives[i].ID, actives[i].Origin, input.ValidUntil, now); err != nil {
+					if err := s.registry.Promote(txCtx, actives[i].ID, actives[i].Origin, until, now); err != nil {
 						return err
 					}
 				}
 				for j := range actives {
-					if actives[j].ID == actives[i].ID || startsOnceEnded(&actives[j], input.ValidUntil, now) {
+					if actives[j].ID == actives[i].ID || (input.keepPlans && startsLater(&actives[j], now)) {
+						continue
+					}
+					if returning != nil && s.store != nil && startsLater(&actives[j], now) && actives[j].ValidFrom.Before(*returning) {
+						if err := s.store.endBy(txCtx, actives[j].ID, *returning, now); err != nil {
+							return err
+						}
+						changed = true
+						continue
+					}
+					if !takesOver(&actives[j], input.ValidFrom, input.ValidUntil, now) {
 						continue
 					}
 					if err := s.supersedeActiveFact(txCtx, &actives[j], actives[i].ID, input.ValidFrom, now); err != nil {
 						return err
 					}
 					changed = true
-				}
-				if err := s.waitForPlanned(txCtx, &actives[i], actives, input.ValidFrom, input.ValidUntil, now); err != nil {
-					return err
 				}
 				verified, err := s.mustGet(txCtx, actives[i].ID)
 				if err != nil {
@@ -457,18 +487,18 @@ func (s *Service) SetTemporalFact(ctx stdcontext.Context, input *SetFactInput, n
 			return err
 		}
 		for i := range actives {
-			if actives[i].ID == created.ID || startsOnceEnded(&actives[i], input.ValidUntil, now) {
+			if actives[i].ID == created.ID {
 				continue
 			}
 			if historical && !shouldHistoricalFactSupersede(&actives[i], input.ValidFrom, input.ValidUntil) {
 				continue
 			}
+			if !historical && (!takesOver(&actives[i], input.ValidFrom, input.ValidUntil, now) || (input.keepPlans && startsLater(&actives[i], now))) {
+				continue
+			}
 			if err := s.supersedeActiveFact(txCtx, &actives[i], created.ID, input.ValidFrom, now); err != nil {
 				return err
 			}
-		}
-		if err := s.waitForPlanned(txCtx, &created, actives, input.ValidFrom, input.ValidUntil, now); err != nil {
-			return err
 		}
 		if s.store != nil && len(validEntities) > 0 {
 			links, err := s.store.LinkFactEntities(txCtx, created.ID, ownerID, agentID, validEntities, "", now)
@@ -515,38 +545,12 @@ func (s *Service) supersedeActiveFact(ctx stdcontext.Context, oldFact *Fact, new
 	return s.registry.SetState(ctx, oldFact.ID, StatusSuperseded, newFactID, oldFact.Confidence, oldFact.OwnerVerified, now)
 }
 
-// startsOnceEnded reports whether a planned value begins only after the new one
-// has ended, so the new one does not replace it.
-func startsOnceEnded(planned *Fact, end *time.Time, now time.Time) bool {
-	return end != nil && end.After(now) && planned.ValidFrom != nil && planned.ValidFrom.After(now) && !planned.ValidFrom.Before(*end)
-}
-
-// waitForPlanned ties a value to the first one planned to take over from it, so
-// that removing the plan leaves the value in force.
-func (s *Service) waitForPlanned(ctx stdcontext.Context, fact *Fact, actives []Fact, validFrom, validUntil *time.Time, now time.Time) error {
-	var next *Fact
-	for i := range actives {
-		if actives[i].ID == fact.ID || !startsOnceEnded(&actives[i], validUntil, now) {
-			continue
-		}
-		if next == nil || actives[i].ValidFrom.Before(*next.ValidFrom) {
-			next = &actives[i]
-		}
-	}
-	if next == nil {
-		return nil
-	}
-	current := *fact
-	current.ValidFrom = validFrom
-	return s.supersedeActiveFact(ctx, &current, next.ID, next.ValidFrom, now)
-}
-
 func (s *Service) promoteExistingTemporal(ctx stdcontext.Context, existing *Fact, origin string, actives []Fact, validFrom, validUntil *time.Time, sentence, sentenceLang string, entities []EntityLinkInput, now time.Time) (Fact, error) {
 	if existing == nil {
 		return Fact{}, fault.New(ErrorCodeInvalidArgument, "fact must not be nil")
 	}
 	for i := range actives {
-		if actives[i].ID == existing.ID || startsOnceEnded(&actives[i], validUntil, now) {
+		if actives[i].ID == existing.ID || !takesOver(&actives[i], validFrom, validUntil, now) {
 			continue
 		}
 		if err := s.supersedeActiveFact(ctx, &actives[i], existing.ID, validFrom, now); err != nil {
@@ -566,9 +570,6 @@ func (s *Service) promoteExistingTemporal(ctx stdcontext.Context, existing *Fact
 		if err := s.registry.Promote(ctx, existing.ID, origin, validUntil, now); err != nil {
 			return Fact{}, err
 		}
-	}
-	if err := s.waitForPlanned(ctx, existing, actives, validFrom, validUntil, now); err != nil {
-		return Fact{}, err
 	}
 	promoted, err := s.mustGet(ctx, existing.ID)
 	if err != nil {
@@ -608,6 +609,9 @@ func (s *Service) DateFact(ctx stdcontext.Context, input *DateFactInput, now tim
 	}
 	var updated Fact
 	err := sqlite.RunInTx(ctx, s.store.db, func(txCtx stdcontext.Context) error {
+		if err := s.store.SettleStartedPlans(txCtx, now); err != nil {
+			return err
+		}
 		fact, found, err := s.store.GetFact(txCtx, input.FactID)
 		if err != nil {
 			return err
@@ -648,13 +652,14 @@ func (s *Service) DateFact(ctx stdcontext.Context, input *DateFactInput, now tim
 			if err != nil {
 				return err
 			}
+			replaces := func(old *Fact) bool { return old.ID != fact.ID && takesOver(old, nextFrom, nextUntil, now) }
 			for i := range actives {
-				if actives[i].ID != fact.ID && actives[i].OwnerVerified && !input.Supersede {
+				if replaces(&actives[i]) && actives[i].OwnerVerified && !input.Supersede {
 					return fault.New(ErrorCodeProfileConflict, "an owner-verified fact already holds this slot")
 				}
 			}
 			for i := range actives {
-				if actives[i].ID == fact.ID {
+				if !replaces(&actives[i]) {
 					continue
 				}
 				if err := s.supersedeActiveFact(txCtx, &actives[i], fact.ID, nextFrom, now); err != nil {
@@ -670,20 +675,7 @@ func (s *Service) DateFact(ctx stdcontext.Context, input *DateFactInput, now tim
 		fact.TaintSource = ""
 		fact.FadedAt = nil
 		fact.UpdatedAt = now.UTC()
-		// An end the owner sets is theirs, not one borrowed from a planned value.
-		if nextStatus == StatusActive && (input.ValidUntil != nil || input.ClearValidUntil) {
-			fact.SupersededByID = ""
-		}
 		if err := s.store.UpdateFact(txCtx, &fact); err != nil {
-			return err
-		}
-		switch nextStatus {
-		case StatusActive:
-			err = s.store.retimePredecessors(txCtx, fact.ID, fact.ValidFrom, now)
-		case StatusExpired:
-			err = s.store.releasePredecessors(txCtx, []string{fact.ID}, now)
-		}
-		if err != nil {
 			return err
 		}
 		if err := s.recordAction(txCtx, input.OwnerID, fact.ID, "date", &fact, now); err != nil {

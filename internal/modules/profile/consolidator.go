@@ -687,6 +687,19 @@ func (c *Consolidator) distillScopeEpisodes(ctx context.Context, caller Consolid
 	return distilled, blocked, lastDocAt, lastDocID, nil
 }
 
+// keepAsPlan stores a newer value that only starts later beside the older one,
+// which holds until then.
+func (c *Consolidator) keepAsPlan(ctx context.Context, older, newer *Fact, now time.Time) error {
+	if newer.ConflictsWithID == older.ID {
+		newer.ConflictsWithID = ""
+	}
+	if newer.Status == StatusCandidate && newer.Origin != OriginAgent && newer.ConflictsWithID == "" && newer.TaintSource == "" && c.cfg.CandidateMinConfidence > 0 && newer.Confidence >= c.cfg.CandidateMinConfidence {
+		newer.Status = StatusActive
+	}
+	newer.UpdatedAt = now.UTC()
+	return c.store.UpdateFact(ctx, newer)
+}
+
 func (c *Consolidator) resolveScopeContradictions(ctx context.Context, caller ConsolidationCaller, ownerID, agentID string, now time.Time) (superseded, merged, conflicts int, err error) {
 	if caller == nil {
 		return 0, 0, 0, nil
@@ -722,8 +735,8 @@ func (c *Consolidator) resolveScopeContradictions(ctx context.Context, caller Co
 			if NormalizeKey(a.Key) != NormalizeKey(b.Key) {
 				continue
 			}
-			// One already gives way to the other on a set date.
-			if a.SupersededByID == b.ID || b.SupersededByID == a.ID {
+			// A plan already stored beside what holds now is not a contradiction.
+			if a.Status == StatusActive && b.Status == StatusActive && (startsLater(&a, now) || startsLater(&b, now)) {
 				continue
 			}
 			older, newer := a, b
@@ -775,6 +788,9 @@ func (c *Consolidator) resolveScopeContradictions(ctx context.Context, caller Co
 				curNew, okNew, err := c.store.GetFact(txCtx, pair.Newer.ID)
 				if err != nil || !okNew || (curNew.Status != StatusActive && curNew.Status != StatusCandidate) {
 					return err
+				}
+				if startsLater(&curNew, now) {
+					return c.keepAsPlan(txCtx, &curOld, &curNew, now)
 				}
 				transitionAt := computeSupersessionTransition(curOld.ValidFrom, curNew.ValidFrom, pair.NewerObserved)
 				if err := c.store.SupersedeFact(txCtx, curOld.ID, curNew.ID, transitionAt, now); err != nil {
