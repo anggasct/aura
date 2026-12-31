@@ -4,20 +4,25 @@ import (
 	"archive/tar"
 	"bytes"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"mime"
 	"net/mail"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/constitution"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite"
+	"github.com/anggasct/aura/internal/platform/storage"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
@@ -209,6 +214,7 @@ func TestEstateOpensChosenDataAndErasesTheRest(t *testing.T) {
 
 	var bundle bytes.Buffer
 	shares := []constitution.ShareEnvelope{setup.Shares[0].Share, setup.Shares[1].Share}
+	checkEstateOpensFromBackup(t, db, dataRoot, shares)
 	if err := svc.OpenEstate(ctx, principal.OwnerID, shares, func(r io.Reader, _ int64) error {
 		_, err := io.Copy(&bundle, r)
 		return err
@@ -279,5 +285,51 @@ func TestEstateMailIsOnePlainMessage(t *testing.T) {
 		To: "rina@example.test\r\nBcc: other@example.test", Subject: "x", Body: "y",
 	}, time.Now()); err == nil {
 		t.Fatal("a header break was accepted")
+	}
+}
+
+func checkEstateOpensFromBackup(t *testing.T, db *sql.DB, dataRoot string, shares []constitution.ShareEnvelope) {
+	t.Helper()
+	ctx := t.Context()
+	dir := t.TempDir()
+	backup := filepath.Join(dir, "backup")
+	if _, err := storage.BackupV2(ctx, db, backup, &storage.BackupOptions{
+		Kind: storage.BackupKindManual, DataRoot: dataRoot, SkipDiskPreflight: true,
+	}); err != nil {
+		t.Fatalf("BackupV2: %v", err)
+	}
+	var lines []string
+	for i := range shares {
+		raw, err := json.Marshal(shares[i])
+		if err != nil {
+			t.Fatalf("encode part: %v", err)
+		}
+		lines = append(lines, string(raw))
+	}
+	parts := filepath.Join(dir, "parts.txt")
+	cfg := appconfig.Default()
+	cfg.Storage.Path = dataRoot
+	logger := slog.New(slog.DiscardHandler)
+
+	if err := os.WriteFile(parts, []byte(lines[0]+"\n"), 0o600); err != nil {
+		t.Fatalf("write one part: %v", err)
+	}
+	out := filepath.Join(dir, "opened.tar")
+	if _, err := openEstateBackup(ctx, &cfg, logger, backup, parts, out); err == nil {
+		t.Fatal("one part opened a backup")
+	}
+	if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a file was left behind: %v", err)
+	}
+	if err := os.WriteFile(parts, []byte(strings.Join(lines, "\n\n")), 0o600); err != nil {
+		t.Fatalf("write parts: %v", err)
+	}
+	size, err := openEstateBackup(ctx, &cfg, logger, backup, parts, out)
+	if err != nil || size == 0 {
+		t.Fatalf("openEstateBackup = %d, %v", size, err)
+	}
+	left, err := filepath.Glob(filepath.Join(dir, "estate-open-*"))
+	if err != nil || len(left) != 0 {
+		t.Fatalf("working copy left behind: %v, %v", left, err)
 	}
 }

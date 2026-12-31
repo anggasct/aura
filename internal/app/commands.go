@@ -330,6 +330,7 @@ func operationCatalogs() []operation.Catalog {
 		staff.Catalog(),
 		storageops.Catalog(),
 		storageops.BackupCatalog(),
+		estateCatalog(),
 		gitsync.Catalog(),
 		avatar.Catalog(),
 		talk.Catalog(),
@@ -560,6 +561,16 @@ func operationOpener(gf *GlobalFlags) operation.Opener {
 				[]operation.Catalog{storageops.Catalog(), storageops.BackupCatalog()},
 				slices.Concat(storageOps.Bindings(), storageOps.BackupBindings()),
 			)
+			if err != nil {
+				return err
+			}
+			return run(cmd.Context(), invoker)
+		case operationEstateOpen:
+			result, logger, err := loadCommandConfig(cmd, gf)
+			if err != nil {
+				return err
+			}
+			invoker, err := operation.NewOfflineInvoker([]operation.Catalog{estateCatalog()}, estateBindings(result.Config, logger))
 			if err != nil {
 				return err
 			}
@@ -1920,6 +1931,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		staffOperations.Bindings(),
 		storageOperations.Bindings(),
 		storageOperations.BackupBindings(),
+		estateBindings(cfg, a.logger),
 		syncOperations.Bindings(),
 		avatarMod.Bindings(),
 		talkMod.Bindings(),

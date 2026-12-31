@@ -206,6 +206,7 @@ var restoreTableRegistry = []RestoreTableRule{
 	{Table: "access_circle", Owner: "constitution", Group: GroupSafety, OrphanPolicy: OrphanNone},
 	{Table: "circle_resource_binding", Owner: "constitution", Group: GroupSafety, OrphanPolicy: OrphanNone},
 	{Table: "estate_policy", Owner: "constitution", Group: GroupSafety, OrphanPolicy: OrphanNone},
+	{Table: "estate_person", Owner: "constitution", Group: GroupSafety, OrphanPolicy: OrphanNone},
 	{Table: "purchase_policy", Owner: "purchases", Group: GroupSafety, OrphanPolicy: OrphanNone},
 	{Table: "workspace_taint", Owner: "workspace", Group: GroupSafety, OrphanPolicy: OrphanNone},
 	{Table: "bot_block", Owner: "bots", Group: GroupSafety, OrphanPolicy: OrphanNone},

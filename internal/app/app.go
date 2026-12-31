@@ -4658,6 +4658,7 @@ func (b *build) buildOperations() error {
 		turnOperations.Bindings(),
 		storageOperations.Bindings(),
 		storageOperations.BackupBindings(),
+		estateBindings(b.cfg, b.logger),
 		syncOperations.Bindings(),
 		usageOperations.Bindings(),
 		workspaceOperations.Bindings(),
