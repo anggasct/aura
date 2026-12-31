@@ -103,6 +103,7 @@ type ServiceDeps struct {
 	TriggerPin           TriggerPinResolver
 	Canvas               CanvasPresenter
 	HaltGate             HaltGate
+	KeepRulesWhilePaused func(ctx context.Context) bool
 	AmbientActuator      AmbientActuatorPort
 	SecretPersist        SecretPersistence
 	ConfigPersist        ConfigPersistence
@@ -134,6 +135,7 @@ type Service struct {
 	triggerPin           TriggerPinResolver
 	canvas               CanvasPresenter
 	haltGate             HaltGate
+	keepRulesWhilePaused func(ctx context.Context) bool
 	ambientActuator      AmbientActuatorPort
 	secretPersist        SecretPersistence
 	configPersist        ConfigPersistence
@@ -218,6 +220,7 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		triggerPin:           deps.TriggerPin,
 		canvas:               deps.Canvas,
 		haltGate:             deps.HaltGate,
+		keepRulesWhilePaused: deps.KeepRulesWhilePaused,
 		ambientActuator:      deps.AmbientActuator,
 		secretPersist:        deps.SecretPersist,
 		configPersist:        deps.ConfigPersist,

@@ -862,6 +862,7 @@ func (h *Handler) handleInboundWSJSON(ctx context.Context, client *wsClient, dev
 		}
 		switch frame.Type {
 		case "approval.resolve":
+			h.ownerActed(ctx, dev)
 			var body struct {
 				TokenID string `json:"token_id"`
 				resolveApprovalPayload

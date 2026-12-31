@@ -9,15 +9,13 @@ import (
 const (
 	GroupName = "constitution"
 
-	operationShow            = "constitution.show"
-	operationSet             = "constitution.set"
-	operationHalt            = "constitution.halt"
-	operationResume          = "constitution.resume"
-	operationTrustStatus     = "constitution.trust-status"
-	operationTrustPromote    = "constitution.trust-promote"
-	operationEstateConfigure = "constitution.estate-configure"
-	operationEstateCheckin   = "constitution.estate-checkin"
-	operationEstateRecover   = "constitution.estate-recover"
+	operationShow          = "constitution.show"
+	operationSet           = "constitution.set"
+	operationHalt          = "constitution.halt"
+	operationResume        = "constitution.resume"
+	operationTrustStatus   = "constitution.trust-status"
+	operationTrustPromote  = "constitution.trust-promote"
+	operationEstateCheckin = "constitution.estate-checkin"
 )
 
 func recordOutput(names ...string) operation.Output {
@@ -37,9 +35,6 @@ func tableOutput(names ...string) operation.Output {
 }
 
 func Catalog() operation.Catalog {
-	minK := int64(2)
-	maxN := int64(10)
-	minDeadMan := int64(0)
 	return operation.Catalog{
 		Group: operation.Group{
 			Name:    GroupName,
@@ -205,49 +200,6 @@ func Catalog() operation.Catalog {
 				),
 			},
 			{
-				ID:            operationEstateConfigure,
-				Summary:       "Configure signed digital estate policy and generate Shamir shares",
-				Description:   "Creates a signed estate policy bound to the active constitution, wraps only preserve_circles DEKs under a fresh estate_preserve_kek, and splits it into authenticated aura-share.v1 Shamir GF(256) envelopes.",
-				Exposure:      operation.ExposureOwner,
-				Risk:          operation.RiskTrustGrant,
-				Commit:        operation.CommitTransactional,
-				FreshApproval: true,
-				Preview:       true,
-				Confirmation:  operation.ConfirmPreviewUntilApply,
-				Params: []operation.Param{
-					{Name: "threshold_k", Kind: operation.KindInteger, Required: true, Minimum: &minK, Maximum: &maxN, Summary: "quorum threshold k (2..n)"},
-					{Name: "total_n", Kind: operation.KindInteger, Required: true, Minimum: &minK, Maximum: &maxN, Summary: "total number of trustee shares n (k..10)"},
-					{Name: "dead_man_window_days", Kind: operation.KindInteger, Minimum: &minDeadMan, Summary: "inactivity window in days (0 disables, or >= 14)"},
-					{Name: "preserve_circles", Kind: operation.KindStrings, Summary: "circles to preserve and wrap under estate_preserve_kek"},
-					{Name: "shred_circles", Kind: operation.KindStrings, Summary: "circles to destroy on verified estate recovery"},
-					{
-						Name:    "post_mortem_simulation",
-						Kind:    operation.KindEnum,
-						Summary: "post-mortem persona simulation policy",
-						Enum: []operation.EnumValue{
-							{Value: PostMortemForbid},
-							{Value: PostMortemArchiveOnly},
-						},
-					},
-					{Name: "sig_alg", Kind: operation.KindString, Summary: "signature algorithm"},
-					{Name: "signer_key_id", Kind: operation.KindString, Summary: "owner signer key id"},
-					{Name: "signature_b64", Kind: operation.KindString, Summary: "optional external owner signature over canonical estate policy"},
-				},
-				Output: recordOutput(
-					"owner_id",
-					"constitution_version",
-					"threshold_k",
-					"total_n",
-					"dead_man_window_days",
-					"preserve_circles",
-					"shred_circles",
-					"post_mortem_simulation",
-					"policy_sha256",
-					"key_check_tag_b64",
-					"shares",
-				),
-			},
-			{
 				ID:            operationEstateCheckin,
 				Summary:       "Confirm owner check-in and reset estate dead-man challenge",
 				Description:   "Verifies owner check-in against any active estate challenge nonce while in idle or challenge_pending state, resets dead_man_state to idle, and updates last_checkin_at.",
@@ -265,32 +217,6 @@ func Catalog() operation.Catalog {
 					"dead_man_state",
 					"last_checkin_at",
 					"next_checkin_due_at",
-				),
-			},
-			{
-				ID:            operationEstateRecover,
-				Summary:       "Execute k-of-n trustee estate recovery, export preserved circles, and shred private circles",
-				Description:   "Verifies k authenticated aura-share.v1 envelopes against the signed estate policy and AES-256-GCM key_check_tag_b64 before exporting preserve_circles, destroying shred_circles DEKs and tombstoning resources, and halting the agent.",
-				Exposure:      operation.ExposureHost,
-				Risk:          operation.RiskDestructive,
-				Commit:        operation.CommitExternal,
-				FreshApproval: true,
-				Preview:       true,
-				Confirmation:  operation.ConfirmPreviewUntilApply,
-				Params: []operation.Param{
-					{Name: "shares", Kind: operation.KindJSON, Required: true, Schema: json.RawMessage(`{"type":"array","items":{"type":"object"}}`), Summary: "JSON array of k aura-share.v1 share envelopes"},
-					{Name: "export_path", Kind: operation.KindString, Summary: "optional destination path for preserve_circles archive export"},
-				},
-				Output: recordOutput(
-					"owner_id",
-					"policy_sha256",
-					"post_mortem_simulation",
-					"preserved_circles",
-					"shredded_circles",
-					"tombstoned_resources",
-					"export_output",
-					"halt_event_id",
-					"dead_man_state",
 				),
 			},
 		},

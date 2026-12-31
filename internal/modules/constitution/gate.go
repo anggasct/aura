@@ -18,6 +18,9 @@ const (
 	ResourceKindGoal          = "goal"
 	ResourceKindKBCollection  = "kb_collection"
 	ResourceKindArchiveStream = "archive_stream"
+	ResourceKindProject       = "project"
+	ResourceKindSession       = "session"
+	ResourceKindMediaAlbum    = "media_album"
 
 	TrustLevelL0 = "L0"
 	TrustLevelL1 = "L1"
@@ -29,7 +32,11 @@ const (
 	DeadManStateIdle                 = "idle"
 	DeadManStateChallengePending     = "challenge_pending"
 	DeadManStateHaltedAwaitingQuorum = "halted_awaiting_quorum"
-	DeadManStateActivated            = "activated"
+	DeadManStateOpenPendingShred     = "open_pending_shred"
+	// DeadManStateErasing is the claim that data is being destroyed. Aura
+	// cannot be started again while it holds, so the two never overlap.
+	DeadManStateErasing   = "erasing"
+	DeadManStateActivated = "activated"
 
 	PostMortemForbid      = "forbid"
 	PostMortemArchiveOnly = "archive_only"
@@ -46,7 +53,8 @@ func ValidCircle(c string) bool {
 
 func ValidResourceKind(k string) bool {
 	switch k {
-	case ResourceKindMemoryDoc, ResourceKindGoal, ResourceKindKBCollection, ResourceKindArchiveStream:
+	case ResourceKindProject, ResourceKindSession, ResourceKindKBCollection, ResourceKindMemoryDoc,
+		ResourceKindMediaAlbum, ResourceKindGoal, ResourceKindArchiveStream:
 		return true
 	default:
 		return false

@@ -285,9 +285,9 @@ func SettingsPagesCatalog() []appchannel.SettingsPage {
 						{
 							ID:          "safety.heir",
 							Title:       "If something happens to you",
-							Help:        "Grace window and handoff settings if you cannot reach Aura.",
+							Help:        "What happens if you stop answering, and the mail account that tells your people.",
 							Kind:        "link",
-							Fields:      []string{"/constitution/dead_man_grace_hours"},
+							Fields:      []string{"/constitution/dead_man_grace_hours", "/constitution/notice_mail/host", "/constitution/notice_mail/port", "/constitution/notice_mail/username", "/constitution/notice_mail/from", "/constitution/notice_mail/password_ref"},
 							Route:       "/settings/safety/heir",
 							SearchTerms: []string{"heir", "legacy", "dead man", "emergency", "ahli waris", "darurat"},
 						},

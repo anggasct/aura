@@ -49,6 +49,8 @@ type Deps struct {
 	SpeechReplySynthesizer SpeechReplySynthesizer
 	HaltGate               halt.Gate
 	BotSpendExceeded       func(ctx context.Context, agentID, principalID string, limitMicros int64) (replyText string, handled bool)
+	// OwnerHeard is told about every message the owner sends on a channel.
+	OwnerHeard func(ctx context.Context)
 }
 
 type SpeechReplyRequest struct {
@@ -373,6 +375,7 @@ var _ turn.AgentRuntime = (*Engine)(nil)
 func (e *Engine) Run(ctx context.Context, req *turn.TurnRequest) iter.Seq2[turn.Event, error] {
 	return func(yield func(turn.Event, error) bool) {
 		copyReq := *req
+		e.heardThroughRun(ctx, &copyReq)
 		sub, err := e.submit(ctx, &copyReq)
 		if err != nil {
 			yield(turn.Event{}, err)

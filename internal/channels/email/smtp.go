@@ -91,28 +91,59 @@ func (m *smtpMailer) Submit(ctx context.Context, submission *Submission) error {
 	if submission == nil {
 		return fault.New(ErrorCodeInvalidArgument, "submission must not be nil")
 	}
+	client, done, err := m.signIn(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+	return transfer(client, submission)
+}
+
+// CheckSMTP signs in to the submission server without sending anything.
+func CheckSMTP(ctx context.Context, account *Account) error {
+	mailer, err := newSMTPMailer(account, nil)
+	if err != nil {
+		return err
+	}
+	client, done, err := mailer.signIn(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+	_ = client.Quit()
+	return nil
+}
+
+func (m *smtpMailer) signIn(ctx context.Context) (*smtp.Client, func(), error) {
 	password, err := m.password.Resolve()
 	if err != nil || strings.TrimSpace(password) == "" {
-		return fault.New(ErrorCodeCredentialsUnavailable, "submission password is unavailable")
+		return nil, nil, fault.New(ErrorCodeCredentialsUnavailable, "submission password is unavailable")
 	}
 	call, cancel := context.WithTimeout(ctx, m.attemptTimeout)
-	defer cancel()
 	dialer := &net.Dialer{Timeout: dialTimeout}
 	conn, err := dialer.DialContext(call, "tcp", m.address)
 	if err != nil {
-		return fault.Wrap(ErrorCodeConnectionFailed, "submission server is unreachable", err)
+		cancel()
+		return nil, nil, fault.Wrap(ErrorCodeConnectionFailed, "submission server is unreachable", err)
 	}
-	defer context.AfterFunc(call, func() { _ = conn.Close() })()
+	stop := context.AfterFunc(call, func() { _ = conn.Close() })
 	client, err := smtp.NewClient(&stepConn{Conn: conn, timeout: m.stepTimeout}, m.host)
 	if err != nil {
+		stop()
+		cancel()
 		_ = conn.Close()
-		return classifyCommand(err)
+		return nil, nil, classifyCommand(err)
 	}
-	defer func() { _ = client.Close() }()
+	done := func() {
+		_ = client.Close()
+		stop()
+		cancel()
+	}
 	if err := m.secure(client, password); err != nil {
-		return err
+		done()
+		return nil, nil, err
 	}
-	return transfer(client, submission)
+	return client, done, nil
 }
 
 func (m *smtpMailer) secure(client *smtp.Client, password string) error {

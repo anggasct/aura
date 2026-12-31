@@ -3,7 +3,6 @@ package constitution
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -73,24 +72,36 @@ type ResourceBindingRecord struct {
 }
 
 type EstatePolicyRecord struct {
-	OwnerID              string   `json:"owner_id"`
-	ConstitutionVersion  int      `json:"constitution_version"`
-	ThresholdK           int      `json:"threshold_k"`
-	TotalN               int      `json:"total_n"`
-	DeadManWindowDays    int      `json:"dead_man_window_days"`
-	DeadManState         string   `json:"dead_man_state"`
-	LastCheckinAt        string   `json:"last_checkin_at"`
-	GraceStartedAt       string   `json:"grace_started_at"`
-	ChallengeNonce       string   `json:"challenge_nonce"`
-	PreserveCircles      []string `json:"preserve_circles"`
-	ShredCircles         []string `json:"shred_circles"`
-	KeyCheckTagB64       string   `json:"key_check_tag_b64"`
-	PostMortemSimulation string   `json:"post_mortem_simulation"`
-	PolicySHA256         string   `json:"policy_sha256"`
-	SigAlg               string   `json:"sig_alg"`
-	SignerKeyID          string   `json:"signer_key_id"`
-	SignatureB64         string   `json:"signature_b64"`
-	UpdatedAt            string   `json:"updated_at"`
+	OwnerID              string       `json:"owner_id"`
+	ConstitutionVersion  int          `json:"constitution_version"`
+	ThresholdK           int          `json:"threshold_k"`
+	TotalN               int          `json:"total_n"`
+	DeadManWindowDays    int          `json:"dead_man_window_days"`
+	DeadManState         string       `json:"dead_man_state"`
+	LastCheckinAt        string       `json:"last_checkin_at"`
+	GraceStartedAt       string       `json:"grace_started_at"`
+	ChallengeNonce       string       `json:"challenge_nonce"`
+	PreserveCircles      []string     `json:"preserve_circles"`
+	ShredCircles         []string     `json:"shred_circles"`
+	Keep                 []EstateKeep `json:"keep"`
+	KeepHomeSafetyRules  bool         `json:"keep_home_safety_rules"`
+	OwnerNoticeText      string       `json:"owner_notice_text"`
+	AwayUntil            string       `json:"away_until"`
+	ChallengeAttempts    int          `json:"challenge_attempts_sent"`
+	NextChallengeAt      string       `json:"next_challenge_at"`
+	StoppedAt            string       `json:"stopped_at"`
+	OpenRequestedAt      string       `json:"open_requested_at"`
+	ShredDueAt           string       `json:"shred_due_at"`
+	NotifierStatus       string       `json:"notifier_health_status"`
+	NotifierCheckedAt    string       `json:"notifier_checked_at"`
+	NotifierError        string       `json:"notifier_error"`
+	KeyCheckTagB64       string       `json:"key_check_tag_b64"`
+	PostMortemSimulation string       `json:"post_mortem_simulation"`
+	PolicySHA256         string       `json:"policy_sha256"`
+	SigAlg               string       `json:"sig_alg"`
+	SignerKeyID          string       `json:"signer_key_id"`
+	SignatureB64         string       `json:"signature_b64"`
+	UpdatedAt            string       `json:"updated_at"`
 }
 
 const (
@@ -470,93 +481,6 @@ func (s *SQLiteStore) ListResourceBindingsByCircle(ctx context.Context, ownerID,
 		return nil, wrapError(ErrorCodeInternal, "iterate circle resource bindings", err)
 	}
 	return out, nil
-}
-
-func (s *SQLiteStore) UpsertEstatePolicy(ctx context.Context, rec *EstatePolicyRecord) error {
-	preserveJSON, err := json.Marshal(rec.PreserveCircles)
-	if err != nil {
-		return wrapError(ErrorCodeInternal, "marshal preserve_circles", err)
-	}
-	shredJSON, err := json.Marshal(rec.ShredCircles)
-	if err != nil {
-		return wrapError(ErrorCodeInternal, "marshal shred_circles", err)
-	}
-	_, err = sqlite.Conn(ctx, s.db).ExecContext(ctx, `
-		INSERT INTO estate_policy (
-			owner_id, constitution_version, threshold_k, total_n, dead_man_window_days,
-			dead_man_state, last_checkin_at, grace_started_at, challenge_nonce,
-			preserve_circles_json, shred_circles_json, key_check_tag_b64,
-			post_mortem_simulation, policy_sha256, sig_alg, signer_key_id, signature_b64, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(owner_id) DO UPDATE SET
-			constitution_version = excluded.constitution_version,
-			threshold_k = excluded.threshold_k,
-			total_n = excluded.total_n,
-			dead_man_window_days = excluded.dead_man_window_days,
-			dead_man_state = excluded.dead_man_state,
-			last_checkin_at = excluded.last_checkin_at,
-			grace_started_at = excluded.grace_started_at,
-			challenge_nonce = excluded.challenge_nonce,
-			preserve_circles_json = excluded.preserve_circles_json,
-			shred_circles_json = excluded.shred_circles_json,
-			key_check_tag_b64 = excluded.key_check_tag_b64,
-			post_mortem_simulation = excluded.post_mortem_simulation,
-			policy_sha256 = excluded.policy_sha256,
-			sig_alg = excluded.sig_alg,
-			signer_key_id = excluded.signer_key_id,
-			signature_b64 = excluded.signature_b64,
-			updated_at = excluded.updated_at
-	`, rec.OwnerID, rec.ConstitutionVersion, rec.ThresholdK, rec.TotalN, rec.DeadManWindowDays,
-		rec.DeadManState, rec.LastCheckinAt, rec.GraceStartedAt, rec.ChallengeNonce,
-		string(preserveJSON), string(shredJSON), rec.KeyCheckTagB64,
-		rec.PostMortemSimulation, rec.PolicySHA256, rec.SigAlg, rec.SignerKeyID, rec.SignatureB64, rec.UpdatedAt)
-	if err != nil {
-		return classifyStorageError(err, "upsert estate policy")
-	}
-	return nil
-}
-
-func (s *SQLiteStore) GetEstatePolicy(ctx context.Context, ownerID string) (EstatePolicyRecord, bool, error) {
-	var rec EstatePolicyRecord
-	var preserveRaw, shredRaw string
-	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `
-		SELECT owner_id, constitution_version, threshold_k, total_n, dead_man_window_days,
-		       dead_man_state, last_checkin_at, grace_started_at, challenge_nonce,
-		       preserve_circles_json, shred_circles_json, key_check_tag_b64,
-		       post_mortem_simulation, policy_sha256, sig_alg, signer_key_id, signature_b64, updated_at
-		FROM estate_policy
-		WHERE owner_id = ?
-	`, ownerID).Scan(
-		&rec.OwnerID, &rec.ConstitutionVersion, &rec.ThresholdK, &rec.TotalN, &rec.DeadManWindowDays,
-		&rec.DeadManState, &rec.LastCheckinAt, &rec.GraceStartedAt, &rec.ChallengeNonce,
-		&preserveRaw, &shredRaw, &rec.KeyCheckTagB64,
-		&rec.PostMortemSimulation, &rec.PolicySHA256, &rec.SigAlg, &rec.SignerKeyID, &rec.SignatureB64, &rec.UpdatedAt,
-	)
-	if errors.Is(err, sql.ErrNoRows) {
-		return EstatePolicyRecord{}, false, nil
-	}
-	if err != nil {
-		return EstatePolicyRecord{}, false, wrapError(ErrorCodeInternal, "get estate policy", err)
-	}
-	if err := json.Unmarshal([]byte(preserveRaw), &rec.PreserveCircles); err != nil {
-		return EstatePolicyRecord{}, false, wrapError(ErrorCodeInternal, "decode preserve_circles_json", err)
-	}
-	if err := json.Unmarshal([]byte(shredRaw), &rec.ShredCircles); err != nil {
-		return EstatePolicyRecord{}, false, wrapError(ErrorCodeInternal, "decode shred_circles_json", err)
-	}
-	return rec, true, nil
-}
-
-func (s *SQLiteStore) UpdateEstateDeadManState(ctx context.Context, ownerID, state, lastCheckin, graceStarted, challengeNonce, updatedAt string) error {
-	_, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
-		UPDATE estate_policy
-		SET dead_man_state = ?, last_checkin_at = ?, grace_started_at = ?, challenge_nonce = ?, updated_at = ?
-		WHERE owner_id = ?
-	`, state, lastCheckin, graceStarted, challengeNonce, updatedAt, ownerID)
-	if err != nil {
-		return classifyStorageError(err, "update estate dead-man state")
-	}
-	return nil
 }
 
 func (s *SQLiteStore) InsertPendingChange(ctx context.Context, rec *PendingChangeRecord) error {

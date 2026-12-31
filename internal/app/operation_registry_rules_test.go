@@ -1568,6 +1568,7 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				skillsOperations.Bindings(),
 				storageOperations.Bindings(),
 				storageOperations.BackupBindings(),
+				estateBindings(nil, nil),
 				syncOperations.Bindings(),
 				avatarMod.Bindings(),
 				talkMod.Bindings(),

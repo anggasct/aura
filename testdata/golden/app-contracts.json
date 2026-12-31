@@ -3953,129 +3953,6 @@
       }
     },
     {
-      "id": "constitution.estate-configure",
-      "group": "constitution",
-      "exposure": "owner",
-      "risk": "trust_grant",
-      "preview": true,
-      "confirmation": "preview_until_apply",
-      "fresh_approval": true,
-      "surfaces": [
-        "chat",
-        "cli"
-      ],
-      "params": [
-        {
-          "name": "dead_man_window_days",
-          "kind": "integer",
-          "required": false,
-          "minimum": 0
-        },
-        {
-          "name": "post_mortem_simulation",
-          "kind": "enum",
-          "required": false,
-          "enum": [
-            "archive_only",
-            "forbid"
-          ]
-        },
-        {
-          "name": "preserve_circles",
-          "kind": "strings",
-          "required": false
-        },
-        {
-          "name": "shred_circles",
-          "kind": "strings",
-          "required": false
-        },
-        {
-          "name": "sig_alg",
-          "kind": "string",
-          "required": false
-        },
-        {
-          "name": "signature_b64",
-          "kind": "string",
-          "required": false
-        },
-        {
-          "name": "signer_key_id",
-          "kind": "string",
-          "required": false
-        },
-        {
-          "name": "threshold_k",
-          "kind": "integer",
-          "required": true,
-          "minimum": 2,
-          "maximum": 10
-        },
-        {
-          "name": "total_n",
-          "kind": "integer",
-          "required": true,
-          "minimum": 2,
-          "maximum": 10
-        }
-      ],
-      "output": {
-        "kind": "record",
-        "fields": [
-          "owner_id",
-          "constitution_version",
-          "threshold_k",
-          "total_n",
-          "dead_man_window_days",
-          "preserve_circles",
-          "shred_circles",
-          "post_mortem_simulation",
-          "policy_sha256",
-          "key_check_tag_b64",
-          "shares"
-        ]
-      }
-    },
-    {
-      "id": "constitution.estate-recover",
-      "group": "constitution",
-      "exposure": "host",
-      "risk": "destructive",
-      "preview": true,
-      "confirmation": "preview_until_apply",
-      "fresh_approval": true,
-      "surfaces": [
-        "cli"
-      ],
-      "params": [
-        {
-          "name": "export_path",
-          "kind": "string",
-          "required": false
-        },
-        {
-          "name": "shares",
-          "kind": "json",
-          "required": true
-        }
-      ],
-      "output": {
-        "kind": "record",
-        "fields": [
-          "owner_id",
-          "policy_sha256",
-          "post_mortem_simulation",
-          "preserved_circles",
-          "shredded_circles",
-          "tombstoned_resources",
-          "export_output",
-          "halt_event_id",
-          "dead_man_state"
-        ]
-      }
-    },
-    {
       "id": "constitution.halt",
       "group": "constitution",
       "exposure": "owner",
@@ -6293,6 +6170,42 @@
           "id",
           "retry_of",
           "state"
+        ]
+      }
+    },
+    {
+      "id": "estate.open",
+      "group": "estate",
+      "exposure": "host",
+      "risk": "read",
+      "preview": false,
+      "confirmation": "",
+      "fresh_approval": false,
+      "surfaces": [
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "backup",
+          "kind": "string",
+          "required": true
+        },
+        {
+          "name": "out",
+          "kind": "string",
+          "required": true
+        },
+        {
+          "name": "parts",
+          "kind": "string",
+          "required": true
+        }
+      ],
+      "output": {
+        "kind": "record",
+        "fields": [
+          "file",
+          "bytes"
         ]
       }
     },
@@ -21913,6 +21826,118 @@
     },
     {
       "method": "GET",
+      "path": "/v1/app/estate",
+      "auth": "owner_chat_approvals_or_config_admin"
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/app/estate/away",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "away_until",
+        "preview_digest",
+        "request_digest",
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "away_until"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/estate/checkin",
+      "auth": "owner_chat_approvals_or_config_admin",
+      "request_fields": [
+        "challenge_nonce"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/estate/people/:id/confirm",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "confirm_code"
+      ],
+      "response_fields": [
+        "confirmed"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/estate/people/:id/remind",
+      "auth": "owner_config_admin",
+      "response_fields": [
+        "sent"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/estate/resume",
+      "auth": "owner_approvals_or_config_admin_unlock",
+      "request_fields": [
+        "preview_digest",
+        "request_digest",
+        "unlock_proof"
+      ],
+      "response_fields": [
+        "resumed"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/estate/rotate",
+      "auth": "owner_config_admin_unlock",
+      "request_fields": [
+        "dead_man_window_days",
+        "destroy_confirmation",
+        "keep",
+        "keep_home_safety_rules",
+        "owner_notice_text",
+        "people",
+        "preview_digest",
+        "request_digest",
+        "threshold_k",
+        "unlock_proof"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/estate/setup",
+      "auth": "owner_config_admin_unlock",
+      "request_fields": [
+        "dead_man_window_days",
+        "destroy_confirmation",
+        "keep",
+        "keep_home_safety_rules",
+        "owner_notice_text",
+        "people",
+        "preview_digest",
+        "request_digest",
+        "threshold_k",
+        "unlock_proof"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/estate/test-notice",
+      "auth": "owner_config_admin",
+      "response_fields": [
+        "sent"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/app/estate/verify-shares",
+      "auth": "owner_config_admin",
+      "request_fields": [
+        "shares"
+      ],
+      "response_fields": [
+        "opens"
+      ]
+    },
+    {
+      "method": "GET",
       "path": "/v1/app/goals",
       "auth": "owner_chat",
       "response_fields": [
@@ -25062,6 +25087,14 @@
       "auth": "owner_chat"
     },
     {
+      "method": "POST",
+      "path": "/v1/estate/open",
+      "auth": "public",
+      "request_fields": [
+        "shares"
+      ]
+    },
+    {
       "method": "GET",
       "path": "/v1/telephony/media",
       "auth": "public"
@@ -25093,6 +25126,7 @@
       "device.push.changed",
       "diagnostics.client_error",
       "error",
+      "estate.changed",
       "home.changed",
       "image.generated",
       "image.progress",
@@ -26249,10 +26283,15 @@
               {
                 "id": "safety.heir",
                 "title": "If something happens to you",
-                "help": "Grace window and handoff settings if you cannot reach Aura.",
+                "help": "What happens if you stop answering, and the mail account that tells your people.",
                 "kind": "link",
                 "fields": [
-                  "/constitution/dead_man_grace_hours"
+                  "/constitution/dead_man_grace_hours",
+                  "/constitution/notice_mail/host",
+                  "/constitution/notice_mail/port",
+                  "/constitution/notice_mail/username",
+                  "/constitution/notice_mail/from",
+                  "/constitution/notice_mail/password_ref"
                 ],
                 "search_terms": [
                   "heir",

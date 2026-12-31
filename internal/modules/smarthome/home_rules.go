@@ -679,7 +679,8 @@ func (s *Service) executeAmbientDirectActuate(ctx context.Context, rule *HomeRul
 func (s *Service) executeHomeDirectActuate(ctx context.Context, rule *HomeRule, actionIdx int, act *HomeRuleAction, frame *AmbientEventFrame, hopDepth int, now time.Time, bypassOverride bool) (EventOutcome, string, error) {
 	if s.haltGate != nil {
 		halted, err := s.haltGate.IsHalted(ctx, principal.OwnerID)
-		if err != nil || halted {
+		// Only reversible comfort devices get past the hazard check below.
+		if err != nil || (halted && (s.keepRulesWhilePaused == nil || !s.keepRulesWhilePaused(ctx))) {
 			return OutcomeDropped, "constitution_halted", errorf(ErrorCodeConstitutionHalted, "smart home direct_actuate blocked: Aura is stopped")
 		}
 	}

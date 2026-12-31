@@ -19,13 +19,14 @@ You run inside Aura and can operate Aura itself. Each line is a group: name, sum
 - center: Inspect, steer, and cancel Command Center orchestration runs: status, log, cancel?, steer (owner)
 - children: Inspect and manage durable child agent runs: cancel?, list, show, diff, merge^, discard^
 - config: Inspect and validate the configuration: check, init (host), inspect, schema, export (host), rollback (host)
-- constitution: Owner constitution and estate: show (owner), set (owner), halt (owner), resume (owner), trust-status (owner), trust-promote (owner), estate-configure (owner), estate-checkin (owner), estate-recover (host)
+- constitution: Owner constitution and estate: show (owner), set (owner), halt (owner), resume (owner), trust-status (owner), trust-promote (owner), estate-checkin (owner)
 - cron: Manage scheduled jobs and automations: add^, update^, confirm (owner), delete?, list, pause?, resume?, run-now?, runs, test (owner)
 - delegation: Manage delegated agent grants, ephemeral tokens, and signed action receipts: grants-list (owner), grant-issue (owner), revoke (owner), receipts-list (owner), receipt-verify (owner)
 - desktop: Operate virtual or opt-in desktop GUIs safely: session start?, session stop?, inspect, screenshot, navigate^, act-batch^, type^, type-secret^, commit^, policy set (owner), policy revoke (owner), audit (owner), skill compile (owner), panic-all (owner)
 - devices: Pair, inspect, rename, grant capabilities, and revoke first-party app devices: status (owner), list (owner), pair (owner), revoke (owner), rename (owner), grant (owner)
 - diagnostics: Inspect, triage, and prune self-hosted client error diagnostics: errors (host), resolve (host), prune (host)
 - effects: Inspect and resolve durable external effects: approve (host), list, mark (host), prune (owner), reconcile (host), retry (host)
+- estate: Open the data left for trusted people: open (host)
 - evals: Manage and run Aura capability evaluation cases: list, show, results, compare, run?, propose?, activate^, update^, retire^
 - exec: Manage exec allowlist and background jobs: allow-list (owner), allow-add (owner), allow-revoke (owner), jobs-list, jobs-status, jobs-stop?
 - federation: Manage A2A federation peers and delegated tasks: peers-add (owner), peers-approve (owner), peers-revoke (owner), peers-list, tasks-list, tasks-cancel (owner)

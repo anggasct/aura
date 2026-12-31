@@ -20,7 +20,21 @@ func (e *Engine) Accept(ctx context.Context, env *runtimeingress.IngressEnvelope
 	if err != nil {
 		return runtimeingress.TurnRef{}, err
 	}
+	if e.deps.OwnerHeard != nil && req.PrincipalClass == principal.ClassOwner {
+		e.deps.OwnerHeard(ctx)
+	}
 	return e.Admit(ctx, req)
+}
+
+// heardThroughRun covers the owner's terminal and HTTP chat, which run a turn
+// directly instead of arriving through a channel.
+func (e *Engine) heardThroughRun(ctx context.Context, req *turn.TurnRequest) {
+	if e.deps.OwnerHeard == nil || req.PrincipalClass != principal.ClassOwner || req.InputTainted {
+		return
+	}
+	if req.Origin == turn.OriginTerminal || req.Origin == turn.OriginHTTP {
+		e.deps.OwnerHeard(ctx)
+	}
 }
 
 func (e *Engine) Admit(ctx context.Context, req *turn.TurnRequest) (runtimeingress.TurnRef, error) {

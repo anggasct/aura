@@ -44,8 +44,6 @@ import dev.aura.mobile.ui.components.AuraConfirmSheet
 import dev.aura.mobile.ui.components.AuraIconAction
 import dev.aura.mobile.ui.components.AuraModalBottomSheet
 import dev.aura.mobile.ui.components.AuraPillChip
-import dev.aura.mobile.ui.components.AuraSegmentOption
-import dev.aura.mobile.ui.components.AuraSegmentedControl
 import dev.aura.mobile.ui.components.AuraTabItem
 import dev.aura.mobile.ui.components.AuraTabStrip
 import dev.aura.mobile.ui.components.AuraTextField
@@ -70,7 +68,6 @@ data class FiduciaryCenterCallbacks(
     val onPromoteTrustClass: (operationClass: String, targetLevel: String) -> Unit,
     val onConfirmEstateCheckin: (challengeNonce: String) -> Unit,
     val onDismissEstateCheckinSheet: () -> Unit,
-    val onConfigureEstate: (thresholdK: Int, totalN: Int, deadManDays: Int, preserve: List<String>, shred: List<String>, postMortem: String) -> Unit,
     val onCascadeRevokeGrant: (grantId: String) -> Unit,
     val onIssueGrant: (actorId: String, audience: String, scopes: List<String>, taskId: String) -> Unit,
     val onInspectReceipt: (ActionReceiptPayload) -> Unit,
@@ -90,7 +87,6 @@ fun FiduciaryCenterScreen(
     var showHaltConfirm by remember { mutableStateOf(false) }
     var haltReason by remember { mutableStateOf("Owner emergency halt from mobile") }
     var showEditConstitutionSheet by remember { mutableStateOf(false) }
-    var showConfigureEstateSheet by remember { mutableStateOf(false) }
     var showIssueGrantSheet by remember { mutableStateOf(false) }
 
     Column(
@@ -323,22 +319,17 @@ fun FiduciaryCenterScreen(
                                 .padding(AuraSpacing.Lg),
                             verticalArrangement = Arrangement.spacedBy(AuraSpacing.Sm),
                         ) {
-                            Text("Digital Estate Continuity", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                            Text("If something happens to you", style = MaterialTheme.typography.titleSmall, color = c.ink)
                             Text(
-                                text = "Dead-man expiry never auto-shreds; it only halts operations awaiting verified k-of-n trustee quorum.",
+                                text = "If you are away too long, Aura stops and the people you chose can ask for what you picked for them.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = c.ink2,
                             )
                             if (estate != null) {
                                 Text(
-                                    text = "Shamir GF(256) quorum: ${estate.thresholdK}-of-${estate.totalN} · Window: ${estate.deadManWindowDays}d",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = mono),
-                                    color = c.ink,
-                                )
-                                Text(
-                                    text = "State: ${estate.deadManState} · Post-mortem: ${estate.postMortemSimulation}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
-                                    color = if (estate.deadManState == "challenge_pending") c.warn else c.ink3,
+                                    text = "${estate.thresholdK} of ${estate.totalN} people needed · Asks after ${estate.deadManWindowDays} days away",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (estate.deadManState == "challenge_pending") c.warn else c.ink,
                                 )
                                 if (estate.lastCheckinAt.isNotBlank()) {
                                     Text(
@@ -349,7 +340,7 @@ fun FiduciaryCenterScreen(
                                 }
                                 if (estate.deadManState == "challenge_pending" || estate.deadManState == "idle") {
                                     AuraActionButton(
-                                        label = "Confirm I'm Safe (Biometric Check-In)",
+                                        label = "I'm here",
                                         onClick = { callbacks.onConfirmEstateCheckin(estate.challengeNonce) },
                                         variant = if (estate.deadManState == "challenge_pending") {
                                             AuraButtonVariant.Primary
@@ -362,18 +353,11 @@ fun FiduciaryCenterScreen(
                                 }
                             } else {
                                 Text(
-                                    text = "No estate policy configured yet.",
+                                    text = "Not set up yet.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = c.ink3,
                                 )
                             }
-                            AuraActionButton(
-                                label = "Configure Estate Policy",
-                                onClick = { showConfigureEstateSheet = true },
-                                variant = AuraButtonVariant.Secondary,
-                                fullWidth = true,
-                                leadingIcon = AuraIcons.Sliders,
-                            )
                         }
                     }
                 }
@@ -481,9 +465,9 @@ fun FiduciaryCenterScreen(
 
     AuraConfirmSheet(
         visible = state.showEstateCheckinSheet,
-        title = "Dead-Man Switch Check-In",
-        message = "Confirm you are safe with biometric verification to reset the estate dead-man grace window back to idle.",
-        confirmLabel = "Confirm I'm Safe",
+        title = "Are you there?",
+        message = "Confirm you are here and Aura starts counting again from today.",
+        confirmLabel = "I'm here",
         confirmVariant = AuraButtonVariant.Primary,
         onDismiss = callbacks.onDismissEstateCheckinSheet,
         onConfirm = {
@@ -515,39 +499,6 @@ fun FiduciaryCenterScreen(
         }
     }
 
-    if (showConfigureEstateSheet) {
-        var kText by remember { mutableStateOf((state.constitution.estate?.thresholdK ?: 2).coerceAtLeast(2).toString()) }
-        var nText by remember { mutableStateOf((state.constitution.estate?.totalN ?: 3).coerceAtLeast(2).toString()) }
-        var daysText by remember { mutableStateOf((state.constitution.estate?.deadManWindowDays ?: 30).toString()) }
-        var postMortem by remember { mutableStateOf(state.constitution.estate?.postMortemSimulation ?: "forbid") }
-        AuraConfirmSheet(
-            visible = true,
-            title = "Configure Digital Estate Policy",
-            message = "Generates Shamir GF(256) trustee shares and requires biometric approval.",
-            confirmLabel = "Preview & Configure",
-            onDismiss = { showConfigureEstateSheet = false },
-            onConfirm = {
-                val k = (kText.toIntOrNull() ?: 2).coerceIn(2, 10)
-                val n = (nText.toIntOrNull() ?: 3).coerceIn(k, 10)
-                val days = (daysText.toIntOrNull() ?: 0).let { if (it in 1..13) 14 else it.coerceAtLeast(0) }
-                showConfigureEstateSheet = false
-                callbacks.onConfigureEstate(k, n, days, listOf("spouse_family"), listOf("private_self"), postMortem)
-            },
-        ) {
-            AuraTextField(value = kText, onValueChange = { kText = it }, label = "Quorum threshold k (2..10)", monospace = true)
-            AuraTextField(value = nText, onValueChange = { nText = it }, label = "Total trustee shares n (k..10)", monospace = true)
-            AuraTextField(value = daysText, onValueChange = { daysText = it }, label = "Dead-man window days (0 or >=14)", monospace = true)
-            AuraSegmentedControl(
-                options = listOf(
-                    AuraSegmentOption("forbid", "Forbid Simulation"),
-                    AuraSegmentOption("archive_only", "Archive Only"),
-                ),
-                selected = postMortem,
-                onSelect = { postMortem = it },
-                compact = true,
-            )
-        }
-    }
 
     if (showIssueGrantSheet) {
         var actorId by remember { mutableStateOf("") }

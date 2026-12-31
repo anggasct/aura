@@ -28,7 +28,7 @@ func shouldAttemptGzip(r *http.Request) bool {
 	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
 		return false
 	}
-	if r.URL.Path == "/v1/app/realtime" || r.URL.Path == "/v1/telephony/media" {
+	if r.URL.Path == "/v1/app/realtime" || r.URL.Path == "/v1/telephony/media" || r.URL.Path == estateOpenPath {
 		return false
 	}
 	if !acceptsGzip(r.Header.Get("Accept-Encoding")) {

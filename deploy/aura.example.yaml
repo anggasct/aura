@@ -110,6 +110,14 @@ constitution:
   enabled: false
   required: false
   dead_man_grace_hours: 72
+  # Mail account that writes to the people you chose if you stop answering
+  # ("If something happens to you"). Leave unset to tell them yourself.
+  # notice_mail:
+  #   host: smtp.example.com
+  #   port: 465
+  #   username: aura@example.com
+  #   from: aura@example.com
+  #   password_ref: env://AURA_NOTICE_MAIL_PASSWORD
 
 tools:
   exec:

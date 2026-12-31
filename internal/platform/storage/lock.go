@@ -25,6 +25,10 @@ func AcquireFileLock(dir, filename string) (*DBLock, error) {
 	return acquireFileLock(dir, filename, true)
 }
 
+func TryAcquireFileLock(dir, filename string) (*DBLock, error) {
+	return acquireFileLock(dir, filename, false)
+}
+
 func TryAcquireDBLock(dataRoot string) (*DBLock, error) {
 	return acquireDBLock(dataRoot, false)
 }

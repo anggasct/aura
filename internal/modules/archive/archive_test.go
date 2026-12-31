@@ -113,8 +113,9 @@ func (p *stubMemoryPort) RebuildFTS(_ context.Context) error                    
 func (p *stubMemoryPort) BackfillEmbeddingsOnce(_ context.Context, _ int) (int, error) { return 0, nil }
 
 type stubProfilePort struct {
-	facts   []archive.ProfileFactRecord
-	deleted map[string]bool
+	facts    []archive.ProfileFactRecord
+	evidence []archive.ProfileEvidenceRecord
+	deleted  map[string]bool
 }
 
 func (p *stubProfilePort) ListOwnerFacts(_ context.Context, ownerID string) ([]archive.ProfileFactRecord, error) {
@@ -149,7 +150,7 @@ func (p *stubProfilePort) DeleteOwnerEntity(_ context.Context, _, _ string) (boo
 }
 
 func (p *stubProfilePort) ListOwnerEvidence(_ context.Context, _ string) ([]archive.ProfileEvidenceRecord, error) {
-	return []archive.ProfileEvidenceRecord{}, nil
+	return append([]archive.ProfileEvidenceRecord{}, p.evidence...), nil
 }
 
 func (p *stubProfilePort) ImportEvidence(_ context.Context, _ *archive.ProfileEvidenceRecord) (bool, error) {

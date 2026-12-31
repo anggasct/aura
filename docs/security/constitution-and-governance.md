@@ -54,11 +54,10 @@ aura constitution trust-promote ...
 
 ## Trusted Circles & Emergency Continuity
 
-If you keep important notes, memory, and personal archives in Aura, you may want trusted family members or executors to be able to recover access in an emergency—without giving anyone access while you are active:
+You can leave chosen projects, chats and memories to people you trust, split into printed parts so no single person can open them alone. If you stop answering, Aura stops, writes to those people, and after they open the data waits 7 days before destroying the rest. Read [If Something Happens to You](../guides/if-something-happens.md).
 
 - **Trusted Access Circles:** Define scoped circles (such as family or emergency contacts) with limited visibility rules that stay synced across your devices.
-- **Split Recovery Keys:** Recovery access can be split into multiple shares (for example, requiring any 2 of 3 trusted people together) so no single person can unlock your archive alone.
-- **Mandatory Waiting Period & Veto:** Choose a waiting window and cancel an active recovery request anytime with a check-in (`aura constitution estate-checkin`). Configure or manage recovery policies under **Settings → Security & Governance** or via `aura constitution estate-configure`.
+- **Check in:** to answer the "Are you there?" question from the command line, read the challenge code with `aura constitution show`, then pass it to `aura constitution estate-checkin --challenge-nonce <code>`. That prints a preview with a second code; run the command again with `--apply <code>` to finish.
 
 ## Independent Action Reviewer
 

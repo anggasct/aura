@@ -126,6 +126,8 @@ type ExportRequest struct {
 	Encrypted  *bool  `json:"encrypted,omitempty"`
 	KeyID      string `json:"key_id,omitempty"`
 	ArchiveID  string `json:"archive_id,omitempty"`
+	// Selection is set by in-process callers only.
+	Selection *Selection `json:"-"`
 }
 
 type ExportResult struct {
@@ -251,6 +253,9 @@ func (s *Service) Export(ctx context.Context, ownerID string, req *ExportRequest
 	if req.Encrypted != nil {
 		encrypted = *req.Encrypted
 	}
+	if req.Selection != nil {
+		encrypted = false
+	}
 	outputPath := strings.TrimSpace(req.OutputPath)
 	if outputPath == "" {
 		if s.cfg.Directory == "" {
@@ -321,6 +326,22 @@ func (s *Service) Export(ctx context.Context, ownerID string, req *ExportRequest
 		return ExportResult{}, err
 	}
 
+	if req.Selection != nil {
+		records := exportRecords{
+			sessions: sessions, events: events, memoryDocs: memoryDocs, profileFacts: profileFacts,
+			profileEvidence: profileEvidence, profileForgets: profileForgetTombstones,
+			goals: goals, goalEnvelopes: goalEnvelopes, goalPlans: goalPlans, playbooks: playbooks,
+			tombstones: tombstones, artifacts: artifacts,
+		}
+		if err := s.applySelection(ctx, req.Selection, &records); err != nil {
+			return ExportResult{}, err
+		}
+		sessions, events, memoryDocs, profileFacts = records.sessions, records.events, records.memoryDocs, records.profileFacts
+		profileEvidence, profileForgetTombstones = records.profileEvidence, records.profileForgets
+		goals, goalEnvelopes, goalPlans, playbooks = records.goals, records.goalEnvelopes, records.goalPlans, records.playbooks
+		tombstones, artifacts = records.tombstones, records.artifacts
+	}
+
 	sortSessions(sessions)
 	sortEvents(events)
 	sortMemoryDocs(memoryDocs)
@@ -334,7 +355,7 @@ func (s *Service) Export(ctx context.Context, ownerID string, req *ExportRequest
 	sortTombstonesBySeq(tombstones)
 	sortArtifacts(artifacts)
 
-	if !encrypted {
+	if !encrypted && req.Selection == nil {
 		if err := s.screenPlaintextRecords(
 			ctx, sessions, events, memoryDocs, profileFacts, profileEvidence,
 			profileForgetTombstones, goals, goalEnvelopes, goalPlans, playbooks, tombstones, artifacts,
@@ -432,6 +453,19 @@ func (s *Service) Export(ctx context.Context, ownerID string, req *ExportRequest
 			return ExportResult{}, pbErr
 		}
 		addStream(StreamPlaybooks, rawPlaybooks, len(playbooks))
+	}
+
+	if req.Selection != nil {
+		for name, records := range req.Selection.Extra {
+			if _, taken := streamMap[name]; taken {
+				return ExportResult{}, errorf(ErrorCodeInvalidArgument, "export stream %q already exists", name)
+			}
+			raw, err := s.extraStream(records)
+			if err != nil {
+				return ExportResult{}, err
+			}
+			addStream(name, raw, len(records))
+		}
 	}
 
 	slices.SortFunc(streamSpecs, func(a, b ManifestStream) int {

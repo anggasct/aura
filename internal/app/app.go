@@ -3021,6 +3021,16 @@ func (b *build) buildTurnRuntime() error {
 		Channels:               channels,
 		SpeechReplySynthesizer: b.voiceMod.SpeechReplySynthesizer(),
 		HaltGate:               b.haltGate,
+		OwnerHeard: func(hCtx context.Context) {
+			switch {
+			case b.server != nil && b.server.constitutionMod != nil:
+				recordEstateActivity(hCtx, b.server.constitutionMod.Service(), principal.OwnerID, b.logger)
+			case b.chat != nil:
+				if err := constitution.TouchOwnerActivity(hCtx, b.db, principal.OwnerID, time.Now()); err != nil {
+					b.logger.WarnContext(hCtx, "record owner activity failed", "component", "constitution", "err", err)
+				}
+			}
+		},
 		BotSpendExceeded: func(sCtx context.Context, agentID, principalID string, limitMicros int64) (string, bool) {
 			if b.server == nil || b.server.botsMod == nil || b.server.botsMod.Service() == nil {
 				return "", false
@@ -3760,15 +3770,23 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		}
 	}
 	s.smarthomeMod, err = buildSmartHomeModule(&smarthomeModuleWiring{
-		cfg:           cfg,
-		db:            db,
-		broadcaster:   s.broadcastMod.Broadcaster(),
-		effects:       b.broker.Effects(),
-		sessions:      b.sessions,
-		engine:        b.engine,
-		scripts:       triggerRunner,
-		triggerPin:    scriptSource,
-		haltGate:      s.constitutionHaltGate,
+		cfg:         cfg,
+		db:          db,
+		broadcaster: s.broadcastMod.Broadcaster(),
+		effects:     b.broker.Effects(),
+		sessions:    b.sessions,
+		engine:      b.engine,
+		scripts:     triggerRunner,
+		triggerPin:  scriptSource,
+		haltGate:    s.constitutionHaltGate,
+		keepRulesWhilePaused: func(hCtx context.Context) bool {
+			if s.constitutionMod == nil || b.haltStore == nil {
+				return false
+			}
+			// A stop the owner asked for stops the home rules too.
+			stopped, err := b.haltStore.IsHalted(hCtx, principal.OwnerID)
+			return err == nil && !stopped && s.constitutionMod.Service().EstatePauseKeepsHomeRules(hCtx, principal.OwnerID)
+		},
 		vault:         b.sharedSecretVault(),
 		stateDir:      b.artifactRoot,
 		ambientRef:    &ambientSvcRef,
@@ -4227,6 +4245,12 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		durableRuntime: s.broadcastRuntime,
 		execJobs:       constExecJobs,
 		desktopSvc:     constDesktopSvc,
+		meshService: func() *mesh.Service {
+			if s.meshMod == nil {
+				return nil
+			}
+			return s.meshMod.Service()
+		},
 		onChange: func(context.Context) {
 			publishSystemChangedEvent(s.appHub, principal.OwnerID, "limits.changed", "updated")
 		},
@@ -4268,23 +4292,12 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	})); err != nil {
 		return err
 	}
-	if cfg.Constitution.Enabled {
-		if err := b.group.Add(server.Background("constitution_dead_man", func(ctx context.Context) {
-			ticker := time.NewTicker(15 * time.Minute)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-					if _, dErr := constSvc.EvaluateDeadManSwitch(ctx, principal.OwnerID); dErr != nil && !constitution.IsCode(dErr, constitution.ErrorCodeNotFound) {
-						logger.WarnContext(ctx, "constitution dead-man switch evaluation failed", "component", "constitution", "err", dErr)
-					}
-				}
-			}
-		})); err != nil {
-			return err
-		}
+	// Runs also while limits are off: setting up the estate turns them on
+	// without a restart.
+	if err := b.group.Add(server.Background("constitution_dead_man", func(ctx context.Context) {
+		runEstateClock(ctx, constSvc, logger)
+	})); err != nil {
+		return err
 	}
 	if err := b.group.Add(server.Background("self_improvement", func(ctx context.Context) {
 		_ = s.selfImproveMod.Run(ctx)
@@ -4650,6 +4663,7 @@ func (b *build) buildOperations() error {
 		turnOperations.Bindings(),
 		storageOperations.Bindings(),
 		storageOperations.BackupBindings(),
+		estateBindings(b.cfg, b.logger),
 		syncOperations.Bindings(),
 		usageOperations.Bindings(),
 		workspaceOperations.Bindings(),

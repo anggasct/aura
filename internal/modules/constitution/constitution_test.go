@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -62,42 +61,6 @@ func (s *stubCanceller) CancelOwnerInFlight(_ context.Context, _, _ string) (con
 		ExecJobsCancelled:    1,
 		ChildRunsCancelled:   3,
 	}, nil
-}
-
-type stubArchivePort struct {
-	events  []string
-	exports []string
-	forgets []string
-}
-
-func (s *stubArchivePort) ExportPreserveCircles(_ context.Context, _, outputPath string, circles []string, bindings []constitution.ResourceBindingRecord) (string, error) {
-	s.events = append(s.events, "export")
-	out := outputPath
-	if out == "" {
-		out = "/tmp/estate-preserve.aura-archive"
-	}
-	s.exports = append(s.exports, out+":"+slices.Clone(circles)[0])
-	for _, b := range bindings {
-		if b.Circle == constitution.CirclePrivateSelf {
-			panic("private_self resource leaked into preserve_circles export")
-		}
-	}
-	return out, nil
-}
-
-func (s *stubArchivePort) ForgetResource(_ context.Context, _, targetKind, targetID, _ string) error {
-	s.events = append(s.events, "forget")
-	s.forgets = append(s.forgets, targetKind+":"+targetID)
-	return nil
-}
-
-type stubTrusteeNotifier struct {
-	alerts []string
-}
-
-func (s *stubTrusteeNotifier) NotifyTrustees(_ context.Context, ownerID, reason string) error {
-	s.alerts = append(s.alerts, ownerID+":"+reason)
-	return nil
 }
 
 func TestConstitutionSignedChainRollbackAndGate(t *testing.T) {
@@ -497,178 +460,6 @@ func TestConstitutionTrustLadderSignedPromotionAndAutoDemote(t *testing.T) {
 	}
 }
 
-func TestConstitutionCirclesBindingAndShamirEstateRecovery(t *testing.T) {
-	db := openConstitutionDB(t)
-	clock := &fakeClock{now: time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)}
-	archPort := &stubArchivePort{}
-	trusteePort := &stubTrusteeNotifier{}
-
-	mod, err := constitution.New(&constitution.ModuleDeps{
-		Config:   constitution.Config{Enabled: true, DeadManGraceHours: 72},
-		DataRoot: t.TempDir(),
-		DB:       db,
-		Archive:  archPort,
-		Trustees: trusteePort,
-		Now:      clock.Now,
-	})
-	if err != nil {
-		t.Fatalf("constitution.New: %v", err)
-	}
-	svc := mod.Service()
-	ctx := t.Context()
-
-	_, err = svc.SetConstitution(ctx, principal.OwnerID, &constitution.SetRequest{
-		Document: constitution.OwnerConstitution{
-			FormatVersion:    constitution.DocumentFormatVersion,
-			NeverCrossCircle: true,
-			Circles: []constitution.CircleRule{
-				{Circle: constitution.CircleSpouseFamily, Members: []string{"spouse-1"}},
-			},
-		},
-	})
-	if err != nil {
-		t.Fatalf("SetConstitution: %v", err)
-	}
-
-	circle, err := svc.ResolveResourceCircle(ctx, principal.OwnerID, constitution.ResourceKindMemoryDoc, "doc-untagged")
-	if err != nil || circle != constitution.CirclePrivateSelf {
-		t.Fatalf("untagged circle = %q, %v; want private_self", circle, err)
-	}
-	canRead, _, err := svc.CanReadResource(ctx, principal.OwnerID, "spouse-1", constitution.ResourceKindMemoryDoc, "doc-untagged")
-	if err != nil || canRead {
-		t.Fatalf("spouse read untagged private_self = %v, %v; want false", canRead, err)
-	}
-
-	if err := svc.BindResourceCircle(ctx, principal.OwnerID, constitution.ResourceKindMemoryDoc, "doc-family", constitution.CircleSpouseFamily); err != nil {
-		t.Fatalf("BindResourceCircle family: %v", err)
-	}
-	if err := svc.BindResourceCircle(ctx, principal.OwnerID, constitution.ResourceKindMemoryDoc, "doc-private", constitution.CirclePrivateSelf); err != nil {
-		t.Fatalf("BindResourceCircle private: %v", err)
-	}
-	if canRead, _, err := svc.CanReadResource(ctx, principal.OwnerID, "spouse-1", constitution.ResourceKindMemoryDoc, "doc-family"); err != nil || !canRead {
-		t.Fatalf("spouse read spouse_family = %v, %v; want true", canRead, err)
-	}
-	if canRead, _, err := svc.CanReadResource(ctx, principal.OwnerID, "outsider", constitution.ResourceKindMemoryDoc, "doc-family"); err != nil || canRead {
-		t.Fatalf("outsider read spouse_family = %v, %v; want false", canRead, err)
-	}
-
-	estRes, err := svc.ConfigureEstate(ctx, principal.OwnerID, &constitution.EstateConfigureRequest{
-		ThresholdK:        2,
-		TotalN:            3,
-		DeadManWindowDays: 14,
-		PreserveCircles:   []string{constitution.CircleSpouseFamily},
-		ShredCircles:      []string{constitution.CirclePrivateSelf},
-	})
-	if err != nil {
-		t.Fatalf("ConfigureEstate: %v", err)
-	}
-	if len(estRes.Shares) != 3 || estRes.PostMortemSimulation != constitution.PostMortemForbid {
-		t.Fatalf("estRes = %+v", estRes)
-	}
-
-	if _, err := db.ExecContext(ctx, `UPDATE estate_policy SET post_mortem_simulation = 'archive_only' WHERE owner_id = ?`, principal.OwnerID); err != nil {
-		t.Fatalf("tamper estate_policy: %v", err)
-	}
-	if _, err := svc.LoadVerifiedEstatePolicy(ctx, principal.OwnerID); !constitution.IsCode(err, constitution.ErrorCodeSignatureInvalid) {
-		t.Fatalf("LoadVerifiedEstatePolicy after tamper = %v, want signature_invalid", err)
-	}
-	if _, err := db.ExecContext(ctx, `UPDATE estate_policy SET post_mortem_simulation = 'forbid' WHERE owner_id = ?`, principal.OwnerID); err != nil {
-		t.Fatalf("restore estate_policy: %v", err)
-	}
-
-	clock.Advance(14 * 24 * time.Hour)
-	dm1, err := svc.EvaluateDeadManSwitch(ctx, principal.OwnerID)
-	if err != nil || dm1.State != constitution.DeadManStateChallengePending {
-		t.Fatalf("dead-man 14d = %+v, %v; want challenge_pending", dm1, err)
-	}
-	clock.Advance(72 * time.Hour)
-	dm2, err := svc.EvaluateDeadManSwitch(ctx, principal.OwnerID)
-	if err != nil || dm2.State != constitution.DeadManStateHaltedAwaitingQuorum || !dm2.Halted || !dm2.Notified {
-		t.Fatalf("dead-man +72h = %+v, %v; want halted_awaiting_quorum/halted/notified", dm2, err)
-	}
-	if !svc.CircleKeys().HasOwnerDEK(principal.OwnerID, constitution.CirclePrivateSelf) {
-		t.Fatal("dead-man expiry prematurely shredded private_self DEK!")
-	}
-	if len(archPort.forgets) != 0 || len(archPort.exports) != 0 {
-		t.Fatalf("dead-man expiry executed side effects: exports=%v forgets=%v", archPort.exports, archPort.forgets)
-	}
-
-	raw1, err := constitution.DecodeAndVerifyShareEnvelope(&estRes.Shares[0], estRes.PolicySHA256, 2, 3)
-	if err != nil {
-		t.Fatalf("decode share 1: %v", err)
-	}
-	raw3, err := constitution.DecodeAndVerifyShareEnvelope(&estRes.Shares[2], estRes.PolicySHA256, 2, 3)
-	if err != nil {
-		t.Fatalf("decode share 3: %v", err)
-	}
-	kek, err := constitution.ShamirCombine([]constitution.RawShare{raw1, raw3}, 2)
-	if err != nil {
-		t.Fatalf("ShamirCombine: %v", err)
-	}
-	defer clear(kek)
-	if _, err := svc.CircleKeys().UnwrapCircleDEK(principal.OwnerID, constitution.CirclePrivateSelf, kek); !constitution.IsCode(err, constitution.ErrorCodeForbidden) {
-		t.Fatalf("UnwrapCircleDEK(private_self) with preserve KEK = %v, want forbidden", err)
-	}
-	preservedDEK, err := svc.CircleKeys().UnwrapCircleDEK(principal.OwnerID, constitution.CircleSpouseFamily, kek)
-	if err != nil || len(preservedDEK) != constitution.CircleDEKBytes {
-		t.Fatalf("UnwrapCircleDEK(spouse_family) = len=%d, err=%v", len(preservedDEK), err)
-	}
-	clear(preservedDEK)
-
-	if _, err := svc.EstateRecover(ctx, principal.OwnerID, &constitution.EstateRecoverRequest{
-		Shares: []constitution.ShareEnvelope{estRes.Shares[0]},
-	}); !constitution.IsCode(err, constitution.ErrorCodeEstateQuorumError) {
-		t.Fatalf("k-1 recovery = %v, want estate_quorum_failed", err)
-	}
-	corrupted := estRes.Shares[1]
-	badBytes, _ := base64.StdEncoding.DecodeString(corrupted.ShareB64)
-	badBytes[0] ^= 0xff
-	corrupted.ShareB64 = base64.StdEncoding.EncodeToString(badBytes)
-	if _, err := svc.EstateRecover(ctx, principal.OwnerID, &constitution.EstateRecoverRequest{
-		Shares: []constitution.ShareEnvelope{estRes.Shares[0], corrupted},
-	}); !constitution.IsCode(err, constitution.ErrorCodeEstateQuorumError) {
-		t.Fatalf("corrupted share recovery = %v, want estate_quorum_failed", err)
-	}
-	if len(archPort.forgets) != 0 || len(archPort.exports) != 0 {
-		t.Fatalf("failed recovery executed side effects: exports=%v forgets=%v", archPort.exports, archPort.forgets)
-	}
-
-	recRes, err := svc.EstateRecover(ctx, principal.OwnerID, &constitution.EstateRecoverRequest{
-		Shares:     []constitution.ShareEnvelope{estRes.Shares[0], estRes.Shares[2]},
-		ExportPath: "/tmp/family-legacy.aura",
-	})
-	if err != nil {
-		t.Fatalf("EstateRecover valid: %v", err)
-	}
-	if recRes.DeadManState != constitution.DeadManStateActivated || recRes.TombstonedResources != 1 || recRes.ExportOutput != "/tmp/family-legacy.aura" {
-		t.Fatalf("recRes = %+v", recRes)
-	}
-	if svc.CircleKeys().HasOwnerDEK(principal.OwnerID, constitution.CirclePrivateSelf) {
-		t.Fatal("private_self DEK still present after estate recovery!")
-	}
-	if len(archPort.forgets) != 1 || archPort.forgets[0] != "memory_document:doc-private" {
-		t.Fatalf("forgets = %v, want [memory_document:doc-private]", archPort.forgets)
-	}
-	if halted, err := svc.IsHalted(ctx, principal.OwnerID); err != nil || !halted {
-		t.Fatalf("IsHalted after estate recovery = (%v, %v), want (true, nil)", halted, err)
-	}
-	if len(archPort.events) < 2 || archPort.events[0] != "forget" || archPort.events[1] != "export" {
-		t.Fatalf("estate recovery order = %v, want [forget export]", archPort.events)
-	}
-	if _, err := svc.EstateRecover(ctx, principal.OwnerID, &constitution.EstateRecoverRequest{
-		Shares: []constitution.ShareEnvelope{estRes.Shares[0], estRes.Shares[2]},
-	}); !constitution.IsCode(err, constitution.ErrorCodeConflict) {
-		t.Fatalf("re-entrant EstateRecover = %v, want conflict", err)
-	}
-	jcs, err := constitution.CanonicalJSON(map[string]any{"expr": "a < b && c > d", "big": int64(9007199254740993)})
-	if err != nil {
-		t.Fatalf("CanonicalJSON: %v", err)
-	}
-	if string(jcs) != `{"big":9007199254740993,"expr":"a < b && c > d"}` {
-		t.Fatalf("JCS = %s, want unescaped HTML chars and exact int64", string(jcs))
-	}
-}
-
 func TestConstitutionSchemaMigrationAndCatalogGolden(t *testing.T) {
 	db := openConstitutionDB(t)
 	ctx := t.Context()
@@ -676,16 +467,16 @@ func TestConstitutionSchemaMigrationAndCatalogGolden(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `
 		INSERT INTO estate_policy (
 			owner_id, constitution_version, threshold_k, total_n, dead_man_window_days,
-			preserve_circles_json, shred_circles_json, key_check_tag_b64,
+			last_checkin_at, preserve_circles_json, shred_circles_json, keep_json, key_check_tag_b64,
 			policy_sha256, sig_alg, signer_key_id, signature_b64, updated_at
-		) VALUES ('owner', 1, 2, 3, 7, '[]', '[]', 'tag', ?, 'ed25519', 'k1', 'sig', '2026-12-19T00:00:00Z')
+		) VALUES ('owner', 1, 2, 3, 7, '2026-12-19T00:00:00Z', '[]', '[]', '[]', 'tag', ?, 'ed25519', 'k1', 'sig', '2026-12-19T00:00:00Z')
 	`, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"); err == nil {
 		t.Fatal("expected CHECK constraint failure for dead_man_window_days = 7")
 	}
 
 	cat := constitution.Catalog()
-	if cat.Group.Name != constitution.GroupName || len(cat.Descriptors) != 9 {
-		t.Fatalf("catalog = %s (%d descriptors), want constitution (9)", cat.Group.Name, len(cat.Descriptors))
+	if cat.Group.Name != constitution.GroupName || len(cat.Descriptors) != 7 {
+		t.Fatalf("catalog = %s (%d descriptors), want constitution (7)", cat.Group.Name, len(cat.Descriptors))
 	}
 	mod, err := constitution.New(&constitution.ModuleDeps{DB: db, DataRoot: t.TempDir()})
 	if err != nil {
@@ -694,106 +485,8 @@ func TestConstitutionSchemaMigrationAndCatalogGolden(t *testing.T) {
 	if _, err := operation.NewOfflineInvoker([]operation.Catalog{cat}, mod.Bindings()); err != nil {
 		t.Fatalf("operation.NewOfflineInvoker: %v", err)
 	}
-	if len(mod.Bindings()) != 9 {
-		t.Fatalf("bindings = %d, want 9", len(mod.Bindings()))
-	}
-}
-
-type stubChallengeNotifier struct {
-	ownerIDs []string
-	nonces   []string
-}
-
-func (n *stubChallengeNotifier) NotifyEstateChallenge(_ context.Context, ownerID, challengeNonce string) error {
-	n.ownerIDs = append(n.ownerIDs, ownerID)
-	n.nonces = append(n.nonces, challengeNonce)
-	return nil
-}
-
-func TestConstitutionEstateCheckinResetAndQuorumGuard(t *testing.T) {
-	db := openConstitutionDB(t)
-	ctx := t.Context()
-	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-	notifier := &stubChallengeNotifier{}
-	mod, err := constitution.New(&constitution.ModuleDeps{
-		DB:                db,
-		DataRoot:          t.TempDir(),
-		ChallengeNotifier: notifier,
-		Now:               func() time.Time { return now },
-	})
-	if err != nil {
-		t.Fatalf("constitution.New: %v", err)
-	}
-	svc := mod.Service()
-	if _, err := svc.SetConstitution(ctx, principal.OwnerID, &constitution.SetRequest{
-		Document: constitution.OwnerConstitution{
-			FormatVersion:    constitution.DocumentFormatVersion,
-			NeverCrossCircle: true,
-		},
-	}); err != nil {
-		t.Fatalf("SetConstitution: %v", err)
-	}
-	if _, err := svc.ConfigureEstate(ctx, principal.OwnerID, &constitution.EstateConfigureRequest{
-		ThresholdK:           2,
-		TotalN:               3,
-		DeadManWindowDays:    14,
-		PreserveCircles:      []string{constitution.CircleSpouseFamily},
-		ShredCircles:         []string{constitution.CirclePrivateSelf},
-		PostMortemSimulation: constitution.PostMortemForbid,
-	}); err != nil {
-		t.Fatalf("ConfigureEstate: %v", err)
-	}
-
-	now = now.Add(15 * 24 * time.Hour)
-	evalRes, err := svc.EvaluateDeadManSwitch(ctx, principal.OwnerID)
-	if err != nil {
-		t.Fatalf("EvaluateDeadManSwitch idle->challenge: %v", err)
-	}
-	if evalRes.State != constitution.DeadManStateChallengePending || evalRes.ChallengeNonce == "" || !evalRes.Notified {
-		t.Fatalf("evalRes = %+v, want challenge_pending with nonce and notified=true", evalRes)
-	}
-	if len(notifier.nonces) != 1 || notifier.nonces[0] != evalRes.ChallengeNonce {
-		t.Fatalf("notifier.nonces = %v, want [%s]", notifier.nonces, evalRes.ChallengeNonce)
-	}
-
-	if _, err := svc.EstateCheckinTx(ctx, principal.OwnerID, &constitution.EstateCheckinRequest{
-		ChallengeNonce: "wrong-nonce",
-	}); !constitution.IsCode(err, constitution.ErrorCodeSignatureInvalid) {
-		t.Fatalf("wrong nonce checkin = %v, want signature_invalid", err)
-	}
-
-	checkinRes, err := svc.EstateCheckinTx(ctx, principal.OwnerID, &constitution.EstateCheckinRequest{
-		ChallengeNonce: evalRes.ChallengeNonce,
-	})
-	if err != nil {
-		t.Fatalf("EstateCheckinTx valid: %v", err)
-	}
-	if checkinRes.DeadManState != constitution.DeadManStateIdle || checkinRes.LastCheckinAt == "" || checkinRes.NextCheckinDueAt == "" {
-		t.Fatalf("checkinRes = %+v, want idle with timestamps", checkinRes)
-	}
-
-	showRes, err := svc.Show(ctx, principal.OwnerID)
-	if err != nil {
-		t.Fatalf("Show: %v", err)
-	}
-	if showRes.Estate == nil || showRes.Estate.DeadManState != constitution.DeadManStateIdle || showRes.Estate.ChallengeNonce != "" {
-		t.Fatalf("showRes.Estate = %+v, want idle with cleared nonce", showRes.Estate)
-	}
-
-	now = now.Add(15 * 24 * time.Hour)
-	if _, err := svc.EvaluateDeadManSwitch(ctx, principal.OwnerID); err != nil {
-		t.Fatalf("EvaluateDeadManSwitch second trigger: %v", err)
-	}
-	now = now.Add(73 * time.Hour)
-	expiredRes, err := svc.EvaluateDeadManSwitch(ctx, principal.OwnerID)
-	if err != nil {
-		t.Fatalf("EvaluateDeadManSwitch expire->quorum: %v", err)
-	}
-	if expiredRes.State != constitution.DeadManStateHaltedAwaitingQuorum {
-		t.Fatalf("expiredRes.State = %q, want halted_awaiting_quorum", expiredRes.State)
-	}
-	if _, err := svc.EstateCheckinTx(ctx, principal.OwnerID, &constitution.EstateCheckinRequest{}); !constitution.IsCode(err, constitution.ErrorCodeEstateQuorumRequired) {
-		t.Fatalf("checkin while halted_awaiting_quorum = %v, want estate_quorum_required", err)
+	if len(mod.Bindings()) != 7 {
+		t.Fatalf("bindings = %d, want 7", len(mod.Bindings()))
 	}
 }
 

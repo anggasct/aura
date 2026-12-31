@@ -1600,7 +1600,6 @@ private fun AuraOperationsAndSafetyRouteScreen(
                     onPromoteTrustClass = { cls, lvl -> controller.requestPromoteTrustClass(cls, lvl) },
                     onConfirmEstateCheckin = { nonce -> controller.requestEstateCheckin(nonce) },
                     onDismissEstateCheckinSheet = { controller.dismissEstateCheckinSheet() },
-                    onConfigureEstate = { k, n, days, p, s, pm -> controller.requestConfigureEstate(k, n, days, p, s, pm) },
                     onCascadeRevokeGrant = { controller.cascadeRevokeGrant(it) },
                     onIssueGrant = { actor, aud, scopes, maxUses -> controller.requestIssueGrant(actor, aud, scopes, maxUses) },
                     onInspectReceipt = { controller.inspectActionReceipt(it) },
@@ -2262,13 +2261,13 @@ private fun GlobalSovereignSafetyBanners(
             ) {
                 Icon(AuraIcons.Clock, contentDescription = null, tint = c.warn, modifier = Modifier.size(18.dp))
                 Text(
-                    text = "Estate Check-In Required",
+                    text = "Are you there?",
                     style = MaterialTheme.typography.labelMedium,
                     color = c.warn,
                     modifier = Modifier.weight(1f),
                 )
                 AuraActionButton(
-                    label = "Confirm I'm Safe",
+                    label = "I'm here",
                     onClick = onEstateCheckin,
                     variant = AuraButtonVariant.Secondary,
                     dense = true,

@@ -8042,7 +8042,7 @@ class AuraAppController(
                                     ),
                                 )
                             }
-                            showToast("Estate check-in confirmed")
+                            showToast("Thanks, noted")
                         } else if (opId == "sessions.rewind" && outcome.result.data != null) {
                             val rewound = runCatching {
                                 AuraWireJson.decodeFromJsonElement<RewindResult>(outcome.result.data)
@@ -13793,7 +13793,7 @@ class AuraAppController(
         _state.update { it.copy(fiduciaryCenter = it.fiduciaryCenter.copy(showEstateCheckinSheet = false)) }
         openOperationConfirm(
             operationId = "constitution.estate-checkin",
-            title = "Confirm Owner Check-In",
+            title = "I'm here",
             input = buildJsonObject {
                 if (challengeNonce.isNotBlank()) put("challenge_nonce", challengeNonce)
             },
@@ -13803,29 +13803,6 @@ class AuraAppController(
 
     fun dismissEstateCheckinSheet() {
         _state.update { it.copy(fiduciaryCenter = it.fiduciaryCenter.copy(showEstateCheckinSheet = false)) }
-    }
-
-    fun requestConfigureEstate(
-        thresholdK: Int,
-        totalN: Int,
-        deadManDays: Int,
-        preserveCircles: List<String>,
-        shredCircles: List<String>,
-        postMortem: String,
-    ) {
-        openOperationConfirm(
-            operationId = "constitution.estate-configure",
-            title = "Configure Digital Estate ($thresholdK-of-$totalN)",
-            input = buildJsonObject {
-                put("threshold_k", thresholdK)
-                put("total_n", totalN)
-                put("dead_man_window_days", deadManDays)
-                put("preserve_circles", buildJsonArray { preserveCircles.forEach { add(JsonPrimitive(it)) } })
-                put("shred_circles", buildJsonArray { shredCircles.forEach { add(JsonPrimitive(it)) } })
-                put("post_mortem_simulation", postMortem)
-            },
-            refreshTarget = "fiduciary",
-        )
     }
 
     fun cascadeRevokeGrant(grantId: String) {

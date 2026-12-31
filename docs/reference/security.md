@@ -71,6 +71,10 @@ Manage API keys, bot tokens, and service credentials directly in **Settings → 
 - **Backup Key Inventory & Strict Confinement:** Local backup sets store `keys/` with `0700` directory permissions and `0600` file permissions, confined via `os.Root` with strict symlink rejection. `circle-keys.json` in backups is strictly stripped to `wrapped_preserve_deks` (zero raw Shamir shares or unwrapped circle DEKs).
 - **Restore Safety Guardrails:** Going back to an earlier backup never re-admits revoked devices or browser sessions, never lowers active approval/sandbox/privacy/reviewer/self-improvement guardrails, never re-enables disabled capabilities, never raises spending limits, and never redirects configured AI provider `base_url` endpoints.
 
+## Opening Your Data After a Long Silence
+
+The page that opens data for your trusted people (`POST /v1/estate/open`) needs no sign-in, because you are not there to give one. It answers only after Aura has stopped because you stayed away, takes all parts at once, keeps none of them, and allows 5 tries per 15 minutes. Setting up, changing or cancelling needs your hardware confirmation. See [If Something Happens to You](../guides/if-something-happens.md).
+
 ## Operating System Sandboxing (Linux vs. macOS & Windows)
 
 When Aura runs file tools, shell commands, code scripts, or a headless browser—either on the main server or on a connected device—what holds the action depends on the operating system and the tool:
