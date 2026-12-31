@@ -3021,6 +3021,11 @@ func (b *build) buildTurnRuntime() error {
 		Channels:               channels,
 		SpeechReplySynthesizer: b.voiceMod.SpeechReplySynthesizer(),
 		HaltGate:               b.haltGate,
+		OwnerHeard: func(hCtx context.Context) {
+			if b.server != nil && b.server.constitutionMod != nil {
+				recordEstateActivity(hCtx, b.server.constitutionMod.Service(), principal.OwnerID, b.logger)
+			}
+		},
 		BotSpendExceeded: func(sCtx context.Context, agentID, principalID string, limitMicros int64) (string, bool) {
 			if b.server == nil || b.server.botsMod == nil || b.server.botsMod.Service() == nil {
 				return "", false
@@ -3760,15 +3765,23 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		}
 	}
 	s.smarthomeMod, err = buildSmartHomeModule(&smarthomeModuleWiring{
-		cfg:           cfg,
-		db:            db,
-		broadcaster:   s.broadcastMod.Broadcaster(),
-		effects:       b.broker.Effects(),
-		sessions:      b.sessions,
-		engine:        b.engine,
-		scripts:       triggerRunner,
-		triggerPin:    scriptSource,
-		haltGate:      s.constitutionHaltGate,
+		cfg:         cfg,
+		db:          db,
+		broadcaster: s.broadcastMod.Broadcaster(),
+		effects:     b.broker.Effects(),
+		sessions:    b.sessions,
+		engine:      b.engine,
+		scripts:     triggerRunner,
+		triggerPin:  scriptSource,
+		haltGate:    s.constitutionHaltGate,
+		keepRulesWhilePaused: func(hCtx context.Context) bool {
+			if s.constitutionMod == nil || b.haltStore == nil {
+				return false
+			}
+			// A stop the owner asked for stops the home rules too.
+			stopped, err := b.haltStore.IsHalted(hCtx, principal.OwnerID)
+			return err == nil && !stopped && s.constitutionMod.Service().EstatePauseKeepsHomeRules(hCtx, principal.OwnerID)
+		},
 		vault:         b.sharedSecretVault(),
 		stateDir:      b.artifactRoot,
 		ambientRef:    &ambientSvcRef,

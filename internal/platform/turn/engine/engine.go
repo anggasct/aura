@@ -49,6 +49,8 @@ type Deps struct {
 	SpeechReplySynthesizer SpeechReplySynthesizer
 	HaltGate               halt.Gate
 	BotSpendExceeded       func(ctx context.Context, agentID, principalID string, limitMicros int64) (replyText string, handled bool)
+	// OwnerHeard is told about every message the owner sends on a channel.
+	OwnerHeard func(ctx context.Context)
 }
 
 type SpeechReplyRequest struct {

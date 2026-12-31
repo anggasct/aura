@@ -9212,6 +9212,12 @@ func buildAppChannel(
 				}
 				return newAppLimitsServiceAdapter(wsWiring.constitutionMod.Service())
 			}(),
+			Estate: func() appchannel.EstateService {
+				if wsWiring == nil || wsWiring.constitutionMod == nil {
+					return nil
+				}
+				return &appEstateService{svc: wsWiring.constitutionMod.Service(), logger: logger}
+			}(),
 			Agents: func() appchannel.AgentsService {
 				if wsWiring == nil || (wsWiring.federationMod == nil && wsWiring.delegationStore == nil) {
 					return nil
@@ -21244,24 +21250,25 @@ func (a *reviewerDigestSenderAdapter) SendDigest(ctx context.Context, digest *re
 }
 
 type smarthomeModuleWiring struct {
-	cfg           *appconfig.Config
-	db            *sql.DB
-	broadcaster   *broadcast.Broadcaster
-	effects       *effect.Executor
-	sessions      turnstore.SessionService
-	engine        *runtimeengine.Engine
-	scripts       smarthome.ScriptEvaluator
-	triggerPin    smarthome.TriggerPinResolver
-	haltGate      smarthome.HaltGate
-	vault         *secret.Vault
-	stateDir      string
-	ambientRef    *atomic.Pointer[ambient.Service]
-	configCtrlRef *atomic.Pointer[appconfig.ControlService]
-	eventSink     smarthome.HomeEventSink
-	telephony     *telephony.Service
-	ruleDrafter   smarthome.RuleDrafter
-	now           func() time.Time
-	logger        *slog.Logger
+	cfg                  *appconfig.Config
+	db                   *sql.DB
+	broadcaster          *broadcast.Broadcaster
+	effects              *effect.Executor
+	sessions             turnstore.SessionService
+	engine               *runtimeengine.Engine
+	scripts              smarthome.ScriptEvaluator
+	triggerPin           smarthome.TriggerPinResolver
+	haltGate             smarthome.HaltGate
+	keepRulesWhilePaused func(ctx context.Context) bool
+	vault                *secret.Vault
+	stateDir             string
+	ambientRef           *atomic.Pointer[ambient.Service]
+	configCtrlRef        *atomic.Pointer[appconfig.ControlService]
+	eventSink            smarthome.HomeEventSink
+	telephony            *telephony.Service
+	ruleDrafter          smarthome.RuleDrafter
+	now                  func() time.Time
+	logger               *slog.Logger
 }
 
 func buildSmartHomeModule(w *smarthomeModuleWiring) (*smarthome.Module, error) {
@@ -21298,26 +21305,27 @@ func buildSmartHomeModule(w *smarthomeModuleWiring) (*smarthome.Module, error) {
 		telDialer = &smarthomeTelephonyAdapter{svc: w.telephony, enabled: w.cfg.Telephony.Enabled}
 	}
 	return smarthome.New(&smarthome.ModuleDeps{
-		Config:          w.cfg.SmartHome,
-		DB:              w.db,
-		Vault:           w.vault,
-		StateDir:        w.stateDir,
-		Effects:         w.effects,
-		Sessions:        sessions,
-		Notifier:        notifier,
-		OwnerDest:       &proactiveOwnerDest{broadcaster: w.broadcaster, cfg: &w.cfg.Broadcast},
-		Escalator:       escalator,
-		Scripts:         w.scripts,
-		TriggerPin:      w.triggerPin,
-		HaltGate:        w.haltGate,
-		AmbientActuator: ambientPort,
-		SecretPersist:   secretPersist,
-		ConfigPersist:   configPersist,
-		RuleDrafter:     w.ruleDrafter,
-		EventSink:       w.eventSink,
-		Telephony:       telDialer,
-		Now:             w.now,
-		Logger:          w.logger,
+		Config:               w.cfg.SmartHome,
+		DB:                   w.db,
+		Vault:                w.vault,
+		StateDir:             w.stateDir,
+		Effects:              w.effects,
+		Sessions:             sessions,
+		Notifier:             notifier,
+		OwnerDest:            &proactiveOwnerDest{broadcaster: w.broadcaster, cfg: &w.cfg.Broadcast},
+		Escalator:            escalator,
+		Scripts:              w.scripts,
+		TriggerPin:           w.triggerPin,
+		HaltGate:             w.haltGate,
+		KeepRulesWhilePaused: w.keepRulesWhilePaused,
+		AmbientActuator:      ambientPort,
+		SecretPersist:        secretPersist,
+		ConfigPersist:        configPersist,
+		RuleDrafter:          w.ruleDrafter,
+		EventSink:            w.eventSink,
+		Telephony:            telDialer,
+		Now:                  w.now,
+		Logger:               w.logger,
 	})
 }
 

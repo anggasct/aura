@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	appchannel "github.com/anggasct/aura/internal/channels/app"
 	"github.com/anggasct/aura/internal/channels/email"
 	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/constitution"
@@ -466,4 +467,122 @@ func runEstateClock(ctx context.Context, svc *constitution.Service, logger logWa
 		case <-ticker.C:
 		}
 	}
+}
+
+func recordEstateActivity(ctx context.Context, svc *constitution.Service, ownerID string, logger logWarner) {
+	if err := svc.RecordOwnerActivity(ctx, ownerID); err != nil {
+		logger.WarnContext(ctx, "record owner activity failed", "component", "constitution", "err", err)
+	}
+}
+
+type appEstateService struct {
+	svc    *constitution.Service
+	logger logWarner
+}
+
+func estateJSON(v any, err error) (json.RawMessage, error) {
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, fault.Wrap(constitution.ErrorCodeInternal, "encode estate response", err)
+	}
+	return raw, nil
+}
+
+func (a *appEstateService) Status(ctx context.Context, ownerID string) (json.RawMessage, error) {
+	status, err := a.svc.EstateState(ctx, ownerID)
+	return estateJSON(status, err)
+}
+
+func (a *appEstateService) Overview(ctx context.Context, ownerID string) (json.RawMessage, error) {
+	overview, err := a.svc.EstateOverview(ctx, ownerID)
+	return estateJSON(overview, err)
+}
+
+func (a *appEstateService) Setup(ctx context.Context, ownerID string, in *appchannel.EstateSetupInput) (json.RawMessage, error) {
+	req := &constitution.EstateSetupRequest{
+		ThresholdK: in.ThresholdK, DeadManWindowDays: in.DeadManWindowDays,
+		KeepHomeSafetyRules: in.KeepHomeSafetyRules, NoticeText: in.NoticeText,
+		DestroyConfirmation: in.DestroyConfirmation,
+	}
+	for _, p := range in.People {
+		req.People = append(req.People, constitution.EstatePersonInput(p))
+	}
+	for _, k := range in.Keep {
+		req.Keep = append(req.Keep, constitution.EstateKeep(k))
+	}
+	res, err := a.svc.SetupEstate(ctx, ownerID, req)
+	return estateJSON(res, err)
+}
+
+func (a *appEstateService) Confirm(ctx context.Context, ownerID, personID, code string) error {
+	return a.svc.ConfirmEstatePerson(ctx, ownerID, personID, code)
+}
+
+func (a *appEstateService) Remind(ctx context.Context, ownerID, personID string) error {
+	return a.svc.RemindEstatePerson(ctx, ownerID, personID)
+}
+
+func (a *appEstateService) TestNotice(ctx context.Context, ownerID string) (int, error) {
+	return a.svc.SendEstateTestNotice(ctx, ownerID)
+}
+
+func parseEstateShares(texts []string) ([]constitution.ShareEnvelope, error) {
+	if len(texts) > constitution.MaxEstatePeople {
+		return nil, fault.New(constitution.ErrorCodeEstateQuorumError, "these parts do not open it")
+	}
+	shares := make([]constitution.ShareEnvelope, 0, len(texts))
+	for _, text := range texts {
+		share, err := constitution.ParseShareText(text)
+		if err != nil {
+			return nil, fault.New(constitution.ErrorCodeEstateQuorumError, "these parts do not open it")
+		}
+		shares = append(shares, share)
+	}
+	return shares, nil
+}
+
+func (a *appEstateService) VerifyShares(ctx context.Context, ownerID string, texts []string) error {
+	shares, err := parseEstateShares(texts)
+	if err != nil {
+		return err
+	}
+	return a.svc.VerifyEstateShares(ctx, ownerID, shares)
+}
+
+func (a *appEstateService) Checkin(ctx context.Context, ownerID, nonce string) (json.RawMessage, error) {
+	res, err := a.svc.EstateCheckin(ctx, ownerID, &constitution.EstateCheckinRequest{ChallengeNonce: nonce})
+	return estateJSON(res, err)
+}
+
+func (a *appEstateService) SetAway(ctx context.Context, ownerID string, until time.Time) error {
+	return a.svc.SetEstateAway(ctx, ownerID, until)
+}
+
+// Resume starts Aura again only when the estate stopped it, so this cannot
+// lift a stop the owner set for another reason.
+func (a *appEstateService) Resume(ctx context.Context, ownerID string) error {
+	status, err := a.svc.EstateState(ctx, ownerID)
+	if err != nil {
+		return err
+	}
+	if status.State != constitution.DeadManStateHaltedAwaitingQuorum && status.State != constitution.DeadManStateOpenPendingShred {
+		return fault.New(constitution.ErrorCodeConflict, "Aura was not stopped because you were away")
+	}
+	_, _, err = a.svc.ResumeWithVerifiedOwnerProof(ctx, ownerID)
+	return err
+}
+
+func (a *appEstateService) Open(ctx context.Context, ownerID string, texts []string, deliver func(r io.Reader, size int64) error) error {
+	shares, err := parseEstateShares(texts)
+	if err != nil {
+		return err
+	}
+	return a.svc.OpenEstate(ctx, ownerID, shares, deliver)
+}
+
+func (a *appEstateService) Activity(ctx context.Context, ownerID string) {
+	recordEstateActivity(ctx, a.svc, ownerID, a.logger)
 }

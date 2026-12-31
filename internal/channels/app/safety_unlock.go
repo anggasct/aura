@@ -24,6 +24,9 @@ const (
 	LimitsTrustPromoteOp       = "limits.trust.promote"
 	PurchasesLimitsSetOp       = "purchases.limits.set"
 	AgentsRightsGrantOp        = "agents.rights.grant"
+	EstateSetupOp              = "estate.setup"
+	EstateAwayOp               = "estate.away"
+	EstateResumeOp             = "estate.resume"
 )
 
 func isCustomSafetyChallengeOp(opID string) bool {
@@ -38,7 +41,10 @@ func isCustomSafetyChallengeOp(opID string) bool {
 		LimitsApplyOp,
 		LimitsTrustPromoteOp,
 		PurchasesLimitsSetOp,
-		AgentsRightsGrantOp:
+		AgentsRightsGrantOp,
+		EstateSetupOp,
+		EstateAwayOp,
+		EstateResumeOp:
 		return true
 	default:
 		return false

@@ -35,6 +35,19 @@ func newFixedWindowLimiter(limit int, clock func() time.Time) *fixedWindowLimite
 	}
 }
 
+// retryAfter is how long the caller of a refused key has to wait.
+func (l *fixedWindowLimiter) retryAfter(key string) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return max(0, l.counts[key].start.Add(l.window).Sub(l.clock().UTC()))
+}
+
+func newEstateOpenLimiter(clock func() time.Time) *fixedWindowLimiter {
+	l := newFixedWindowLimiter(estateOpenAttempts, clock)
+	l.window = estateOpenWindow
+	return l
+}
+
 func (l *fixedWindowLimiter) Allow(key string) bool {
 	if l == nil {
 		return false

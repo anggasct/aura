@@ -20,6 +20,9 @@ func (e *Engine) Accept(ctx context.Context, env *runtimeingress.IngressEnvelope
 	if err != nil {
 		return runtimeingress.TurnRef{}, err
 	}
+	if e.deps.OwnerHeard != nil && req.PrincipalClass == principal.ClassOwner {
+		e.deps.OwnerHeard(ctx)
+	}
 	return e.Admit(ctx, req)
 }
 

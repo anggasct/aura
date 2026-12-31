@@ -190,6 +190,7 @@ type HandlerOptions struct {
 	HaltGate              halt.Gate
 	Safety                SafetyService
 	Limits                LimitsService
+	Estate                EstateService
 	Agents                AgentsService
 	ChatOptions           ChatOptionsCatalog
 	RemoteWorkspace       RemoteWorkspaceReader
@@ -278,6 +279,8 @@ type Handler struct {
 	haltGate              halt.Gate
 	safety                SafetyService
 	limits                LimitsService
+	estate                EstateService
+	estateOpenLimiter     *fixedWindowLimiter
 	agents                AgentsService
 	chatOptions           ChatOptionsCatalog
 	remoteWorkspace       RemoteWorkspaceReader
@@ -419,6 +422,8 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		haltGate:                 opts.HaltGate,
 		safety:                   opts.Safety,
 		limits:                   opts.Limits,
+		estate:                   opts.Estate,
+		estateOpenLimiter:        newEstateOpenLimiter(clock),
 		agents:                   opts.Agents,
 		chatOptions:              opts.ChatOptions,
 		remoteWorkspace:          opts.RemoteWorkspace,
@@ -738,6 +743,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.handlePluginOAuthCallback(w, r, pluginID)
 			return
 		}
+	case path == estateOpenPath && r.Method == http.MethodPost:
+		h.handleEstateOpen(w, r)
+		return
 	case path == "/v1/telephony/webhook" && r.Method == http.MethodPost:
 		h.handleTelephonyWebhook(w, r)
 		return
@@ -755,6 +763,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleDiagnosticsIngest(w, r, dev)
 		return
 	}
+	h.recordOwnerActivity(r, dev)
 	if !h.deviceLimiter.Allow(dev.ID) {
 		writeAppError(w, http.StatusTooManyRequests, ErrorCodeRateLimited, "device rate limit exceeded")
 		return
@@ -1109,6 +1118,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case strings.HasPrefix(path, "/v1/app/reviewer/"):
 		h.routeReviewer(w, r, dev, strings.TrimPrefix(path, "/v1/app/reviewer/"))
+		return
+	case path == "/v1/app/estate":
+		h.routeEstate(w, r, dev, "")
+		return
+	case strings.HasPrefix(path, "/v1/app/estate/"):
+		h.routeEstate(w, r, dev, strings.TrimPrefix(path, "/v1/app/estate/"))
 		return
 	case path == "/v1/app/limits":
 		h.routeLimits(w, r, dev, "")
@@ -4242,7 +4257,7 @@ func writeFaultError(w http.ResponseWriter, err error) {
 			status = http.StatusBadRequest
 		case string(ErrorCodeUnauthorized), string(appdevice.ErrorCodeDeviceUnauthorized), string(appdevice.ErrorCodeDeviceRevoked), string(appdevice.ErrorCodeDeviceIdleExpired), string(appdevice.ErrorCodeCLILoginInvalid), string(appdevice.ErrorCodeCLILoginExpired):
 			status = http.StatusUnauthorized
-		case string(ErrorCodeForbidden), string(ErrorCodeCapabilityDenied), string(ErrorCodeUnlockProofRequired), string(appdevice.ErrorCodeUnlockProofInvalid), string(appdevice.ErrorCodeRoleEscalationDenied), string(appdevice.ErrorCodeMeshDisabled), string(appdevice.ErrorCodeQRLoginCodeMismatch), string(appdevice.ErrorCodeBrowserLoginForbidden), string(durablesqlite.ErrorCodeApprovalDenied), string(durablesqlite.ErrorCodePurchaseBiometricRequired), canvasErrForbidden, canvasErrTaintedOpDenied, "staff_permission_denied", string(ErrorCodeReviewerRuleIneligible), string(ErrorCodeScopeDenied), string(ErrorCodePeerNotApproved), string(ErrorCodeViewScheduleAccessLocked):
+		case string(ErrorCodeForbidden), codeEstateNotOpenable, codeEstateQuorum, string(ErrorCodeCapabilityDenied), string(ErrorCodeUnlockProofRequired), string(appdevice.ErrorCodeUnlockProofInvalid), string(appdevice.ErrorCodeRoleEscalationDenied), string(appdevice.ErrorCodeMeshDisabled), string(appdevice.ErrorCodeQRLoginCodeMismatch), string(appdevice.ErrorCodeBrowserLoginForbidden), string(durablesqlite.ErrorCodeApprovalDenied), string(durablesqlite.ErrorCodePurchaseBiometricRequired), canvasErrForbidden, canvasErrTaintedOpDenied, "staff_permission_denied", string(ErrorCodeReviewerRuleIneligible), string(ErrorCodeScopeDenied), string(ErrorCodePeerNotApproved), string(ErrorCodeViewScheduleAccessLocked):
 			status = http.StatusForbidden
 		case string(ErrorCodeNotFound), string(appdevice.ErrorCodeNotFound), string(appdevice.ErrorCodeDeliveryNotFound), string(appdevice.ErrorCodeWebSessionNotFound), string(durablesqlite.ErrorCodeApprovalNotFound), string(durablesqlite.ErrorCodeClarificationNotFound), string(turnstore.ErrorCodeSessionNotFound), canvasErrNotFound, string(ErrorCodeViewNotFound), "staff_not_found", "purchase_order_not_found", "reviewer_not_found":
 			status = http.StatusNotFound
