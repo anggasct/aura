@@ -1169,7 +1169,7 @@ func (s *Service) SetEstateAway(ctx context.Context, ownerID string, until time.
 // RecordOwnerActivity counts the owner using Aura as a sign of life. It never
 // answers a question that is already open.
 func (s *Service) RecordOwnerActivity(ctx context.Context, ownerID string) error {
-	if s == nil || strings.TrimSpace(ownerID) == "" {
+	if strings.TrimSpace(ownerID) == "" {
 		return nil
 	}
 	now := s.now().UTC()
