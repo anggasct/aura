@@ -1292,6 +1292,9 @@ func (s *Service) resumeTxWithAuthority(ctx context.Context, ownerID string, req
 	}
 	// Ending the countdown first takes the estate out of the erasure's reach,
 	// also when the erasure runs in another process.
+	if err := s.releaseStaleErasing(ctx, ownerID); err != nil {
+		return ResumeResult{}, err
+	}
 	if err := s.store.ResetEstateAfterResume(ctx, ownerID, estateStamp(s.now())); err != nil {
 		return ResumeResult{}, err
 	}
@@ -1302,6 +1305,8 @@ func (s *Service) resumeTxWithAuthority(ctx context.Context, ownerID string, req
 	if configured && estate.DeadManState == DeadManStateErasing {
 		return ResumeResult{}, errorf(ErrorCodeConflict, "the data is being erased right now; try again in a few minutes")
 	}
+	// A restore that brings the countdown back must warn before it erases.
+	s.removeEstateWarning(ctx)
 	if err := s.store.AppendHaltEvent(ctx, &rec); err != nil {
 		return ResumeResult{}, err
 	}

@@ -105,3 +105,54 @@ func TestExportSelectionHandsOverOnlyTheChosenRecords(t *testing.T) {
 		}
 	}
 }
+
+func TestExportSelectionKeepsOnlyFactsTaughtByChosenChats(t *testing.T) {
+	t.Parallel()
+	store := openArchiveDB(t)
+	keys, err := archive.NewKeyStore(filepath.Join(t.TempDir(), "keys"), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	house, private := "house-event", "private-doc"
+	svc, err := archive.NewService(&archive.ServiceDeps{
+		Config: archive.Default(), Store: store, Keys: keys,
+		Sessions: &stubSessionPort{
+			sessions: []archive.SessionRecord{{ID: "house-chat", OwnerID: "owner"}, {ID: "private-chat", OwnerID: "owner"}},
+			events:   []archive.EventRecord{{ID: house, SessionID: "house-chat", PayloadJSON: `{}`}},
+		},
+		Memory: &stubMemoryPort{docs: []archive.MemoryDocumentRecord{{ID: private, OwnerID: "owner", SessionID: "private-chat"}}},
+		Profile: &stubProfilePort{
+			facts: []archive.ProfileFactRecord{
+				{ID: "f1", OwnerID: "owner", Origin: "derived", FactValue: "taught by the house chat"},
+				{ID: "f2", OwnerID: "owner", Origin: "derived", FactValue: "taught by the private chat"},
+				{ID: "f3", OwnerID: "owner", Origin: "owner", FactValue: "written down by hand"},
+				{ID: "f4", OwnerID: "owner", Origin: "derived", FactValue: "left over from a deleted chat"},
+			},
+			evidence: []archive.ProfileEvidenceRecord{
+				{ID: "v1", FactID: "f1", SourceEventID: &house},
+				{ID: "v2", FactID: "f2", SourceDocID: &private},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "handover.tar")
+	if _, err := svc.Export(t.Context(), "owner", &archive.ExportRequest{
+		OutputPath: out,
+		Selection:  &archive.Selection{Sessions: map[string]bool{"house-chat": true}, Memory: true},
+	}); err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	body := bundleText(t, out)
+	for _, want := range []string{"taught by the house chat", "written down by hand"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("export is missing %q", want)
+		}
+	}
+	for _, leak := range []string{"taught by the private chat", "left over from a deleted chat", private} {
+		if strings.Contains(body, leak) {
+			t.Fatalf("export holds %q", leak)
+		}
+	}
+}

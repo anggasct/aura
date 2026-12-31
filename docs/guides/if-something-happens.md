@@ -17,7 +17,7 @@ This release adds the part that runs on your server. The setup screens for the w
 ## What happens when you stop answering
 
 1. Only things you do count as a sign of life: a message to Aura, or a change you make in an app. An app refreshing by itself does not count.
-2. After the silent period Aura asks **"Are you there?"** three times, a day apart. Chatting does not answer the question: tap **"I'm here"** in the phone app.
+2. After the silent period Aura asks **"Are you there?"** three times, a day apart. Chatting does not answer the question: tap **"I'm here"** in the phone app. Without the app, [answer from the command line](../security/constitution-and-governance.md#trusted-circles-emergency-continuity) on the computer running Aura.
 3. With no answer, Aura stops. It writes to the people you chose once a week at most. The messages contain no parts and none of your data.
 4. You can start Aura again at any time with your fingerprint or face on your own device. Doing it before the data is destroyed cancels everything and resets the countdown.
 
@@ -25,9 +25,9 @@ While Aura is stopped this way, your home rules for lights, climate and similar 
 
 ## Opening the data
 
-Once Aura has stopped, the people you chose bring enough parts to the server. The chosen data downloads as one `.tar` file.
+Once Aura has stopped, enough parts sent to the server open the chosen data, which downloads as one `.tar` file. There is no page for your people to type their parts into yet; it arrives with the setup screens. Until then they need someone who can send the parts to `POST /v1/estate/open`, or the backup route below.
 
-Then a **7 day** wait starts. You get an urgent alert every day, and starting Aura again cancels it. When the 7 days pass, what was not chosen is destroyed for good. If Aura was off for more than two days during the wait, or the data came back from a backup, it warns you again and waits at least 3 more days first.
+Then a **7 day** wait starts. You get an urgent alert every day, and starting Aura again cancels it. When the 7 days pass, what was not chosen is destroyed for good. If Aura was off for more than two days during the wait, an erasure failed, or the data came back from a backup, it warns you again and waits at least 3 more days first.
 
 Ask your people to check that the file arrived and opens. The data can only be downloaded once per wait.
 
@@ -39,7 +39,7 @@ A backup and the parts are enough for the text. On a computer that has Aura set 
 aura estate open --backup ./my-backup --parts ./parts.txt --out ./for-the-family.tar
 ```
 
-This only reads the backup and saves the chosen data. It does not change or destroy anything. It unpacks a working copy in the computer's temporary folder and removes it when done; if the command is killed half way, restart the computer or delete the `estate-open-*` folder there. Delete `parts.txt` afterwards.
+This only reads the backup and saves the chosen data. It does not change or destroy anything. It unpacks a working copy in the computer's temporary folder, which needs room for the database, and removes it when done. If the command is killed half way, delete the `estate-open-*` folder there. Delete `parts.txt` afterwards.
 
 A backup does not contain the files themselves (attachments, pictures, documents). They are read from Aura's data folder, so keep a copy of that folder too.
 

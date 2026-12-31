@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -513,10 +515,14 @@ func TestEstateDestroysOnlyAfterTheWaitAndKeepsTheChosenList(t *testing.T) {
 		t.Fatalf("state after failure = %q", got)
 	}
 	h.data.destroyFails = false
+	h.pass(3)
+	if len(h.data.destroys) != 0 {
+		t.Fatal("tried again without new notice")
+	}
+	h.pass(1)
 	if got := h.evaluate(); got.State != constitution.DeadManStateActivated || !got.Halted {
 		t.Fatalf("evaluation = %+v", got)
 	}
-	h.evaluate()
 	want := []constitution.EstateKeep{{Kind: constitution.ResourceKindProject, ID: "house"}}
 	if len(h.data.destroys) != 1 || !slices.Equal(h.data.destroys[0], want) {
 		t.Fatalf("destroys = %v", h.data.destroys)
@@ -701,5 +707,84 @@ func TestEstateActivityFromAnotherProcessResetsTheClock(t *testing.T) {
 	h.clock.Advance(2 * 24 * time.Hour)
 	if got := h.evaluate().State; got != constitution.DeadManStateIdle {
 		t.Fatalf("state = %q, want idle", got)
+	}
+}
+
+func (h *estateHarness) warningRecord() string {
+	return filepath.Join(h.root, "estate-warnings.json")
+}
+
+func TestEstateWarnsOnceADayDuringTheWait(t *testing.T) {
+	h := openedEstate(t)
+	before := h.alerts.titled("Your people opened your data")
+	for range 3 * 24 * 12 {
+		h.clock.Advance(5 * time.Minute)
+		h.evaluate()
+	}
+	if got := h.alerts.titled("Your people opened your data") - before; got != 3 {
+		t.Fatalf("alerts over three days = %d, want 3", got)
+	}
+}
+
+func TestEstateForgetsTheWarningWhenTheOwnerReturns(t *testing.T) {
+	h := openedEstate(t)
+	if _, err := os.Stat(h.warningRecord()); err != nil {
+		t.Fatalf("warning record: %v", err)
+	}
+	if _, _, err := h.svc.ResumeWithVerifiedOwnerProof(t.Context(), principal.OwnerID); err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	if _, err := os.Stat(h.warningRecord()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a restored backup would count as already warned: %v", err)
+	}
+}
+
+func TestEstateLetsTheOwnerBackAfterACrashWhileErasing(t *testing.T) {
+	h := openedEstate(t)
+	h.crashWhileErasing()
+	if _, resumed, err := h.svc.ResumeWithVerifiedOwnerProof(t.Context(), principal.OwnerID); err != nil || !resumed {
+		t.Fatalf("resume = %v, %v", resumed, err)
+	}
+	if got := h.state().State; got != constitution.DeadManStateIdle {
+		t.Fatalf("state = %q", got)
+	}
+}
+
+func TestEstateWarnsBeforeFinishingAnOldErasure(t *testing.T) {
+	h := openedEstate(t)
+	h.crashWhileErasing()
+	h.clock.Advance(30 * 24 * time.Hour)
+	before := h.alerts.titled("Your people opened your data")
+	h.evaluate()
+	if len(h.data.destroys) != 0 || h.alerts.titled("Your people opened your data") != before+1 {
+		t.Fatalf("destroys = %d, alerts = %d", len(h.data.destroys), h.alerts.titled("Your people opened your data")-before)
+	}
+}
+
+func TestEstateNeitherErasesNorFloodsWithoutAWarningRecord(t *testing.T) {
+	h := openedEstate(t)
+	if err := os.Remove(h.warningRecord()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(h.warningRecord(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	before := len(h.alerts.alerts)
+	for range 20 {
+		h.clock.Advance(24 * time.Hour)
+		if _, err := h.svc.EvaluateDeadManSwitch(t.Context(), principal.OwnerID); err == nil {
+			t.Fatal("a warning that could not be recorded was not reported")
+		}
+	}
+	if len(h.data.destroys) != 0 || len(h.alerts.alerts) != before {
+		t.Fatalf("destroys = %d, new alerts = %d", len(h.data.destroys), len(h.alerts.alerts)-before)
+	}
+}
+
+// crashWhileErasing leaves the claim behind with nobody working on it.
+func (h *estateHarness) crashWhileErasing() {
+	h.t.Helper()
+	if _, err := h.deps.DB.ExecContext(h.t.Context(), `UPDATE estate_policy SET dead_man_state = 'erasing'`); err != nil {
+		h.t.Fatal(err)
 	}
 }

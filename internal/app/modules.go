@@ -45055,6 +45055,41 @@ func (d *appEstateData) Export(ctx context.Context, ownerID string, keep []const
 
 // Destroy erases everything that was not chosen. It is safe to run again after
 // a partial failure.
+// forgetLearnedFrom removes what Aura learned only from the chats that are
+// being erased, the same things an export of the kept chats leaves out.
+func (d *appEstateData) forgetLearnedFrom(ctx context.Context, ownerID string, gone []string) error {
+	ids := estateIDList(estateSet(gone))
+	return sqlite.RunInTx(ctx, d.db, func(txCtx context.Context) error {
+		conn := sqlite.Conn(txCtx, d.db)
+		for _, query := range []string{
+			`DELETE FROM profile_fact WHERE owner_id = ?1
+				AND NOT EXISTS (SELECT 1 FROM profile_evidence e
+					LEFT JOIN runtime_event r ON r.id = e.source_event_id
+					LEFT JOIN memory_document m ON m.id = e.source_doc_id
+					WHERE e.fact_id = profile_fact.id AND COALESCE(r.session_id, m.session_id) IS NOT NULL
+						AND COALESCE(r.session_id, m.session_id) NOT IN (SELECT value FROM json_each(?2)))
+				AND (origin <> 'owner' OR EXISTS (SELECT 1 FROM profile_evidence e WHERE e.fact_id = profile_fact.id))`,
+			`DELETE FROM memory_relation WHERE owner_id = ?1
+				AND EXISTS (SELECT 1 FROM memory_relation_source s JOIN memory_document m ON m.id = s.source_doc_id
+					WHERE s.relation_id = memory_relation.id AND m.session_id IN (SELECT value FROM json_each(?2)))
+				AND NOT EXISTS (SELECT 1 FROM memory_relation_source s JOIN memory_document m ON m.id = s.source_doc_id
+					WHERE s.relation_id = memory_relation.id AND m.session_id NOT IN (SELECT value FROM json_each(?2)))`,
+			`DELETE FROM profile_entity WHERE owner_id = ?1 AND ?2 <> '[]'
+				AND id NOT IN (SELECT entity_id FROM profile_fact_entity)
+				AND id NOT IN (SELECT subject_entity_id FROM memory_relation)
+				AND id NOT IN (SELECT object_entity_id FROM memory_relation WHERE object_entity_id IS NOT NULL)`,
+			`DELETE FROM memory_playbook WHERE owner_id = ?1 AND EXISTS (
+				SELECT 1 FROM json_each(memory_playbook.source_session_ids_json) j
+				WHERE j.value IN (SELECT value FROM json_each(?2)))`,
+		} {
+			if _, err := conn.ExecContext(txCtx, query, ownerID, ids); err != nil {
+				return fmt.Errorf("erase what was learned from a chat: %w", sqlite.Classify(err))
+			}
+		}
+		return nil
+	})
+}
+
 func (d *appEstateData) Destroy(ctx context.Context, ownerID string, keep []constitution.EstateKeep) (int, error) {
 	if d.archive == nil {
 		return 0, fault.New(constitution.ErrorCodeUnavailable, "the erase service is not available")
@@ -45063,6 +45098,12 @@ func (d *appEstateData) Destroy(ctx context.Context, ownerID string, keep []cons
 	_, gone, err := d.sessions(ctx, ownerID, &choice)
 	if err != nil {
 		return 0, err
+	}
+	if choice.memory {
+		// Before the chats go, while it is still known what came from them.
+		if err := d.forgetLearnedFrom(ctx, ownerID, gone); err != nil {
+			return 0, err
+		}
 	}
 	for _, id := range gone {
 		if _, err := d.archive.Forget(ctx, ownerID, &archive.ForgetRequest{
@@ -45119,6 +45160,14 @@ func (d *appEstateData) Destroy(ctx context.Context, ownerID string, keep []cons
 	}
 	d.tellCopies(ctx, ownerID, gone)
 	return total, nil
+}
+
+func estateSet(ids []string) map[string]bool {
+	set := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		set[id] = true
+	}
+	return set
 }
 
 func estateIDList(set map[string]bool) string {

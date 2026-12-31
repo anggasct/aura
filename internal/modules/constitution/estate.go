@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/anggasct/aura/internal/platform/storage"
 )
 
 const (
@@ -851,6 +853,7 @@ func (s *Service) EvaluateDeadManSwitch(ctx context.Context, ownerID string) (De
 				err = s.store.ResetEstateAfterResume(ctx, ownerID, estateStamp(s.now()))
 			}
 			if err == nil {
+				s.removeEstateWarning(ctx)
 				s.estateChanged(ownerID, "resumed")
 			}
 		case rec.DeadManState == DeadManStateOpenPendingShred:
@@ -1022,24 +1025,52 @@ func (s *Service) advanceShred(ctx context.Context, rec *EstatePolicyRecord) err
 	if due.Sub(requested) < EstateShredDelay {
 		return errorf(ErrorCodeSignatureInvalid, "estate waiting period is shorter than allowed (possible tampering)")
 	}
-	warning, found := s.readEstateWarning()
-	last, parseErr := time.Parse(time.RFC3339, warning.LastWarnedAt)
-	warned := found && parseErr == nil && warning.OpenRequestedAt == rec.OpenRequestedAt && now.Sub(last) <= estateWarningGap
+	last, warned := s.lastEstateWarning(rec, now)
+	if warned && !now.Before(due) {
+		return s.claimAndErase(ctx, rec)
+	}
 	if floor := now.Add(estateLateNotice); !warned && due.Before(floor) {
-		due = floor
-		rec.ShredDueAt = estateStamp(due)
+		rec.ShredDueAt = estateStamp(floor)
 		rec.UpdatedAt = estateStamp(now)
 		moved, err := s.store.TransitionEstate(ctx, rec, DeadManStateOpenPendingShred)
 		if err != nil || !moved {
 			return err
 		}
 	}
-	if !warned || now.Before(due) {
-		s.alertOwner(ctx, rec.OwnerID, openingAlert(rec, now))
-		return s.recordEstateWarning(rec, now)
+	if warned && now.Sub(last) < estateWarningEvery {
+		return nil
 	}
+	// Recorded first: a warning that cannot be recorded would repeat on every
+	// run, and without the record nothing is erased anyway.
+	if err := s.recordEstateWarning(rec, now); err != nil {
+		return err
+	}
+	s.alertOwner(ctx, rec.OwnerID, openingAlert(rec, now))
+	return nil
+}
+
+// lockErasure is held by the process that is erasing. A claim whose lock is
+// free was left behind by a process that stopped.
+func (s *Service) lockErasure(ctx context.Context) (unlock func(), err error) {
+	lock, err := storage.TryAcquireFileLock(s.estateDir, estateErasingLockFile)
+	if err != nil {
+		return nil, err
+	}
+	return func() {
+		if err := lock.Release(); err != nil {
+			s.logger.WarnContext(context.WithoutCancel(ctx), "release estate erasure lock failed", "component", "constitution", "err", err)
+		}
+	}, nil
+}
+
+func (s *Service) claimAndErase(ctx context.Context, rec *EstatePolicyRecord) error {
+	unlock, err := s.lockErasure(ctx)
+	if err != nil {
+		return wrapError(ErrorCodeConflict, "another process is erasing the data", err)
+	}
+	defer unlock()
 	rec.DeadManState = DeadManStateErasing
-	rec.UpdatedAt = estateStamp(now)
+	rec.UpdatedAt = estateStamp(s.now())
 	moved, err := s.store.TransitionEstate(ctx, rec, DeadManStateOpenPendingShred)
 	if err != nil || !moved {
 		return err
@@ -1047,16 +1078,37 @@ func (s *Service) advanceShred(ctx context.Context, rec *EstatePolicyRecord) err
 	return s.erase(ctx, rec)
 }
 
-// resumeErasing finishes what a stopped process left half done. Without the
-// local warning record the claim came out of a backup, so notice starts over.
+// resumeErasing deals with a claim left by a process that stopped half way. It
+// finishes only if the owner was warned lately; otherwise notice starts over.
 func (s *Service) resumeErasing(ctx context.Context, rec *EstatePolicyRecord) error {
-	if warning, found := s.readEstateWarning(); found && warning.OpenRequestedAt == rec.OpenRequestedAt {
+	unlock, err := s.lockErasure(ctx)
+	if err != nil {
+		return nil // another process is doing the erasing
+	}
+	if _, warned := s.lastEstateWarning(rec, s.now().UTC()); warned {
+		defer unlock()
 		return s.erase(ctx, rec)
 	}
-	if err := s.releaseErasing(ctx, rec); err != nil {
+	err = s.releaseErasing(ctx, rec)
+	unlock()
+	if err != nil {
 		return err
 	}
 	return s.advanceShred(ctx, rec)
+}
+
+// releaseStaleErasing lets the owner take back a claim nobody is working on.
+func (s *Service) releaseStaleErasing(ctx context.Context, ownerID string) error {
+	rec, configured, err := s.store.GetEstatePolicy(ctx, ownerID)
+	if err != nil || !configured || rec.DeadManState != DeadManStateErasing {
+		return err
+	}
+	unlock, err := s.lockErasure(ctx)
+	if err != nil {
+		return nil // the erasure is running, the caller refuses
+	}
+	defer unlock()
+	return s.releaseErasing(ctx, &rec)
 }
 
 func (s *Service) releaseErasing(ctx context.Context, rec *EstatePolicyRecord) error {
@@ -1067,16 +1119,18 @@ func (s *Service) releaseErasing(ctx context.Context, rec *EstatePolicyRecord) e
 }
 
 // erase runs under the erasing claim. A failure gives the claim back, so the
-// owner is never locked out by an erasure that keeps failing.
+// owner is never locked out by an erasure that keeps failing, and drops the
+// warning record, so the next try comes after fresh notice.
 func (s *Service) erase(ctx context.Context, rec *EstatePolicyRecord) error {
 	destroyed, err := s.destroyUnchosen(ctx, rec)
 	if err != nil {
 		s.alertOwner(ctx, rec.OwnerID, &EstateAlert{
 			Key:    "estate-erase-failed-" + s.now().UTC().Format(time.DateOnly),
 			Title:  "Erasing stopped part way",
-			Body:   "Some data you did not choose is already gone. Start Aura again to keep the rest. Otherwise Aura tries again.",
+			Body:   "Some data you did not choose may already be gone. Start Aura again to keep the rest. Otherwise Aura warns you and tries again.",
 			Urgent: true,
 		})
+		s.removeEstateWarning(ctx)
 		return errors.Join(err, s.releaseErasing(ctx, rec))
 	}
 	rec.DeadManState = DeadManStateActivated
@@ -1107,15 +1161,30 @@ func (s *Service) destroyUnchosen(ctx context.Context, rec *EstatePolicyRecord) 
 
 // The warning record stays out of backups on purpose: restored data must not
 // count as data whose owner was already warned.
+// It is removed whenever a countdown ends, so a restore that brings the
+// countdown back starts with notice.
 const (
-	estateWarningFile = "estate-warnings.json"
-	estateWarningGap  = 48 * time.Hour
-	estateLateNotice  = 72 * time.Hour
+	estateWarningFile     = "estate-warnings.json"
+	estateErasingLockFile = "estate-erasing.lock"
+	estateWarningEvery    = 24 * time.Hour
+	estateWarningGap      = 48 * time.Hour
+	estateLateNotice      = 72 * time.Hour
 )
 
 type estateWarning struct {
 	OpenRequestedAt string `json:"open_requested_at"`
 	LastWarnedAt    string `json:"last_warned_at"`
+}
+
+// lastEstateWarning reports when the owner was last warned about this
+// countdown, and whether that is recent enough to count.
+func (s *Service) lastEstateWarning(rec *EstatePolicyRecord, now time.Time) (time.Time, bool) {
+	warning, found := s.readEstateWarning()
+	last, err := time.Parse(time.RFC3339, warning.LastWarnedAt)
+	if !found || err != nil || warning.OpenRequestedAt != rec.OpenRequestedAt || now.Sub(last) > estateWarningGap {
+		return time.Time{}, false
+	}
+	return last, true
 }
 
 func (s *Service) readEstateWarning() (estateWarning, bool) {

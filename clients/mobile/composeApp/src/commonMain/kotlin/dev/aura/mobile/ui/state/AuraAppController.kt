@@ -8042,7 +8042,7 @@ class AuraAppController(
                                     ),
                                 )
                             }
-                            showToast("Estate check-in confirmed")
+                            showToast("Thanks, noted")
                         } else if (opId == "sessions.rewind" && outcome.result.data != null) {
                             val rewound = runCatching {
                                 AuraWireJson.decodeFromJsonElement<RewindResult>(outcome.result.data)
@@ -13793,7 +13793,7 @@ class AuraAppController(
         _state.update { it.copy(fiduciaryCenter = it.fiduciaryCenter.copy(showEstateCheckinSheet = false)) }
         openOperationConfirm(
             operationId = "constitution.estate-checkin",
-            title = "Confirm Owner Check-In",
+            title = "I'm here",
             input = buildJsonObject {
                 if (challengeNonce.isNotBlank()) put("challenge_nonce", challengeNonce)
             },

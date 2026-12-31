@@ -2261,13 +2261,13 @@ private fun GlobalSovereignSafetyBanners(
             ) {
                 Icon(AuraIcons.Clock, contentDescription = null, tint = c.warn, modifier = Modifier.size(18.dp))
                 Text(
-                    text = "Estate Check-In Required",
+                    text = "Are you there?",
                     style = MaterialTheme.typography.labelMedium,
                     color = c.warn,
                     modifier = Modifier.weight(1f),
                 )
                 AuraActionButton(
-                    label = "Confirm I'm Safe",
+                    label = "I'm here",
                     onClick = onEstateCheckin,
                     variant = AuraButtonVariant.Secondary,
                     dense = true,

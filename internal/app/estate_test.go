@@ -338,3 +338,32 @@ func checkEstateOpensFromBackup(t *testing.T, db *sql.DB, dataRoot string, share
 		t.Fatalf("working copy left behind: %v, %v", left, err)
 	}
 }
+
+func TestEstateErasesWhatOnlyUnchosenChatsTaught(t *testing.T) {
+	db := openEstateDB(t)
+	stamp := time.Date(2027, 1, 4, 9, 0, 0, 0, time.UTC).Format(time.RFC3339)
+	for _, chat := range []string{"house-chat", "private-chat"} {
+		estateExec(t, db, `INSERT INTO session (id, owner_id, created_at, updated_at) VALUES (?, ?, ?, ?)`,
+			chat, principal.OwnerID, stamp, stamp)
+		estateExec(t, db, `INSERT INTO runtime_event (id, session_id, sequence, turn_id, invocation_id, author, kind, schema_version, payload_json, created_at)
+			VALUES (?, ?, 1, 't1', 'i1', 'user', 'message', 1, '{}', ?)`, chat+"-e", chat, stamp)
+	}
+	for id, origin := range map[string]string{"house-fact": "derived", "private-fact": "derived", "both-fact": "derived", "typed-fact": "owner"} {
+		estateExec(t, db, `INSERT INTO profile_fact (id, owner_id, category, fact_key, fact_value, value_digest, status, origin, confidence, confidence_policy_version, created_at, updated_at)
+			VALUES (?, ?, 'preference', ?, 'v', ?, 'active', ?, 1, 'v1', ?, ?)`, id, principal.OwnerID, id, id, origin, stamp, stamp)
+	}
+	for i, link := range [][2]string{{"house-fact", "house-chat-e"}, {"private-fact", "private-chat-e"}, {"both-fact", "house-chat-e"}, {"both-fact", "private-chat-e"}} {
+		estateExec(t, db, `INSERT INTO profile_evidence (id, fact_id, source_event_id, source_digest, observed_at) VALUES (?, ?, ?, 'd', ?)`,
+			i, link[0], link[1], stamp)
+	}
+
+	data := &appEstateData{db: db}
+	if err := data.forgetLearnedFrom(t.Context(), principal.OwnerID, []string{"private-chat"}); err != nil {
+		t.Fatalf("forgetLearnedFrom: %v", err)
+	}
+	for id, want := range map[string]int{"house-fact": 1, "private-fact": 0, "both-fact": 1, "typed-fact": 1} {
+		if got := estateCount(t, db, `SELECT COUNT(*) FROM profile_fact WHERE id = '`+id+`'`); got != want {
+			t.Errorf("%s: %d rows, want %d", id, got, want)
+		}
+	}
+}

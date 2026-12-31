@@ -465,9 +465,9 @@ fun FiduciaryCenterScreen(
 
     AuraConfirmSheet(
         visible = state.showEstateCheckinSheet,
-        title = "Dead-Man Switch Check-In",
-        message = "Confirm you are safe with biometric verification to reset the estate dead-man grace window back to idle.",
-        confirmLabel = "Confirm I'm Safe",
+        title = "Are you there?",
+        message = "Confirm you are here and Aura starts counting again from today.",
+        confirmLabel = "I'm here",
         confirmVariant = AuraButtonVariant.Primary,
         onDismiss = callbacks.onDismissEstateCheckinSheet,
         onConfirm = {

@@ -15,8 +15,9 @@ import (
 type Selection struct {
 	Sessions map[string]bool
 	Goals    map[string]bool
-	// Memory covers memory documents, profile facts and playbooks. What was
-	// noted from a chat that is not chosen stays behind with the chat.
+	// Memory covers memory documents and profile facts. What was noted or
+	// learned only from chats that are not chosen stays behind with them.
+	// Playbooks do not say which chat they came from, so they never go.
 	Memory bool
 	// Extra adds record streams this package does not own, keyed by file name.
 	Extra map[string][]json.RawMessage
@@ -52,11 +53,13 @@ func (s *Service) applySelection(ctx context.Context, sel *Selection, r *exportR
 	r.goalPlans = slices.DeleteFunc(r.goalPlans, func(v GoalPlanRecord) bool { return !sel.Goals[v.GoalID] })
 
 	if !sel.Memory {
-		r.memoryDocs, r.profileFacts, r.profileEvidence, r.playbooks = nil, nil, nil, nil
+		r.memoryDocs, r.profileFacts, r.profileEvidence = nil, nil, nil
 	}
+	r.playbooks = nil
 	r.memoryDocs = slices.DeleteFunc(r.memoryDocs, func(v MemoryDocumentRecord) bool {
 		return v.SessionID != "" && dropped(v.SessionID)
 	})
+	r.selectProfile()
 	// What the owner asked to forget is nobody else's to read.
 	r.profileForgets, r.tombstones = nil, nil
 
@@ -96,6 +99,33 @@ func (s *Service) applySelection(ctx context.Context, sel *Selection, r *exportR
 		}
 	}
 	return nil
+}
+
+// selectProfile keeps a fact only if a chosen chat taught it, or the owner
+// wrote it down directly. It runs after events and documents are narrowed.
+func (r *exportRecords) selectProfile() {
+	chosen := make(map[string]bool, len(r.events)+len(r.memoryDocs))
+	for i := range r.events {
+		chosen[r.events[i].ID] = true
+	}
+	for i := range r.memoryDocs {
+		chosen[r.memoryDocs[i].ID] = true
+	}
+	fromChosen := func(e *ProfileEvidenceRecord) bool {
+		return (e.SourceEventID != nil && chosen[*e.SourceEventID]) || (e.SourceDocID != nil && chosen[*e.SourceDocID])
+	}
+	sourced, kept := map[string]bool{}, map[string]bool{}
+	for i := range r.profileEvidence {
+		e := &r.profileEvidence[i]
+		sourced[e.FactID] = true
+		if fromChosen(e) {
+			kept[e.FactID] = true
+		}
+	}
+	r.profileFacts = slices.DeleteFunc(r.profileFacts, func(f ProfileFactRecord) bool {
+		return !kept[f.ID] && (sourced[f.ID] || f.Origin != "owner")
+	})
+	r.profileEvidence = slices.DeleteFunc(r.profileEvidence, func(e ProfileEvidenceRecord) bool { return !fromChosen(&e) })
 }
 
 func redactText(text string, vault secret.Screen) string {
