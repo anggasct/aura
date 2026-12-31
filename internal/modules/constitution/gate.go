@@ -33,7 +33,10 @@ const (
 	DeadManStateChallengePending     = "challenge_pending"
 	DeadManStateHaltedAwaitingQuorum = "halted_awaiting_quorum"
 	DeadManStateOpenPendingShred     = "open_pending_shred"
-	DeadManStateActivated            = "activated"
+	// DeadManStateErasing is the claim that data is being destroyed. Aura
+	// cannot be started again while it holds, so the two never overlap.
+	DeadManStateErasing   = "erasing"
+	DeadManStateActivated = "activated"
 
 	PostMortemForbid      = "forbid"
 	PostMortemArchiveOnly = "archive_only"

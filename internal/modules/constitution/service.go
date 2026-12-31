@@ -1290,10 +1290,19 @@ func (s *Service) resumeTxWithAuthority(ctx context.Context, ownerID string, req
 		SignatureB64:   sigB64,
 		CreatedAt:      nowStr,
 	}
-	if err := s.store.AppendHaltEvent(ctx, &rec); err != nil {
+	// Ending the countdown first takes the estate out of the erasure's reach,
+	// also when the erasure runs in another process.
+	if err := s.store.ResetEstateAfterResume(ctx, ownerID, estateStamp(s.now())); err != nil {
 		return ResumeResult{}, err
 	}
-	if err := s.store.ResetEstateAfterResume(ctx, ownerID, estateStamp(s.now())); err != nil {
+	estate, configured, err := s.store.GetEstatePolicy(ctx, ownerID)
+	if err != nil {
+		return ResumeResult{}, err
+	}
+	if configured && estate.DeadManState == DeadManStateErasing {
+		return ResumeResult{}, errorf(ErrorCodeConflict, "the data is being erased right now; try again in a few minutes")
+	}
+	if err := s.store.AppendHaltEvent(ctx, &rec); err != nil {
 		return ResumeResult{}, err
 	}
 	s.estateChanged(ownerID, "resumed")

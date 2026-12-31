@@ -247,8 +247,12 @@ func TestEstateOpensChosenDataAndErasesTheRest(t *testing.T) {
 		}
 	}
 
-	now = now.Add(7 * 24 * time.Hour)
-	if got := evaluate(); got.State != constitution.DeadManStateActivated {
+	var got constitution.DeadManEvaluation
+	for range 7 {
+		now = now.Add(24 * time.Hour)
+		got = evaluate()
+	}
+	if got.State != constitution.DeadManStateActivated {
 		t.Fatalf("state = %q", got.State)
 	}
 	for query, want := range map[string]int{

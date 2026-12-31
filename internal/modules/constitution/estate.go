@@ -4,12 +4,15 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/mail"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -517,7 +520,8 @@ func (s *Service) estateStatusOf(rec *EstatePolicyRecord) EstateStatus {
 			out.StopsAt = estateStamp(start.Add(s.graceDuration()))
 		}
 	}
-	if rec.DeadManState == DeadManStateHaltedAwaitingQuorum || rec.DeadManState == DeadManStateOpenPendingShred {
+	switch rec.DeadManState {
+	case DeadManStateHaltedAwaitingQuorum, DeadManStateOpenPendingShred, DeadManStateErasing:
 		out.StoppedSince = rec.StoppedAt
 	}
 	return out
@@ -771,6 +775,9 @@ func (s *Service) OpenEstate(ctx context.Context, ownerID string, shares []Share
 		return err
 	}
 	if moved {
+		if err := s.recordEstateWarning(&rec, now); err != nil {
+			s.logger.WarnContext(ctx, "record estate warning failed", "component", "constitution", "err", err)
+		}
 		s.alertOwner(context.WithoutCancel(ctx), ownerID, openingAlert(&rec, now))
 		s.estateChanged(ownerID, "open_pending_shred")
 	}
@@ -797,7 +804,7 @@ func (s *Service) OpenEstateOffline(ctx context.Context, ownerID string, shares 
 
 func openingAlert(rec *EstatePolicyRecord, now time.Time) *EstateAlert {
 	return &EstateAlert{
-		Key:    "estate-opening-" + rec.OpenRequestedAt + "-" + now.UTC().Format(time.DateOnly),
+		Key:    "estate-opening-" + rec.OpenRequestedAt + "-" + rec.ShredDueAt + "-" + now.UTC().Format(time.DateOnly),
 		Title:  "Your people opened your data",
 		Body:   "Everything you did not choose for them is destroyed for good at " + rec.ShredDueAt + ". Start Aura again to stop it.",
 		Urgent: true,
@@ -808,7 +815,7 @@ func challengeAlert(rec *EstatePolicyRecord, stopsAt time.Time) *EstateAlert {
 	return &EstateAlert{
 		Key:    fmt.Sprintf("estate-challenge-%s-%d", rec.ChallengeNonce, rec.ChallengeAttempts),
 		Title:  "Are you there?",
-		Body:   "Open Aura and tap \"I'm here\". Without an answer Aura stops at " + estateStamp(stopsAt) + " at the earliest and writes to the people you chose.",
+		Body:   "Open the Aura phone app and tap \"I'm here\". Without an answer Aura stops at " + estateStamp(stopsAt) + " at the earliest and writes to the people you chose.",
 		Urgent: true,
 	}
 }
@@ -830,18 +837,26 @@ func (s *Service) EvaluateDeadManSwitch(ctx context.Context, ownerID string) (De
 		err = s.startChallenge(ctx, &rec)
 	case DeadManStateChallengePending:
 		err = s.advanceChallenge(ctx, &rec)
-	case DeadManStateHaltedAwaitingQuorum, DeadManStateOpenPendingShred:
+	case DeadManStateHaltedAwaitingQuorum, DeadManStateOpenPendingShred, DeadManStateErasing:
 		halted, _, hErr := s.haltState(ctx, ownerID)
 		if hErr != nil {
 			return DeadManEvaluation{}, hErr
 		}
-		if !halted {
-			err = s.store.ResetEstateAfterResume(ctx, ownerID, estateStamp(s.now()))
+		switch {
+		case !halted:
+			if rec.DeadManState == DeadManStateErasing {
+				err = s.releaseErasing(ctx, &rec)
+			}
+			if err == nil {
+				err = s.store.ResetEstateAfterResume(ctx, ownerID, estateStamp(s.now()))
+			}
 			if err == nil {
 				s.estateChanged(ownerID, "resumed")
 			}
-		} else if rec.DeadManState == DeadManStateOpenPendingShred {
+		case rec.DeadManState == DeadManStateOpenPendingShred:
 			err = s.advanceShred(ctx, &rec)
+		case rec.DeadManState == DeadManStateErasing:
+			err = s.resumeErasing(ctx, &rec)
 		}
 	}
 	if err != nil {
@@ -859,7 +874,7 @@ func (s *Service) EvaluateDeadManSwitch(ctx context.Context, ownerID string) (De
 	case DeadManStateHaltedAwaitingQuorum:
 		out.Halted = true
 		s.notifyEstatePeople(ctx, &current, people)
-	case DeadManStateOpenPendingShred, DeadManStateActivated:
+	case DeadManStateOpenPendingShred, DeadManStateErasing, DeadManStateActivated:
 		out.Halted = true
 	}
 	return out, nil
@@ -992,6 +1007,8 @@ func (s *Service) notifyEstatePeople(ctx context.Context, rec *EstatePolicyRecor
 	}
 }
 
+// advanceShred erases only after the owner was warned without a long break, so
+// a server that was off, or data restored from a backup, gives notice again.
 func (s *Service) advanceShred(ctx context.Context, rec *EstatePolicyRecord) error {
 	requested, err := parseEstateStamp("open_requested_at", rec.OpenRequestedAt)
 	if err != nil {
@@ -1005,29 +1022,139 @@ func (s *Service) advanceShred(ctx context.Context, rec *EstatePolicyRecord) err
 	if due.Sub(requested) < EstateShredDelay {
 		return errorf(ErrorCodeSignatureInvalid, "estate waiting period is shorter than allowed (possible tampering)")
 	}
-	if now.Before(due) {
+	warning, found := s.readEstateWarning()
+	last, parseErr := time.Parse(time.RFC3339, warning.LastWarnedAt)
+	warned := found && parseErr == nil && warning.OpenRequestedAt == rec.OpenRequestedAt && now.Sub(last) <= estateWarningGap
+	if floor := now.Add(estateLateNotice); !warned && due.Before(floor) {
+		due = floor
+		rec.ShredDueAt = estateStamp(due)
+		rec.UpdatedAt = estateStamp(now)
+		moved, err := s.store.TransitionEstate(ctx, rec, DeadManStateOpenPendingShred)
+		if err != nil || !moved {
+			return err
+		}
+	}
+	if !warned || now.Before(due) {
 		s.alertOwner(ctx, rec.OwnerID, openingAlert(rec, now))
-		return nil
+		return s.recordEstateWarning(rec, now)
 	}
-	if s.estateData == nil {
-		return errorf(ErrorCodeUnavailable, "the data cannot be destroyed on this server")
-	}
-	destroyed, err := s.estateData.Destroy(ctx, rec.OwnerID, rec.Keep)
-	if err != nil {
-		return wrapError(ErrorCodeInternal, "destroy the data not chosen for your people", err)
-	}
-	if _, err := s.circleKey.ShredCircles(rec.OwnerID, rec.ShredCircles); err != nil {
-		return wrapError(ErrorCodeInternal, "shred estate circle DEKs", err)
-	}
-	rec.DeadManState = DeadManStateActivated
+	rec.DeadManState = DeadManStateErasing
 	rec.UpdatedAt = estateStamp(now)
 	moved, err := s.store.TransitionEstate(ctx, rec, DeadManStateOpenPendingShred)
 	if err != nil || !moved {
 		return err
 	}
+	return s.erase(ctx, rec)
+}
+
+// resumeErasing finishes what a stopped process left half done. Without the
+// local warning record the claim came out of a backup, so notice starts over.
+func (s *Service) resumeErasing(ctx context.Context, rec *EstatePolicyRecord) error {
+	if warning, found := s.readEstateWarning(); found && warning.OpenRequestedAt == rec.OpenRequestedAt {
+		return s.erase(ctx, rec)
+	}
+	if err := s.releaseErasing(ctx, rec); err != nil {
+		return err
+	}
+	return s.advanceShred(ctx, rec)
+}
+
+func (s *Service) releaseErasing(ctx context.Context, rec *EstatePolicyRecord) error {
+	rec.DeadManState = DeadManStateOpenPendingShred
+	rec.UpdatedAt = estateStamp(s.now())
+	_, err := s.store.TransitionEstate(context.WithoutCancel(ctx), rec, DeadManStateErasing)
+	return err
+}
+
+// erase runs under the erasing claim. A failure gives the claim back, so the
+// owner is never locked out by an erasure that keeps failing.
+func (s *Service) erase(ctx context.Context, rec *EstatePolicyRecord) error {
+	destroyed, err := s.destroyUnchosen(ctx, rec)
+	if err != nil {
+		s.alertOwner(ctx, rec.OwnerID, &EstateAlert{
+			Key:    "estate-erase-failed-" + s.now().UTC().Format(time.DateOnly),
+			Title:  "Erasing stopped part way",
+			Body:   "Some data you did not choose is already gone. Start Aura again to keep the rest. Otherwise Aura tries again.",
+			Urgent: true,
+		})
+		return errors.Join(err, s.releaseErasing(ctx, rec))
+	}
+	rec.DeadManState = DeadManStateActivated
+	rec.UpdatedAt = estateStamp(s.now())
+	moved, err := s.store.TransitionEstate(context.WithoutCancel(ctx), rec, DeadManStateErasing)
+	if err != nil || !moved {
+		return err
+	}
+	s.removeEstateWarning(ctx)
 	s.logger.WarnContext(ctx, "estate data destroyed", "component", "constitution", "items", destroyed)
 	s.estateChanged(rec.OwnerID, DeadManStateActivated)
 	return nil
+}
+
+func (s *Service) destroyUnchosen(ctx context.Context, rec *EstatePolicyRecord) (int, error) {
+	if s.estateData == nil {
+		return 0, errorf(ErrorCodeUnavailable, "the data cannot be destroyed on this server")
+	}
+	destroyed, err := s.estateData.Destroy(ctx, rec.OwnerID, rec.Keep)
+	if err != nil {
+		return 0, wrapError(ErrorCodeInternal, "destroy the data not chosen for your people", err)
+	}
+	if _, err := s.circleKey.ShredCircles(rec.OwnerID, rec.ShredCircles); err != nil {
+		return 0, wrapError(ErrorCodeInternal, "shred estate circle DEKs", err)
+	}
+	return destroyed, nil
+}
+
+// The warning record stays out of backups on purpose: restored data must not
+// count as data whose owner was already warned.
+const (
+	estateWarningFile = "estate-warnings.json"
+	estateWarningGap  = 48 * time.Hour
+	estateLateNotice  = 72 * time.Hour
+)
+
+type estateWarning struct {
+	OpenRequestedAt string `json:"open_requested_at"`
+	LastWarnedAt    string `json:"last_warned_at"`
+}
+
+func (s *Service) readEstateWarning() (estateWarning, bool) {
+	var w estateWarning
+	if s.estateDir == "" {
+		return w, false
+	}
+	raw, err := os.ReadFile(filepath.Join(s.estateDir, estateWarningFile))
+	if err != nil || json.Unmarshal(raw, &w) != nil {
+		return estateWarning{}, false
+	}
+	return w, true
+}
+
+func (s *Service) recordEstateWarning(rec *EstatePolicyRecord, now time.Time) error {
+	if s.estateDir == "" {
+		return errorf(ErrorCodeUnavailable, "there is nowhere to record the warning, so nothing is erased")
+	}
+	raw, err := json.Marshal(estateWarning{OpenRequestedAt: rec.OpenRequestedAt, LastWarnedAt: estateStamp(now)})
+	if err != nil {
+		return wrapError(ErrorCodeInternal, "encode estate warning", err)
+	}
+	path := filepath.Join(s.estateDir, estateWarningFile)
+	if err := os.WriteFile(path+".tmp", raw, 0o600); err != nil {
+		return wrapError(ErrorCodeInternal, "write estate warning", err)
+	}
+	if err := os.Rename(path+".tmp", path); err != nil {
+		return wrapError(ErrorCodeInternal, "save estate warning", err)
+	}
+	return nil
+}
+
+func (s *Service) removeEstateWarning(ctx context.Context) {
+	if s.estateDir == "" {
+		return
+	}
+	if err := os.Remove(filepath.Join(s.estateDir, estateWarningFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.logger.WarnContext(ctx, "remove estate warning failed", "component", "constitution", "err", err)
+	}
 }
 
 func (s *Service) probeEstateNotifier(ctx context.Context, rec *EstatePolicyRecord, people []EstatePersonRecord) {
@@ -1185,6 +1312,13 @@ func (s *Service) RecordOwnerActivity(ctx context.Context, ownerID string) error
 		return err
 	}
 	return nil
+}
+
+// TouchOwnerActivity records activity from a process that runs without the
+// constitution module, such as the terminal chat.
+func TouchOwnerActivity(ctx context.Context, db *sql.DB, ownerID string, now time.Time) error {
+	store := &SQLiteStore{db: db}
+	return store.TouchEstateCheckin(ctx, ownerID, estateStamp(now), estateStamp(now.Add(-estateActivityDebounce)))
 }
 
 func (s *Service) forgetActivity(ownerID string) {

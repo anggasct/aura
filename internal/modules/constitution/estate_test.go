@@ -20,6 +20,7 @@ type fakeEstateData struct {
 	exports      [][]constitution.EstateKeep
 	destroys     [][]constitution.EstateKeep
 	destroyFails bool
+	whileErasing func()
 }
 
 func (f *fakeEstateData) Areas(context.Context, string) ([]constitution.EstateArea, error) {
@@ -35,6 +36,9 @@ func (f *fakeEstateData) Export(_ context.Context, _ string, keep []constitution
 func (f *fakeEstateData) Destroy(_ context.Context, _ string, keep []constitution.EstateKeep) (int, error) {
 	if f.destroyFails {
 		return 0, errors.New("disk trouble")
+	}
+	if f.whileErasing != nil {
+		f.whileErasing()
 	}
 	f.destroys = append(f.destroys, slices.Clone(keep))
 	return 3, nil
@@ -162,6 +166,15 @@ func (h *estateHarness) state() constitution.EstateStatus {
 		h.t.Fatalf("EstateState: %v", err)
 	}
 	return status
+}
+
+// pass runs the clock the way a server that stays on would.
+func (h *estateHarness) pass(days int) {
+	h.t.Helper()
+	for range days {
+		h.clock.Advance(24 * time.Hour)
+		h.evaluate()
+	}
 }
 
 // stopByAbsence lets the whole countdown pass without the owner.
@@ -460,9 +473,9 @@ func TestEstateOpenWaitsSevenDaysAndCanBeCancelled(t *testing.T) {
 	if _, err := h.open(shares, nil); !constitution.IsCode(err, constitution.ErrorCodeEstateNotOpenable) {
 		t.Fatalf("second open = %v", err)
 	}
-	h.clock.Advance(6 * 24 * time.Hour)
+	h.pass(5)
 	h.restart()
-	h.evaluate()
+	h.pass(1)
 	if len(h.data.destroys) != 0 {
 		t.Fatal("destroyed before seven days")
 	}
@@ -490,7 +503,8 @@ func TestEstateDestroysOnlyAfterTheWaitAndKeepsTheChosenList(t *testing.T) {
 	if _, err := h.open(shares, nil); err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	h.clock.Advance(7 * 24 * time.Hour)
+	h.pass(6)
+	h.clock.Advance(24 * time.Hour)
 	h.data.destroyFails = true
 	if _, err := h.svc.EvaluateDeadManSwitch(t.Context(), principal.OwnerID); err == nil {
 		t.Fatal("a failed destruction was reported as done")
@@ -601,5 +615,91 @@ func TestEstateOfflineOpenChangesNothing(t *testing.T) {
 	}
 	if out.String() != "chosen data" || h.state().State != constitution.DeadManStateIdle || len(h.data.destroys) != 0 {
 		t.Fatalf("offline open changed something: %q %q", out.String(), h.state().State)
+	}
+}
+
+func openedEstate(t *testing.T) *estateHarness {
+	t.Helper()
+	h := newEstateHarness(t)
+	shares := h.setup()
+	h.stopByAbsence()
+	if _, err := h.open(shares, nil); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	return h
+}
+
+func TestEstateWarnsAgainAfterTheServerWasOff(t *testing.T) {
+	h := openedEstate(t)
+	h.clock.Advance(30 * 24 * time.Hour)
+	before := len(h.alerts.alerts)
+	h.evaluate()
+	if len(h.data.destroys) != 0 {
+		t.Fatal("erased on the first run after a long break")
+	}
+	if len(h.alerts.alerts) == before {
+		t.Fatal("no new warning after the break")
+	}
+	if want := h.clock.Now().Add(72 * time.Hour).Format(time.RFC3339); h.state().ShredDueAt != want {
+		t.Fatalf("shred due = %s, want %s", h.state().ShredDueAt, want)
+	}
+	h.pass(2)
+	if len(h.data.destroys) != 0 {
+		t.Fatal("erased before the new notice ran out")
+	}
+	h.pass(1)
+	if len(h.data.destroys) != 1 {
+		t.Fatalf("destroys = %d, want 1", len(h.data.destroys))
+	}
+}
+
+func TestEstateRestoredDataGetsNoticeBeforeItIsErasedAgain(t *testing.T) {
+	for _, state := range []string{constitution.DeadManStateOpenPendingShred, constitution.DeadManStateErasing} {
+		t.Run(state, func(t *testing.T) {
+			h := openedEstate(t)
+			h.pass(7)
+			if len(h.data.destroys) != 1 {
+				t.Fatalf("destroys = %d, want 1", len(h.data.destroys))
+			}
+			// A backup taken during the wait brings the old state back.
+			if _, err := h.deps.DB.ExecContext(t.Context(), `UPDATE estate_policy SET dead_man_state = ?`, state); err != nil {
+				t.Fatal(err)
+			}
+			h.evaluate()
+			if len(h.data.destroys) != 1 {
+				t.Fatal("restored data was erased at once")
+			}
+			if got := h.state().State; got != constitution.DeadManStateOpenPendingShred {
+				t.Fatalf("state = %q", got)
+			}
+		})
+	}
+}
+
+func TestEstateCannotBeResumedWhileErasing(t *testing.T) {
+	h := openedEstate(t)
+	var resumeErr error
+	h.data.whileErasing = func() {
+		_, _, resumeErr = h.svc.ResumeWithVerifiedOwnerProof(t.Context(), principal.OwnerID)
+	}
+	h.pass(7)
+	if !constitution.IsCode(resumeErr, constitution.ErrorCodeConflict) {
+		t.Fatalf("resume while erasing = %v, want conflict", resumeErr)
+	}
+	if got := h.state().State; got != constitution.DeadManStateActivated {
+		t.Fatalf("state = %q", got)
+	}
+}
+
+func TestEstateActivityFromAnotherProcessResetsTheClock(t *testing.T) {
+	h := newEstateHarness(t)
+	h.setup()
+	h.clock.Advance(59 * 24 * time.Hour)
+	if err := constitution.TouchOwnerActivity(t.Context(), h.deps.DB, principal.OwnerID, h.clock.Now()); err != nil {
+		t.Fatalf("TouchOwnerActivity: %v", err)
+	}
+	h.clock.Advance(2 * 24 * time.Hour)
+	if got := h.evaluate().State; got != constitution.DeadManStateIdle {
+		t.Fatalf("state = %q, want idle", got)
 	}
 }

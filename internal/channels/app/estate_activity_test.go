@@ -34,7 +34,7 @@ func TestOnlyWhatTheOwnerDoesCountsAsActivity(t *testing.T) {
 	} {
 		counter := &activityCounter{}
 		h := &Handler{estate: counter}
-		h.recordOwnerActivity(httptest.NewRequest(tc.method, tc.path, nil), owner)
+		h.recordOwnerActivity(httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, http.NoBody), owner)
 		if got := counter.seen == 1; got != tc.counts {
 			t.Errorf("%s %s counted = %v, want %v", tc.method, tc.path, got, tc.counts)
 		}
@@ -44,5 +44,19 @@ func TestOnlyWhatTheOwnerDoesCountsAsActivity(t *testing.T) {
 	h.ownerActed(context.Background(), &appdevice.Device{OwnerID: "owner", PrincipalClass: string(principal.ClassTrusted)})
 	if counter.seen != 0 {
 		t.Error("someone else's action counted as the owner's")
+	}
+}
+
+func TestAStoppedServerStillLetsTheOwnerComeBack(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{
+		"/v1/app/estate/resume", "/v1/app/estate/checkin", "/v1/app/operations/estate.resume/challenge",
+	} {
+		if !isHaltExemptPath(path) {
+			t.Errorf("%s is refused while Aura is stopped", path)
+		}
+	}
+	if isHaltExemptPath("/v1/app/estate/setup") {
+		t.Error("the estate can be changed while Aura is stopped")
 	}
 }

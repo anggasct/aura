@@ -45352,7 +45352,9 @@ func (a *appEstateService) Resume(ctx context.Context, ownerID string) error {
 	if err != nil {
 		return err
 	}
-	if status.State != constitution.DeadManStateHaltedAwaitingQuorum && status.State != constitution.DeadManStateOpenPendingShred {
+	switch status.State {
+	case constitution.DeadManStateHaltedAwaitingQuorum, constitution.DeadManStateOpenPendingShred, constitution.DeadManStateErasing:
+	default:
 		return fault.New(constitution.ErrorCodeConflict, "Aura was not stopped because you were away")
 	}
 	_, _, err = a.svc.ResumeWithVerifiedOwnerProof(ctx, ownerID)

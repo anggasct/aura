@@ -15,7 +15,8 @@ import (
 type Selection struct {
 	Sessions map[string]bool
 	Goals    map[string]bool
-	// Memory covers memory documents, profile facts and playbooks.
+	// Memory covers memory documents, profile facts and playbooks. What was
+	// noted from a chat that is not chosen stays behind with the chat.
 	Memory bool
 	// Extra adds record streams this package does not own, keyed by file name.
 	Extra map[string][]json.RawMessage
@@ -51,9 +52,13 @@ func (s *Service) applySelection(ctx context.Context, sel *Selection, r *exportR
 	r.goalPlans = slices.DeleteFunc(r.goalPlans, func(v GoalPlanRecord) bool { return !sel.Goals[v.GoalID] })
 
 	if !sel.Memory {
-		r.memoryDocs, r.profileFacts, r.profileEvidence, r.profileForgets, r.playbooks = nil, nil, nil, nil, nil
+		r.memoryDocs, r.profileFacts, r.profileEvidence, r.playbooks = nil, nil, nil, nil
 	}
-	r.tombstones = nil
+	r.memoryDocs = slices.DeleteFunc(r.memoryDocs, func(v MemoryDocumentRecord) bool {
+		return v.SessionID != "" && dropped(v.SessionID)
+	})
+	// What the owner asked to forget is nobody else's to read.
+	r.profileForgets, r.tombstones = nil, nil
 
 	kept := r.artifacts[:0]
 	for i := range r.artifacts {
@@ -80,7 +85,6 @@ func (s *Service) applySelection(ctx context.Context, sel *Selection, r *exportR
 		func() error { return redactRecords(r.memoryDocs, s.secrets) },
 		func() error { return redactRecords(r.profileFacts, s.secrets) },
 		func() error { return redactRecords(r.profileEvidence, s.secrets) },
-		func() error { return redactRecords(r.profileForgets, s.secrets) },
 		func() error { return redactRecords(r.goals, s.secrets) },
 		func() error { return redactRecords(r.goalEnvelopes, s.secrets) },
 		func() error { return redactRecords(r.goalPlans, s.secrets) },

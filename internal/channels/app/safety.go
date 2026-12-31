@@ -84,6 +84,10 @@ func isHaltExemptPath(path string) bool {
 		path == "/v1/app/safety/resume",
 		path == "/v1/app/operations/"+SafetyResumeOp+"/challenge",
 		path == "/v1/app/reviewer/pause",
+		// Coming back is how the owner ends a stop for being away.
+		path == "/v1/app/estate/resume",
+		path == "/v1/app/estate/checkin",
+		path == "/v1/app/operations/"+EstateResumeOp+"/challenge",
 		strings.HasPrefix(path, "/v1/app/limits/pending/") && strings.HasSuffix(path, "/cancel"),
 		strings.HasPrefix(path, "/v1/app/agents/") && strings.HasSuffix(path, "/revoke"),
 		strings.HasPrefix(path, "/v1/app/agents/rights/"),

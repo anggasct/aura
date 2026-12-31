@@ -1600,7 +1600,6 @@ private fun AuraOperationsAndSafetyRouteScreen(
                     onPromoteTrustClass = { cls, lvl -> controller.requestPromoteTrustClass(cls, lvl) },
                     onConfirmEstateCheckin = { nonce -> controller.requestEstateCheckin(nonce) },
                     onDismissEstateCheckinSheet = { controller.dismissEstateCheckinSheet() },
-                    onConfigureEstate = { k, n, days, p, s, pm -> controller.requestConfigureEstate(k, n, days, p, s, pm) },
                     onCascadeRevokeGrant = { controller.cascadeRevokeGrant(it) },
                     onIssueGrant = { actor, aud, scopes, maxUses -> controller.requestIssueGrant(actor, aud, scopes, maxUses) },
                     onInspectReceipt = { controller.inspectActionReceipt(it) },

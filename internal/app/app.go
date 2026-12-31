@@ -3022,8 +3022,13 @@ func (b *build) buildTurnRuntime() error {
 		SpeechReplySynthesizer: b.voiceMod.SpeechReplySynthesizer(),
 		HaltGate:               b.haltGate,
 		OwnerHeard: func(hCtx context.Context) {
-			if b.server != nil && b.server.constitutionMod != nil {
+			switch {
+			case b.server != nil && b.server.constitutionMod != nil:
 				recordEstateActivity(hCtx, b.server.constitutionMod.Service(), principal.OwnerID, b.logger)
+			case b.chat != nil:
+				if err := constitution.TouchOwnerActivity(hCtx, b.db, principal.OwnerID, time.Now()); err != nil {
+					b.logger.WarnContext(hCtx, "record owner activity failed", "component", "constitution", "err", err)
+				}
 			}
 		},
 		BotSpendExceeded: func(sCtx context.Context, agentID, principalID string, limitMicros int64) (string, bool) {

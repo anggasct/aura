@@ -3370,7 +3370,9 @@ func openEstateBackup(ctx context.Context, cfg *appconfig.Config, logger *slog.L
 	if err != nil {
 		return 0, err
 	}
-	work, err := os.MkdirTemp(filepath.Dir(outPath), "estate-open-*")
+	// The working copy holds the whole database and its keys, so it stays off
+	// whatever drive the result is written to.
+	work, err := os.MkdirTemp("", "estate-open-*")
 	if err != nil {
 		return 0, err
 	}
@@ -3390,6 +3392,7 @@ func openEstateBackup(ctx context.Context, cfg *appconfig.Config, logger *slog.L
 
 	archiveMod, err := buildArchiveModule(&archiveModuleWiring{
 		cfg: cfg.Archive, dataRoot: work, artifactRoot: artifactRoot, db: db, now: time.Now, logger: logger,
+		vault: resolvedAllSecrets(cfg),
 	})
 	if err != nil {
 		return 0, err

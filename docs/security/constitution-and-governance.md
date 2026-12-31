@@ -57,7 +57,7 @@ aura constitution trust-promote ...
 You can leave chosen projects, chats and memories to people you trust, split into printed parts so no single person can open them alone. If you stop answering, Aura stops, writes to those people, and after they open the data waits 7 days before destroying the rest. Read [If Something Happens to You](../guides/if-something-happens.md).
 
 - **Trusted Access Circles:** Define scoped circles (such as family or emergency contacts) with limited visibility rules that stay synced across your devices.
-- **Check in:** `aura constitution estate-checkin` answers the "Are you there?" question from the command line.
+- **Check in:** to answer the "Are you there?" question from the command line, read the challenge code with `aura constitution show`, then pass it to `aura constitution estate-checkin --challenge-nonce <code>`. That prints a preview with a second code; run the command again with `--apply <code>` to finish.
 
 ## Independent Action Reviewer
 

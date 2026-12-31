@@ -63,7 +63,11 @@ func TestExportSelectionHandsOverOnlyTheChosenRecords(t *testing.T) {
 				{ID: "e2", SessionID: "private-chat", PayloadJSON: `{"text":"diagnosis"}`},
 			},
 		},
-		Memory:  &stubMemoryPort{},
+		Memory: &stubMemoryPort{docs: []archive.MemoryDocumentRecord{
+			{ID: "m1", OwnerID: "owner", SessionID: "house-chat", Kind: "event_text", Content: "noted from the house chat"},
+			{ID: "m2", OwnerID: "owner", SessionID: "private-chat", Kind: "event_text", Content: "noted from the private chat"},
+			{ID: "m3", OwnerID: "owner", Kind: "summary", Content: "noted on its own"},
+		}},
 		Profile: &stubProfilePort{},
 	})
 	if err != nil {
@@ -80,6 +84,7 @@ func TestExportSelectionHandsOverOnlyTheChosenRecords(t *testing.T) {
 		OutputPath: out,
 		Selection: &archive.Selection{
 			Sessions: map[string]bool{"house-chat": true},
+			Memory:   true,
 			Extra:    map[string][]json.RawMessage{"projects.jsonl": {json.RawMessage(`{"name":"House","key":"` + token + `"}`)}},
 		},
 	}); err != nil {
@@ -89,12 +94,12 @@ func TestExportSelectionHandsOverOnlyTheChosenRecords(t *testing.T) {
 		t.Fatalf("Verify: %v", err)
 	}
 	body := bundleText(t, out)
-	for _, want := range []string{"House papers [REDACTED]", "deed is in the drawer", `"name":"House"`} {
+	for _, want := range []string{"House papers [REDACTED]", "deed is in the drawer", `"name":"House"`, "noted from the house chat", "noted on its own"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("export is missing %q", want)
 		}
 	}
-	for _, leak := range []string{token, "Health worries", "diagnosis", "forgotten-fact", "embarrassing"} {
+	for _, leak := range []string{token, "Health worries", "diagnosis", "forgotten-fact", "embarrassing", "noted from the private chat"} {
 		if strings.Contains(body, leak) {
 			t.Fatalf("export holds %q", leak)
 		}

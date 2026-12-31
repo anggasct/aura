@@ -34,7 +34,7 @@ CREATE TABLE estate_policy (
     threshold_k INTEGER NOT NULL CHECK (threshold_k >= 2),
     total_n INTEGER NOT NULL CHECK (total_n >= threshold_k AND total_n <= 10),
     dead_man_window_days INTEGER NOT NULL CHECK (dead_man_window_days BETWEEN 14 AND 365),
-    dead_man_state TEXT NOT NULL DEFAULT 'idle' CHECK (dead_man_state IN ('idle','challenge_pending','halted_awaiting_quorum','open_pending_shred','activated')),
+    dead_man_state TEXT NOT NULL DEFAULT 'idle' CHECK (dead_man_state IN ('idle','challenge_pending','halted_awaiting_quorum','open_pending_shred','erasing','activated')),
     last_checkin_at TEXT NOT NULL CHECK (length(trim(last_checkin_at)) > 0),
     grace_started_at TEXT NOT NULL DEFAULT '',
     challenge_nonce TEXT NOT NULL DEFAULT '',
