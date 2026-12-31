@@ -2,7 +2,6 @@ package constitution
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -20,7 +19,6 @@ import (
 const (
 	defaultL1CleanRuns = 5
 	defaultL2CleanRuns = 20
-	minDeadManDays     = 14
 )
 
 type InFlightCanceller interface {
@@ -31,19 +29,6 @@ type InFlightCancelResult struct {
 	DurableRunsCancelled int `json:"durable_runs_cancelled"`
 	ExecJobsCancelled    int `json:"exec_jobs_cancelled"`
 	ChildRunsCancelled   int `json:"child_runs_cancelled"`
-}
-
-type ArchiveEstatePort interface {
-	ExportPreserveCircles(ctx context.Context, ownerID, outputPath string, preserveCircles []string, preserveBindings []ResourceBindingRecord) (string, error)
-	ForgetResource(ctx context.Context, ownerID, targetKind, targetID, reason string) error
-}
-
-type TrusteeNotifier interface {
-	NotifyTrustees(ctx context.Context, ownerID, reason string) error
-}
-
-type EstateChallengeNotifier interface {
-	NotifyEstateChallenge(ctx context.Context, ownerID, challengeNonce string) error
 }
 
 type DailySpendTracker interface {
@@ -70,51 +55,59 @@ type LimitsAlertNotifier interface {
 }
 
 type ServiceDeps struct {
-	Config            Config
-	Store             *SQLiteStore
-	Keys              *KeyStore
-	CircleKey         *CircleKeyRing
-	Anchor            *TrustAnchor
-	Crypto            *CryptoRegistry
-	Canceller         InFlightCanceller
-	Archive           ArchiveEstatePort
-	Trustees          TrusteeNotifier
-	ChallengeNotifier EstateChallengeNotifier
-	Spend             DailySpendTracker
-	PurchaseSpend     PurchaseSpendResolver
-	LimitModel        LimitModelPort
-	LimitsNotifier    LimitsAlertNotifier
-	PermanentL0Check  func(opClass string) bool
-	OnActivate        func(ctx context.Context) error
-	OnChange          func(ctx context.Context)
-	TimelockDelay     time.Duration
-	Now               func() time.Time
-	Logger            *slog.Logger
+	Config           Config
+	Store            *SQLiteStore
+	Keys             *KeyStore
+	CircleKey        *CircleKeyRing
+	Anchor           *TrustAnchor
+	Crypto           *CryptoRegistry
+	Canceller        InFlightCanceller
+	EstateData       EstateDataPort
+	Trustees         TrusteeNotifier
+	OwnerAlerts      EstateOwnerNotifier
+	OnEstateChange   func(ownerID, action string)
+	EstateDir        string
+	Spend            DailySpendTracker
+	PurchaseSpend    PurchaseSpendResolver
+	LimitModel       LimitModelPort
+	LimitsNotifier   LimitsAlertNotifier
+	PermanentL0Check func(opClass string) bool
+	OnActivate       func(ctx context.Context) error
+	OnChange         func(ctx context.Context)
+	TimelockDelay    time.Duration
+	Now              func() time.Time
+	Logger           *slog.Logger
 }
 
 type Service struct {
-	cfg               Config
-	store             *SQLiteStore
-	keys              *KeyStore
-	circleKey         *CircleKeyRing
-	anchor            *TrustAnchor
-	crypto            *CryptoRegistry
-	canceller         InFlightCanceller
-	archive           ArchiveEstatePort
-	trustees          TrusteeNotifier
-	challengeNotifier EstateChallengeNotifier
-	spend             DailySpendTracker
-	purchaseSpend     PurchaseSpendResolver
-	limitModel        LimitModelPort
-	limitsNotifier    LimitsAlertNotifier
-	permanentL0Check  func(opClass string) bool
-	onActivate        func(ctx context.Context) error
-	onChange          func(ctx context.Context)
-	timelockDelay     time.Duration
-	now               func() time.Time
-	logger            *slog.Logger
+	cfg              Config
+	store            *SQLiteStore
+	keys             *KeyStore
+	circleKey        *CircleKeyRing
+	anchor           *TrustAnchor
+	crypto           *CryptoRegistry
+	canceller        InFlightCanceller
+	estateData       EstateDataPort
+	trustees         TrusteeNotifier
+	ownerAlerts      EstateOwnerNotifier
+	onEstateChange   func(ownerID, action string)
+	estateDir        string
+	spend            DailySpendTracker
+	purchaseSpend    PurchaseSpendResolver
+	limitModel       LimitModelPort
+	limitsNotifier   LimitsAlertNotifier
+	permanentL0Check func(opClass string) bool
+	onActivate       func(ctx context.Context) error
+	onChange         func(ctx context.Context)
+	timelockDelay    time.Duration
+	now              func() time.Time
+	logger           *slog.Logger
 
 	mu sync.Mutex
+	// estateMu keeps one estate step at a time; take it before mu.
+	estateMu   sync.Mutex
+	activityMu sync.Mutex
+	activity   map[string]time.Time
 }
 
 var _ ConstitutionGate = (*Service)(nil)
@@ -163,26 +156,29 @@ func NewService(deps *ServiceDeps) (*Service, error) {
 		timelockDelay = DefaultLooseningTimelock
 	}
 	return &Service{
-		cfg:               cfg,
-		store:             deps.Store,
-		keys:              keys,
-		circleKey:         circleKey,
-		anchor:            deps.Anchor,
-		crypto:            cryptoReg,
-		canceller:         deps.Canceller,
-		archive:           deps.Archive,
-		trustees:          deps.Trustees,
-		challengeNotifier: deps.ChallengeNotifier,
-		spend:             deps.Spend,
-		purchaseSpend:     deps.PurchaseSpend,
-		limitModel:        deps.LimitModel,
-		limitsNotifier:    deps.LimitsNotifier,
-		permanentL0Check:  deps.PermanentL0Check,
-		onActivate:        deps.OnActivate,
-		onChange:          deps.OnChange,
-		timelockDelay:     timelockDelay,
-		now:               now,
-		logger:            logger,
+		cfg:              cfg,
+		store:            deps.Store,
+		keys:             keys,
+		circleKey:        circleKey,
+		anchor:           deps.Anchor,
+		crypto:           cryptoReg,
+		canceller:        deps.Canceller,
+		estateData:       deps.EstateData,
+		trustees:         deps.Trustees,
+		ownerAlerts:      deps.OwnerAlerts,
+		onEstateChange:   deps.OnEstateChange,
+		estateDir:        deps.EstateDir,
+		activity:         make(map[string]time.Time),
+		spend:            deps.Spend,
+		purchaseSpend:    deps.PurchaseSpend,
+		limitModel:       deps.LimitModel,
+		limitsNotifier:   deps.LimitsNotifier,
+		permanentL0Check: deps.PermanentL0Check,
+		onActivate:       deps.OnActivate,
+		onChange:         deps.OnChange,
+		timelockDelay:    timelockDelay,
+		now:              now,
+		logger:           logger,
 	}, nil
 }
 
@@ -249,18 +245,15 @@ func (s *Service) activateOnFirstSignedLimit(ctx context.Context, version int) {
 }
 
 type EstatePolicySummary struct {
-	ConstitutionVersion  int      `json:"constitution_version"`
-	ThresholdK           int      `json:"threshold_k"`
-	TotalN               int      `json:"total_n"`
-	DeadManWindowDays    int      `json:"dead_man_window_days"`
-	DeadManState         string   `json:"dead_man_state"`
-	LastCheckinAt        string   `json:"last_checkin_at,omitempty"`
-	GraceStartedAt       string   `json:"grace_started_at,omitempty"`
-	ChallengeNonce       string   `json:"challenge_nonce,omitempty"`
-	PreserveCircles      []string `json:"preserve_circles,omitempty"`
-	ShredCircles         []string `json:"shred_circles,omitempty"`
-	PostMortemSimulation string   `json:"post_mortem_simulation,omitempty"`
-	PolicySHA256         string   `json:"policy_sha256,omitempty"`
+	ConstitutionVersion int    `json:"constitution_version"`
+	ThresholdK          int    `json:"threshold_k"`
+	TotalN              int    `json:"total_n"`
+	DeadManWindowDays   int    `json:"dead_man_window_days"`
+	DeadManState        string `json:"dead_man_state"`
+	LastCheckinAt       string `json:"last_checkin_at,omitempty"`
+	GraceStartedAt      string `json:"grace_started_at,omitempty"`
+	ChallengeNonce      string `json:"challenge_nonce,omitempty"`
+	PolicySHA256        string `json:"policy_sha256,omitempty"`
 }
 
 type ShowResult struct {
@@ -312,18 +305,15 @@ func (s *Service) Show(ctx context.Context, ownerID string) (ShowResult, error) 
 	}
 	if exists {
 		out.Estate = &EstatePolicySummary{
-			ConstitutionVersion:  pol.ConstitutionVersion,
-			ThresholdK:           pol.ThresholdK,
-			TotalN:               pol.TotalN,
-			DeadManWindowDays:    pol.DeadManWindowDays,
-			DeadManState:         pol.DeadManState,
-			LastCheckinAt:        pol.LastCheckinAt,
-			GraceStartedAt:       pol.GraceStartedAt,
-			ChallengeNonce:       pol.ChallengeNonce,
-			PreserveCircles:      slices.Clone(pol.PreserveCircles),
-			ShredCircles:         slices.Clone(pol.ShredCircles),
-			PostMortemSimulation: pol.PostMortemSimulation,
-			PolicySHA256:         pol.PolicySHA256,
+			ConstitutionVersion: pol.ConstitutionVersion,
+			ThresholdK:          pol.ThresholdK,
+			TotalN:              pol.TotalN,
+			DeadManWindowDays:   pol.DeadManWindowDays,
+			DeadManState:        pol.DeadManState,
+			LastCheckinAt:       pol.LastCheckinAt,
+			GraceStartedAt:      pol.GraceStartedAt,
+			ChallengeNonce:      pol.ChallengeNonce,
+			PolicySHA256:        pol.PolicySHA256,
 		}
 	}
 	return out, nil
@@ -1303,6 +1293,10 @@ func (s *Service) resumeTxWithAuthority(ctx context.Context, ownerID string, req
 	if err := s.store.AppendHaltEvent(ctx, &rec); err != nil {
 		return ResumeResult{}, err
 	}
+	if err := s.store.ResetEstateAfterResume(ctx, ownerID, estateStamp(s.now())); err != nil {
+		return ResumeResult{}, err
+	}
+	s.estateChanged(ownerID, "resumed")
 	return ResumeResult{
 		EventID:     eventID,
 		Seq:         nextSeq,
@@ -1934,585 +1928,6 @@ func (s *Service) CanReadResource(ctx context.Context, ownerID, principalID, kin
 	return member, circle, nil
 }
 
-type EstateConfigureRequest struct {
-	ThresholdK           int      `json:"threshold_k"`
-	TotalN               int      `json:"total_n"`
-	DeadManWindowDays    int      `json:"dead_man_window_days"`
-	PreserveCircles      []string `json:"preserve_circles"`
-	ShredCircles         []string `json:"shred_circles"`
-	PostMortemSimulation string   `json:"post_mortem_simulation,omitempty"`
-	SigAlg               string   `json:"sig_alg,omitempty"`
-	SignerKeyID          string   `json:"signer_key_id,omitempty"`
-	SignatureB64         string   `json:"signature_b64,omitempty"`
-}
-
-type EstateConfigureResult struct {
-	OwnerID              string          `json:"owner_id"`
-	ConstitutionVersion  int             `json:"constitution_version"`
-	ThresholdK           int             `json:"threshold_k"`
-	TotalN               int             `json:"total_n"`
-	DeadManWindowDays    int             `json:"dead_man_window_days"`
-	PreserveCircles      []string        `json:"preserve_circles"`
-	ShredCircles         []string        `json:"shred_circles"`
-	PostMortemSimulation string          `json:"post_mortem_simulation"`
-	PolicySHA256         string          `json:"policy_sha256"`
-	KeyCheckTagB64       string          `json:"key_check_tag_b64"`
-	Shares               []ShareEnvelope `json:"shares"`
-}
-
-func (s *Service) ConfigureEstate(ctx context.Context, ownerID string, req *EstateConfigureRequest) (EstateConfigureResult, error) {
-	if strings.TrimSpace(ownerID) == "" {
-		return EstateConfigureResult{}, errorf(ErrorCodeInvalidArgument, "owner_id must not be empty")
-	}
-	if req == nil {
-		return EstateConfigureResult{}, errorf(ErrorCodeInvalidArgument, "estate configure request must not be nil")
-	}
-	if req.ThresholdK < 2 || req.TotalN < req.ThresholdK || req.TotalN > 10 {
-		return EstateConfigureResult{}, errorf(ErrorCodeInvalidArgument, "invalid threshold_k=%d / total_n=%d (require 2 <= k <= n <= 10)", req.ThresholdK, req.TotalN)
-	}
-	if req.DeadManWindowDays != 0 && req.DeadManWindowDays < minDeadManDays {
-		return EstateConfigureResult{}, errorf(ErrorCodeInvalidArgument, "dead_man_window_days must be 0 or >= 14")
-	}
-	postMortem := strings.TrimSpace(req.PostMortemSimulation)
-	if postMortem == "" {
-		postMortem = PostMortemForbid
-	}
-	if postMortem != PostMortemForbid && postMortem != PostMortemArchiveOnly {
-		return EstateConfigureResult{}, errorf(ErrorCodeInvalidArgument, "post_mortem_simulation must be forbid or archive_only")
-	}
-	if err := validateEstateCircles(req.PreserveCircles, req.ShredCircles); err != nil {
-		return EstateConfigureResult{}, err
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	head, _, err := s.loadVerifiedHead(ctx, ownerID)
-	if err != nil {
-		return EstateConfigureResult{}, err
-	}
-	if head.Version == 0 {
-		return EstateConfigureResult{}, errorf(ErrorCodeConflict, "cannot configure estate without a signed owner constitution")
-	}
-
-	for _, c := range req.ShredCircles {
-		if _, err := s.circleKey.EnsureCircleDEK(ownerID, c); err != nil {
-			return EstateConfigureResult{}, err
-		}
-	}
-	preserveKEK := make([]byte, EstateKEKBytes)
-	defer clear(preserveKEK)
-	if _, err := rand.Read(preserveKEK); err != nil {
-		return EstateConfigureResult{}, wrapError(ErrorCodeInternal, "generate estate preserve KEK", err)
-	}
-	if err := s.circleKey.WrapPreserveCircles(ownerID, preserveKEK, req.PreserveCircles); err != nil {
-		return EstateConfigureResult{}, err
-	}
-
-	preHash, err := EstatePolicyCanonicalHash(ownerID, head.Version, req.ThresholdK, req.TotalN, req.DeadManWindowDays, req.PreserveCircles, req.ShredCircles, "", postMortem)
-	if err != nil {
-		return EstateConfigureResult{}, err
-	}
-	keyCheckTag, err := ComputeKeyCheckTag(preserveKEK, ownerID, preHash)
-	if err != nil {
-		return EstateConfigureResult{}, err
-	}
-	policySHA, err := EstatePolicyCanonicalHash(ownerID, head.Version, req.ThresholdK, req.TotalN, req.DeadManWindowDays, req.PreserveCircles, req.ShredCircles, keyCheckTag, postMortem)
-	if err != nil {
-		return EstateConfigureResult{}, err
-	}
-
-	rawShares, err := ShamirSplit(preserveKEK, req.ThresholdK, req.TotalN)
-	if err != nil {
-		return EstateConfigureResult{}, err
-	}
-	envelopes := make([]ShareEnvelope, 0, len(rawShares))
-	for _, rs := range rawShares {
-		env, envErr := EncodeShareEnvelope(policySHA, rs, req.ThresholdK, req.TotalN)
-		clear(rs.Data)
-		if envErr != nil {
-			return EstateConfigureResult{}, envErr
-		}
-		envelopes = append(envelopes, env)
-	}
-
-	signPayload, err := EstatePolicySigningPayload(ownerID, head.Version, policySHA)
-	if err != nil {
-		return EstateConfigureResult{}, err
-	}
-	sigAlg, signerKeyID, sigB64, err := s.signOrVerifyOwnerPayload(req.SigAlg, req.SignerKeyID, req.SignatureB64, signPayload)
-	if err != nil {
-		return EstateConfigureResult{}, err
-	}
-
-	nowStr := s.now().UTC().Format(time.RFC3339Nano)
-	rec := EstatePolicyRecord{
-		OwnerID:              ownerID,
-		ConstitutionVersion:  head.Version,
-		ThresholdK:           req.ThresholdK,
-		TotalN:               req.TotalN,
-		DeadManWindowDays:    req.DeadManWindowDays,
-		DeadManState:         DeadManStateIdle,
-		LastCheckinAt:        nowStr,
-		GraceStartedAt:       "",
-		ChallengeNonce:       "",
-		PreserveCircles:      slices.Clone(req.PreserveCircles),
-		ShredCircles:         slices.Clone(req.ShredCircles),
-		KeyCheckTagB64:       keyCheckTag,
-		PostMortemSimulation: postMortem,
-		PolicySHA256:         policySHA,
-		SigAlg:               sigAlg,
-		SignerKeyID:          signerKeyID,
-		SignatureB64:         sigB64,
-		UpdatedAt:            nowStr,
-	}
-	if err := s.store.UpsertEstatePolicy(ctx, &rec); err != nil {
-		return EstateConfigureResult{}, err
-	}
-	return EstateConfigureResult{
-		OwnerID:              ownerID,
-		ConstitutionVersion:  head.Version,
-		ThresholdK:           req.ThresholdK,
-		TotalN:               req.TotalN,
-		DeadManWindowDays:    req.DeadManWindowDays,
-		PreserveCircles:      rec.PreserveCircles,
-		ShredCircles:         rec.ShredCircles,
-		PostMortemSimulation: postMortem,
-		PolicySHA256:         policySHA,
-		KeyCheckTagB64:       keyCheckTag,
-		Shares:               envelopes,
-	}, nil
-}
-
-func (s *Service) LoadVerifiedEstatePolicy(ctx context.Context, ownerID string) (EstatePolicyRecord, error) {
-	rec, exists, err := s.store.GetEstatePolicy(ctx, ownerID)
-	if err != nil {
-		return EstatePolicyRecord{}, err
-	}
-	if !exists {
-		return EstatePolicyRecord{}, errorf(ErrorCodeNotFound, "estate policy not configured for owner %q", ownerID)
-	}
-	expectedHash, err := EstatePolicyCanonicalHash(
-		rec.OwnerID,
-		rec.ConstitutionVersion,
-		rec.ThresholdK,
-		rec.TotalN,
-		rec.DeadManWindowDays,
-		rec.PreserveCircles,
-		rec.ShredCircles,
-		rec.KeyCheckTagB64,
-		rec.PostMortemSimulation,
-	)
-	if err != nil {
-		return EstatePolicyRecord{}, err
-	}
-	if expectedHash != rec.PolicySHA256 {
-		return EstatePolicyRecord{}, errorf(ErrorCodeSignatureInvalid, "estate_policy hash mismatch (possible tampering)")
-	}
-	signPayload, err := EstatePolicySigningPayload(rec.OwnerID, rec.ConstitutionVersion, rec.PolicySHA256)
-	if err != nil {
-		return EstatePolicyRecord{}, err
-	}
-	if err := s.verifyExplicitSignature(rec.SigAlg, rec.SignerKeyID, rec.SignatureB64, signPayload); err != nil {
-		return EstatePolicyRecord{}, err
-	}
-	return rec, nil
-}
-
-type EstateCheckinRequest struct {
-	ChallengeNonce string `json:"challenge_nonce,omitempty"`
-}
-
-type EstateCheckinResult struct {
-	OwnerID          string `json:"owner_id"`
-	DeadManState     string `json:"dead_man_state"`
-	LastCheckinAt    string `json:"last_checkin_at"`
-	NextCheckinDueAt string `json:"next_checkin_due_at,omitempty"`
-}
-
-func (s *Service) validateEstateCheckin(ctx context.Context, ownerID string, req *EstateCheckinRequest) (EstatePolicyRecord, error) {
-	if strings.TrimSpace(ownerID) == "" {
-		return EstatePolicyRecord{}, errorf(ErrorCodeInvalidArgument, "owner_id must not be empty")
-	}
-	pol, err := s.LoadVerifiedEstatePolicy(ctx, ownerID)
-	if err != nil {
-		return EstatePolicyRecord{}, err
-	}
-	if pol.DeadManState == DeadManStateHaltedAwaitingQuorum || pol.DeadManState == DeadManStateActivated {
-		return EstatePolicyRecord{}, errorf(ErrorCodeEstateQuorumRequired, "estate dead-man switch has progressed to %s and requires trustee quorum", pol.DeadManState)
-	}
-	if pol.DeadManState != DeadManStateIdle && pol.DeadManState != DeadManStateChallengePending {
-		return EstatePolicyRecord{}, errorf(ErrorCodeConflict, "invalid estate dead_man_state %q", pol.DeadManState)
-	}
-	nonce := ""
-	if req != nil {
-		nonce = strings.TrimSpace(req.ChallengeNonce)
-	}
-	if pol.DeadManState == DeadManStateChallengePending {
-		if pol.ChallengeNonce != "" && nonce != pol.ChallengeNonce {
-			return EstatePolicyRecord{}, errorf(ErrorCodeSignatureInvalid, "challenge_nonce does not match active estate dead-man challenge")
-		}
-	}
-	return pol, nil
-}
-
-func (s *Service) PreviewEstateCheckin(ctx context.Context, ownerID string, req *EstateCheckinRequest) (EstateCheckinResult, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	pol, err := s.validateEstateCheckin(ctx, ownerID, req)
-	if err != nil {
-		return EstateCheckinResult{}, err
-	}
-	now := s.now().UTC()
-	nextDue := ""
-	if pol.DeadManWindowDays > 0 {
-		nextDue = now.Add(time.Duration(pol.DeadManWindowDays) * 24 * time.Hour).Format(time.RFC3339Nano)
-	}
-	return EstateCheckinResult{
-		OwnerID:          ownerID,
-		DeadManState:     DeadManStateIdle,
-		LastCheckinAt:    now.Format(time.RFC3339Nano),
-		NextCheckinDueAt: nextDue,
-	}, nil
-}
-
-func (s *Service) EstateCheckinTx(ctx context.Context, ownerID string, req *EstateCheckinRequest) (EstateCheckinResult, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	pol, err := s.validateEstateCheckin(ctx, ownerID, req)
-	if err != nil {
-		return EstateCheckinResult{}, err
-	}
-	now := s.now().UTC()
-	nowStr := now.Format(time.RFC3339Nano)
-	if err := s.store.UpdateEstateDeadManState(ctx, ownerID, DeadManStateIdle, nowStr, "", "", nowStr); err != nil {
-		return EstateCheckinResult{}, err
-	}
-	nextDue := ""
-	if pol.DeadManWindowDays > 0 {
-		nextDue = now.Add(time.Duration(pol.DeadManWindowDays) * 24 * time.Hour).Format(time.RFC3339Nano)
-	}
-	return EstateCheckinResult{
-		OwnerID:          ownerID,
-		DeadManState:     DeadManStateIdle,
-		LastCheckinAt:    nowStr,
-		NextCheckinDueAt: nextDue,
-	}, nil
-}
-
-func (s *Service) RecordOwnerCheckin(ctx context.Context, ownerID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	pol, err := s.LoadVerifiedEstatePolicy(ctx, ownerID)
-	if err != nil {
-		return err
-	}
-	if pol.DeadManState == DeadManStateActivated {
-		return errorf(ErrorCodeConflict, "estate policy already activated")
-	}
-	nowStr := s.now().UTC().Format(time.RFC3339Nano)
-	return s.store.UpdateEstateDeadManState(ctx, ownerID, DeadManStateIdle, nowStr, "", "", nowStr)
-}
-
-type DeadManEvaluation struct {
-	State          string `json:"state"`
-	ChallengeNonce string `json:"challenge_nonce,omitempty"`
-	Halted         bool   `json:"halted"`
-	Notified       bool   `json:"notified"`
-}
-
-func (s *Service) EvaluateDeadManSwitch(ctx context.Context, ownerID string) (DeadManEvaluation, error) {
-	s.mu.Lock()
-	pol, err := s.LoadVerifiedEstatePolicy(ctx, ownerID)
-	if err != nil {
-		s.mu.Unlock()
-		return DeadManEvaluation{}, err
-	}
-	if pol.DeadManWindowDays == 0 || pol.DeadManState == DeadManStateActivated || pol.DeadManState == DeadManStateHaltedAwaitingQuorum {
-		s.mu.Unlock()
-		return DeadManEvaluation{
-			State:  pol.DeadManState,
-			Halted: pol.DeadManState == DeadManStateHaltedAwaitingQuorum || pol.DeadManState == DeadManStateActivated,
-		}, nil
-	}
-	now := s.now().UTC()
-	nowStr := now.Format(time.RFC3339Nano)
-	window := time.Duration(pol.DeadManWindowDays) * 24 * time.Hour
-	graceHours := s.cfg.DeadManGraceHours
-	if graceHours < MinDeadManGraceHours {
-		graceHours = MinDeadManGraceHours
-	}
-	grace := time.Duration(graceHours) * time.Hour
-
-	switch pol.DeadManState {
-	case DeadManStateIdle:
-		lastCheckin, parseErr := time.Parse(time.RFC3339Nano, pol.LastCheckinAt)
-		if parseErr != nil {
-			s.mu.Unlock()
-			return DeadManEvaluation{}, wrapError(ErrorCodeInternal, "corrupt estate last_checkin_at timestamp", parseErr)
-		}
-		if now.Sub(lastCheckin) >= window {
-			nonce := randomHex(12)
-			if err := s.store.UpdateEstateDeadManState(ctx, ownerID, DeadManStateChallengePending, pol.LastCheckinAt, nowStr, nonce, nowStr); err != nil {
-				s.mu.Unlock()
-				return DeadManEvaluation{}, err
-			}
-			s.mu.Unlock()
-			notified := false
-			if s.challengeNotifier != nil {
-				if nErr := s.challengeNotifier.NotifyEstateChallenge(ctx, ownerID, nonce); nErr != nil {
-					return DeadManEvaluation{State: DeadManStateChallengePending, ChallengeNonce: nonce}, wrapError(ErrorCodeInternal, "notify estate check-in challenge", nErr)
-				}
-				notified = true
-			}
-			return DeadManEvaluation{State: DeadManStateChallengePending, ChallengeNonce: nonce, Notified: notified}, nil
-		}
-		s.mu.Unlock()
-		return DeadManEvaluation{State: DeadManStateIdle}, nil
-
-	case DeadManStateChallengePending:
-		graceStart, parseErr := time.Parse(time.RFC3339Nano, pol.GraceStartedAt)
-		if parseErr != nil {
-			s.mu.Unlock()
-			return DeadManEvaluation{}, wrapError(ErrorCodeInternal, "corrupt estate grace_started_at timestamp", parseErr)
-		}
-		if now.Sub(graceStart) >= grace {
-			haltRes, signerKeyID, hErr := s.haltLocked(ctx, ownerID, &HaltRequest{Reason: "dead_man_switch_expired"})
-			if hErr != nil {
-				s.mu.Unlock()
-				return DeadManEvaluation{}, hErr
-			}
-			if err := s.store.UpdateEstateDeadManState(ctx, ownerID, DeadManStateHaltedAwaitingQuorum, pol.LastCheckinAt, pol.GraceStartedAt, pol.ChallengeNonce, nowStr); err != nil {
-				s.mu.Unlock()
-				return DeadManEvaluation{}, err
-			}
-			s.mu.Unlock()
-			if aErr := s.SyncHaltAnchor(ownerID, haltRes.EventID, haltRes.Seq, HaltEventHalt, signerKeyID); aErr != nil {
-				return DeadManEvaluation{}, aErr
-			}
-			s.CancelInFlightPostHalt(ctx, ownerID, haltRes.Reason, &haltRes)
-			notified := false
-			if s.trustees != nil {
-				if nErr := s.trustees.NotifyTrustees(ctx, ownerID, "dead_man_switch_halted_awaiting_quorum"); nErr != nil {
-					return DeadManEvaluation{State: DeadManStateHaltedAwaitingQuorum, Halted: true}, wrapError(ErrorCodeInternal, "notify estate trustees", nErr)
-				}
-				notified = true
-			}
-			return DeadManEvaluation{
-				State:    DeadManStateHaltedAwaitingQuorum,
-				Halted:   true,
-				Notified: notified,
-			}, nil
-		}
-		s.mu.Unlock()
-		return DeadManEvaluation{State: DeadManStateChallengePending, ChallengeNonce: pol.ChallengeNonce}, nil
-	}
-	s.mu.Unlock()
-	return DeadManEvaluation{State: pol.DeadManState}, nil
-}
-
-type EstateRecoverRequest struct {
-	Shares     []ShareEnvelope `json:"shares"`
-	ExportPath string          `json:"export_path,omitempty"`
-}
-
-type EstateRecoverResult struct {
-	OwnerID              string   `json:"owner_id"`
-	PolicySHA256         string   `json:"policy_sha256"`
-	PostMortemSimulation string   `json:"post_mortem_simulation"`
-	PreservedCircles     []string `json:"preserved_circles"`
-	ShreddedCircles      []string `json:"shredded_circles"`
-	TombstonedResources  int      `json:"tombstoned_resources"`
-	ExportOutput         string   `json:"export_output,omitempty"`
-	HaltEventID          string   `json:"halt_event_id"`
-	DeadManState         string   `json:"dead_man_state"`
-}
-
-func (s *Service) PreviewEstateRecover(ctx context.Context, ownerID string, req *EstateRecoverRequest) (EstateRecoverResult, error) {
-	if req == nil {
-		return EstateRecoverResult{}, errorf(ErrorCodeInvalidArgument, "estate recover request must not be nil")
-	}
-	pol, err := s.LoadVerifiedEstatePolicy(ctx, ownerID)
-	if err != nil {
-		return EstateRecoverResult{}, err
-	}
-	if pol.DeadManState == DeadManStateActivated {
-		return EstateRecoverResult{}, errorf(ErrorCodeConflict, "estate recovery has already been activated")
-	}
-	if len(req.Shares) < pol.ThresholdK {
-		return EstateRecoverResult{}, errorf(ErrorCodeEstateQuorumError, "estate recovery requires at least %d shares, got %d", pol.ThresholdK, len(req.Shares))
-	}
-	return EstateRecoverResult{
-		OwnerID:              ownerID,
-		PolicySHA256:         pol.PolicySHA256,
-		PostMortemSimulation: pol.PostMortemSimulation,
-		PreservedCircles:     pol.PreserveCircles,
-		ShreddedCircles:      pol.ShredCircles,
-		DeadManState:         DeadManStateActivated,
-	}, nil
-}
-
-func (s *Service) EstateRecover(ctx context.Context, ownerID string, req *EstateRecoverRequest) (EstateRecoverResult, error) {
-	if strings.TrimSpace(ownerID) == "" {
-		return EstateRecoverResult{}, errorf(ErrorCodeInvalidArgument, "owner_id must not be empty")
-	}
-	if req == nil {
-		return EstateRecoverResult{}, errorf(ErrorCodeInvalidArgument, "estate recover request must not be nil")
-	}
-	s.mu.Lock()
-	pol, err := s.LoadVerifiedEstatePolicy(ctx, ownerID)
-	if err != nil {
-		s.mu.Unlock()
-		return EstateRecoverResult{}, err
-	}
-	if pol.DeadManState == DeadManStateActivated {
-		s.mu.Unlock()
-		return EstateRecoverResult{}, errorf(ErrorCodeConflict, "estate recovery has already been activated")
-	}
-	if len(req.Shares) < pol.ThresholdK {
-		s.mu.Unlock()
-		return EstateRecoverResult{}, errorf(ErrorCodeEstateQuorumError, "estate recovery requires at least %d shares, got %d", pol.ThresholdK, len(req.Shares))
-	}
-
-	rawShares := make([]RawShare, 0, len(req.Shares))
-	defer func() {
-		for i := range rawShares {
-			clear(rawShares[i].Data)
-		}
-	}()
-	for i := range req.Shares {
-		rs, dErr := DecodeAndVerifyShareEnvelope(&req.Shares[i], pol.PolicySHA256, pol.ThresholdK, pol.TotalN)
-		if dErr != nil {
-			s.mu.Unlock()
-			return EstateRecoverResult{}, dErr
-		}
-		rawShares = append(rawShares, rs)
-	}
-
-	reconstructedKEK, err := ShamirCombine(rawShares, pol.ThresholdK)
-	if err != nil {
-		s.mu.Unlock()
-		return EstateRecoverResult{}, err
-	}
-	defer clear(reconstructedKEK)
-
-	preHash, err := EstatePolicyCanonicalHash(
-		pol.OwnerID,
-		pol.ConstitutionVersion,
-		pol.ThresholdK,
-		pol.TotalN,
-		pol.DeadManWindowDays,
-		pol.PreserveCircles,
-		pol.ShredCircles,
-		"",
-		pol.PostMortemSimulation,
-	)
-	if err != nil {
-		s.mu.Unlock()
-		return EstateRecoverResult{}, err
-	}
-	if err := VerifyKeyCheckTag(reconstructedKEK, ownerID, preHash, pol.KeyCheckTagB64); err != nil {
-		s.mu.Unlock()
-		return EstateRecoverResult{}, err
-	}
-
-	for _, circle := range pol.PreserveCircles {
-		dek, uErr := s.circleKey.UnwrapCircleDEK(ownerID, circle, reconstructedKEK)
-		if uErr != nil {
-			s.mu.Unlock()
-			return EstateRecoverResult{}, uErr
-		}
-		clear(dek)
-	}
-
-	shredded, err := s.circleKey.ShredCircles(ownerID, pol.ShredCircles)
-	if err != nil {
-		s.mu.Unlock()
-		return EstateRecoverResult{}, wrapError(ErrorCodeInternal, "shred estate circle DEKs", err)
-	}
-	tombstoned := 0
-	for _, circle := range pol.ShredCircles {
-		bindings, bErr := s.store.ListResourceBindingsByCircle(ctx, ownerID, circle)
-		if bErr != nil {
-			s.mu.Unlock()
-			return EstateRecoverResult{}, wrapError(ErrorCodeInternal, "list shredded circle resource bindings", bErr)
-		}
-		for _, b := range bindings {
-			if s.archive != nil {
-				if fErr := s.archive.ForgetResource(ctx, ownerID, mapResourceKindToArchiveTarget(b.ResourceKind), b.ResourceID, "estate_recovery_shred"); fErr != nil {
-					s.mu.Unlock()
-					return EstateRecoverResult{}, wrapError(ErrorCodeInternal, "forget shredded circle resource", fErr)
-				}
-			}
-			tombstoned++
-		}
-	}
-
-	var preserveBindings []ResourceBindingRecord
-	for _, circle := range pol.PreserveCircles {
-		bindings, bErr := s.store.ListResourceBindingsByCircle(ctx, ownerID, circle)
-		if bErr != nil {
-			s.mu.Unlock()
-			return EstateRecoverResult{}, wrapError(ErrorCodeInternal, "list preserved circle resource bindings", bErr)
-		}
-		preserveBindings = append(preserveBindings, bindings...)
-	}
-
-	var exportOut string
-	if s.archive != nil && len(pol.PreserveCircles) > 0 {
-		outPath, eErr := s.archive.ExportPreserveCircles(ctx, ownerID, strings.TrimSpace(req.ExportPath), pol.PreserveCircles, preserveBindings)
-		if eErr != nil {
-			s.mu.Unlock()
-			return EstateRecoverResult{}, wrapError(ErrorCodeInternal, "export preserve_circles archive", eErr)
-		}
-		exportOut = outPath
-	}
-
-	haltRes, signerKeyID, err := s.haltLocked(ctx, ownerID, &HaltRequest{Reason: "estate_recovery_activated"})
-	if err != nil {
-		s.mu.Unlock()
-		return EstateRecoverResult{}, wrapError(ErrorCodeInternal, "append estate recovery halt event", err)
-	}
-	nowStr := s.now().UTC().Format(time.RFC3339Nano)
-	if err := s.store.UpdateEstateDeadManState(ctx, ownerID, DeadManStateActivated, pol.LastCheckinAt, pol.GraceStartedAt, pol.ChallengeNonce, nowStr); err != nil {
-		s.mu.Unlock()
-		return EstateRecoverResult{}, wrapError(ErrorCodeInternal, "update estate dead_man_state to activated", err)
-	}
-	s.mu.Unlock()
-
-	if aErr := s.SyncHaltAnchor(ownerID, haltRes.EventID, haltRes.Seq, HaltEventHalt, signerKeyID); aErr != nil {
-		return EstateRecoverResult{}, wrapError(ErrorCodeInternal, "sync halt anchor after estate recovery", aErr)
-	}
-	s.CancelInFlightPostHalt(ctx, ownerID, haltRes.Reason, &haltRes)
-
-	return EstateRecoverResult{
-		OwnerID:              ownerID,
-		PolicySHA256:         pol.PolicySHA256,
-		PostMortemSimulation: pol.PostMortemSimulation,
-		PreservedCircles:     pol.PreserveCircles,
-		ShreddedCircles:      shredded,
-		TombstonedResources:  tombstoned,
-		ExportOutput:         exportOut,
-		HaltEventID:          haltRes.EventID,
-		DeadManState:         DeadManStateActivated,
-	}, nil
-}
-
-func mapResourceKindToArchiveTarget(kind string) string {
-	switch kind {
-	case ResourceKindMemoryDoc:
-		return "memory_document"
-	case ResourceKindGoal:
-		return "entity"
-	case ResourceKindKBCollection:
-		return "entity"
-	case ResourceKindArchiveStream:
-		return "session"
-	default:
-		return "memory_document"
-	}
-}
-
 func (s *Service) loadVerifiedHead(ctx context.Context, ownerID string) (VersionRecord, *OwnerConstitution, error) {
 	versions, err := s.store.ListVersions(ctx, ownerID)
 	if err != nil {
@@ -2720,25 +2135,6 @@ func validateDocument(doc *OwnerConstitution) error {
 	for _, c := range doc.Circles {
 		if !ValidCircle(c.Circle) {
 			return errorf(ErrorCodeInvalidArgument, "invalid circle %q in constitution", c.Circle)
-		}
-	}
-	return nil
-}
-
-func validateEstateCircles(preserve, shred []string) error {
-	seenPreserve := make(map[string]struct{}, len(preserve))
-	for _, c := range preserve {
-		if !ValidCircle(c) {
-			return errorf(ErrorCodeInvalidArgument, "invalid preserve circle %q", c)
-		}
-		seenPreserve[c] = struct{}{}
-	}
-	for _, c := range shred {
-		if !ValidCircle(c) {
-			return errorf(ErrorCodeInvalidArgument, "invalid shred circle %q", c)
-		}
-		if _, overlap := seenPreserve[c]; overlap {
-			return errorf(ErrorCodeInvalidArgument, "circle %q cannot appear in both preserve_circles and shred_circles", c)
 		}
 	}
 	return nil

@@ -31,9 +31,7 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: operationResume, Handle: o.resume, Preview: o.previewResume},
 		{ID: operationTrustStatus, Handle: o.trustStatus},
 		{ID: operationTrustPromote, Handle: o.trustPromote, Preview: o.previewTrustPromote},
-		{ID: operationEstateConfigure, Handle: o.estateConfigure, Preview: o.previewEstateConfigure},
 		{ID: operationEstateCheckin, Handle: o.estateCheckin, Preview: o.previewEstateCheckin},
-		{ID: operationEstateRecover, Handle: o.estateRecover, Preview: o.previewEstateRecover},
 	}
 }
 
@@ -439,60 +437,6 @@ func (o *Operations) trustPromote(ctx context.Context, call *operation.Call) (op
 	return res, nil
 }
 
-func (o *Operations) previewEstateConfigure(_ context.Context, call *operation.Call) (operation.Preview, error) {
-	var in EstateConfigureRequest
-	ownerID, err := o.ready(call, &in)
-	if err != nil {
-		return operation.Preview{}, err
-	}
-	postMortem := strings.TrimSpace(in.PostMortemSimulation)
-	if postMortem == "" {
-		postMortem = PostMortemForbid
-	}
-	digest, err := canonicalPreviewDigest(map[string]any{
-		"op":                     operationEstateConfigure,
-		"owner_id":               ownerID,
-		"threshold_k":            in.ThresholdK,
-		"total_n":                in.TotalN,
-		"dead_man_window_days":   in.DeadManWindowDays,
-		"preserve_circles":       in.PreserveCircles,
-		"shred_circles":          in.ShredCircles,
-		"post_mortem_simulation": postMortem,
-		"sig_alg":                strings.TrimSpace(in.SigAlg),
-		"signer_key_id":          strings.TrimSpace(in.SignerKeyID),
-		"signature_b64":          strings.TrimSpace(in.SignatureB64),
-	})
-	if err != nil {
-		return operation.Preview{}, moduleFailure(err)
-	}
-	return operation.Preview{
-		Lines: []string{
-			fmt.Sprintf("would configure %d-of-%d Shamir estate policy (preserve=%s, shred=%s, dead_man_days=%d, post_mortem=%s)",
-				in.ThresholdK, in.TotalN, escapeStrings(in.PreserveCircles), escapeStrings(in.ShredCircles), in.DeadManWindowDays, tools.EscapeDisplayText(postMortem)),
-		},
-		Digest: digest,
-	}, nil
-}
-
-func (o *Operations) estateConfigure(ctx context.Context, call *operation.Call) (operation.Result, error) {
-	var in EstateConfigureRequest
-	ownerID, err := o.ready(call, &in)
-	if err != nil {
-		return operation.Result{}, err
-	}
-	res, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
-		out, txErr := o.service.ConfigureEstate(txCtx, ownerID, &in)
-		if txErr != nil {
-			return operation.Result{}, txErr
-		}
-		return operation.JSONResult(out)
-	})
-	if err != nil {
-		return res, preEffectFailure(err)
-	}
-	return res, nil
-}
-
 func (o *Operations) previewEstateCheckin(ctx context.Context, call *operation.Call) (operation.Preview, error) {
 	var in EstateCheckinRequest
 	ownerID, err := o.ready(call, &in)
@@ -525,7 +469,7 @@ func (o *Operations) estateCheckin(ctx context.Context, call *operation.Call) (o
 		return operation.Result{}, err
 	}
 	res, err := call.Commit(ctx, func(txCtx context.Context) (operation.Result, error) {
-		out, txErr := o.service.EstateCheckinTx(txCtx, ownerID, &in)
+		out, txErr := o.service.EstateCheckin(txCtx, ownerID, &in)
 		if txErr != nil {
 			return operation.Result{}, txErr
 		}
@@ -535,50 +479,4 @@ func (o *Operations) estateCheckin(ctx context.Context, call *operation.Call) (o
 		return res, preEffectFailure(err)
 	}
 	return res, nil
-}
-
-func (o *Operations) previewEstateRecover(ctx context.Context, call *operation.Call) (operation.Preview, error) {
-	var in EstateRecoverRequest
-	ownerID, err := o.ready(call, &in)
-	if err != nil {
-		return operation.Preview{}, err
-	}
-	res, err := o.service.PreviewEstateRecover(ctx, ownerID, &in)
-	if err != nil {
-		return operation.Preview{}, preEffectFailure(err)
-	}
-	commitments := make([]string, 0, len(in.Shares))
-	for i := range in.Shares {
-		commitments = append(commitments, fmt.Sprintf("%d:%s", in.Shares[i].ShareIndex, in.Shares[i].CommitmentSHA256))
-	}
-	digest, err := canonicalPreviewDigest(map[string]any{
-		"op":                operationEstateRecover,
-		"owner_id":          ownerID,
-		"policy_sha256":     res.PolicySHA256,
-		"export_path":       strings.TrimSpace(in.ExportPath),
-		"share_commitments": commitments,
-	})
-	if err != nil {
-		return operation.Preview{}, moduleFailure(err)
-	}
-	return operation.Preview{
-		Lines: []string{
-			fmt.Sprintf("would execute %d-share estate recovery: shred %s, export %s, and halt agent",
-				len(in.Shares), escapeStrings(res.ShreddedCircles), escapeStrings(res.PreservedCircles)),
-		},
-		Digest: digest,
-	}, nil
-}
-
-func (o *Operations) estateRecover(ctx context.Context, call *operation.Call) (operation.Result, error) {
-	var in EstateRecoverRequest
-	ownerID, err := o.ready(call, &in)
-	if err != nil {
-		return operation.Result{}, err
-	}
-	out, err := o.service.EstateRecover(ctx, ownerID, &in)
-	if err != nil {
-		return operation.Result{}, preEffectFailure(err)
-	}
-	return operation.JSONResult(out)
 }

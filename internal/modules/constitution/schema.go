@@ -5,7 +5,77 @@ import "github.com/anggasct/aura/internal/platform/sqlite"
 const (
 	constitutionSchemaStepVersion    = 111
 	constitutionSchemaStep172Version = 179
+	estateContinuitySchemaVersion    = 192
 )
+
+// Policies written before this step have no people and cannot be verified or
+// opened, so they are dropped and set up again.
+const estateContinuitySchemaSQL = `
+CREATE TABLE estate_person (
+    id                   TEXT PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 64),
+    owner_id             TEXT NOT NULL CHECK (length(trim(owner_id)) > 0),
+    policy_sha256        TEXT NOT NULL CHECK (length(policy_sha256) = 64),
+    display_name         TEXT NOT NULL CHECK (length(trim(display_name)) BETWEEN 1 AND 120),
+    delivery_kind        TEXT NOT NULL CHECK (delivery_kind IN ('email','manual')),
+    delivery_target      TEXT NOT NULL DEFAULT '',
+    share_index          INTEGER NOT NULL CHECK (share_index BETWEEN 1 AND 10),
+    confirm_code_sha256  TEXT NOT NULL CHECK (length(confirm_code_sha256) = 64),
+    confirmed_at         TEXT NOT NULL DEFAULT '',
+    last_notified_at     TEXT NOT NULL DEFAULT '',
+    created_at           TEXT NOT NULL CHECK (length(trim(created_at)) > 0),
+    UNIQUE (owner_id, share_index)
+);
+CREATE INDEX estate_person_owner_idx ON estate_person(owner_id, share_index);
+
+DROP TABLE estate_policy;
+CREATE TABLE estate_policy (
+    owner_id TEXT PRIMARY KEY CHECK (length(trim(owner_id)) > 0),
+    constitution_version INTEGER NOT NULL CHECK (constitution_version >= 1),
+    threshold_k INTEGER NOT NULL CHECK (threshold_k >= 2),
+    total_n INTEGER NOT NULL CHECK (total_n >= threshold_k AND total_n <= 10),
+    dead_man_window_days INTEGER NOT NULL CHECK (dead_man_window_days BETWEEN 14 AND 365),
+    dead_man_state TEXT NOT NULL DEFAULT 'idle' CHECK (dead_man_state IN ('idle','challenge_pending','halted_awaiting_quorum','open_pending_shred','activated')),
+    last_checkin_at TEXT NOT NULL CHECK (length(trim(last_checkin_at)) > 0),
+    grace_started_at TEXT NOT NULL DEFAULT '',
+    challenge_nonce TEXT NOT NULL DEFAULT '',
+    preserve_circles_json TEXT NOT NULL CHECK (json_valid(preserve_circles_json)),
+    shred_circles_json TEXT NOT NULL CHECK (json_valid(shred_circles_json)),
+    keep_json TEXT NOT NULL CHECK (json_valid(keep_json)),
+    key_check_tag_b64 TEXT NOT NULL CHECK (length(trim(key_check_tag_b64)) > 0),
+    post_mortem_simulation TEXT NOT NULL DEFAULT 'forbid' CHECK (post_mortem_simulation IN ('forbid','archive_only')),
+    keep_home_safety_rules INTEGER NOT NULL DEFAULT 1 CHECK (keep_home_safety_rules IN (0, 1)),
+    owner_notice_text TEXT NOT NULL DEFAULT '',
+    away_until TEXT NOT NULL DEFAULT '',
+    challenge_attempts_sent INTEGER NOT NULL DEFAULT 0 CHECK (challenge_attempts_sent BETWEEN 0 AND 3),
+    next_challenge_at TEXT NOT NULL DEFAULT '',
+    stopped_at TEXT NOT NULL DEFAULT '',
+    open_requested_at TEXT NOT NULL DEFAULT '',
+    shred_due_at TEXT NOT NULL DEFAULT '',
+    notifier_health_status TEXT NOT NULL DEFAULT 'unknown' CHECK (notifier_health_status IN ('unknown','ok','error','manual_only')),
+    notifier_checked_at TEXT NOT NULL DEFAULT '',
+    notifier_error TEXT NOT NULL DEFAULT '',
+    policy_sha256 TEXT NOT NULL CHECK (length(policy_sha256) = 64),
+    sig_alg TEXT NOT NULL CHECK (sig_alg IN ('ed25519','ecdsa_p256','ml_dsa_65')),
+    signer_key_id TEXT NOT NULL CHECK (length(trim(signer_key_id)) > 0),
+    signature_b64 TEXT NOT NULL CHECK (length(trim(signature_b64)) > 0),
+    updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0)
+);
+
+ALTER TABLE circle_resource_binding RENAME TO circle_resource_binding_v111;
+CREATE TABLE circle_resource_binding (
+    owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) > 0),
+    resource_kind TEXT NOT NULL CHECK (resource_kind IN ('project','session','kb_collection','memory_doc','media_album','goal','archive_stream')),
+    resource_id TEXT NOT NULL CHECK (length(trim(resource_id)) > 0),
+    circle TEXT NOT NULL CHECK (circle IN ('private_self','spouse_family','team_business','public_legacy')),
+    bound_by_version INTEGER NOT NULL CHECK (bound_by_version >= 1),
+    created_at TEXT NOT NULL CHECK (length(trim(created_at)) > 0),
+    updated_at TEXT NOT NULL CHECK (length(trim(updated_at)) > 0),
+    PRIMARY KEY (owner_id, resource_kind, resource_id)
+);
+INSERT INTO circle_resource_binding SELECT * FROM circle_resource_binding_v111;
+DROP TABLE circle_resource_binding_v111;
+CREATE INDEX circle_resource_binding_circle_idx ON circle_resource_binding(owner_id, circle, resource_kind);
+`
 
 const schemaStep172SQL = `
 CREATE TABLE constitution_pending_change (
@@ -139,6 +209,7 @@ func Schema() sqlite.SchemaOwner {
 		Steps: []sqlite.Step{
 			{Version: constitutionSchemaStepVersion, SQL: schemaStep111SQL},
 			{Version: constitutionSchemaStep172Version, SQL: schemaStep172SQL},
+			{Version: estateContinuitySchemaVersion, SQL: estateContinuitySchemaSQL},
 		},
 	}
 }

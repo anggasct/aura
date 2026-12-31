@@ -20,6 +20,7 @@ const (
 	ErrorCodeSignatureInvalid         ErrorCode = "signature_invalid"
 	ErrorCodeEstateQuorumError        ErrorCode = "estate_quorum_failed"
 	ErrorCodeEstateQuorumRequired     ErrorCode = "estate_quorum_required"
+	ErrorCodeEstateNotOpenable        ErrorCode = "estate_not_openable"
 	ErrorCodeMixedChangeSplitRequired ErrorCode = "constitution_mixed_change_split_required"
 	ErrorCodeLocalOnlyNoModel         ErrorCode = "egress_local_only_no_model"
 	ErrorCodeCurrencyMismatch         ErrorCode = "constitution_currency_mismatch"
