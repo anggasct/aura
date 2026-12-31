@@ -564,6 +564,8 @@ func (s *SQLiteStore) AllocateFactID(ctx context.Context, ownerID, agentID, cate
 	return "", fault.New(ErrorCodeProfileConflict, "unable to allocate unique profile fact id")
 }
 
+// SupersedeFact records that a fact gives way to another at validUntil. A time
+// that is still ahead leaves a fact in force until then.
 func (s *SQLiteStore) SupersedeFact(ctx context.Context, factID, supersededByID string, validUntil, updatedAt time.Time) error {
 	if s == nil || s.db == nil {
 		return fault.New(ErrorCodeInvalidArgument, "database must not be nil")
@@ -571,22 +573,105 @@ func (s *SQLiteStore) SupersedeFact(ctx context.Context, factID, supersededByID 
 	if strings.TrimSpace(factID) == "" || strings.TrimSpace(supersededByID) == "" {
 		return fault.New(ErrorCodeInvalidArgument, "supersede fact ids must not be empty")
 	}
-	conn := sqlite.Conn(ctx, s.db)
-	result, err := conn.ExecContext(ctx,
-		`UPDATE profile_fact
-		 SET status = ?, superseded_by_id = ?, valid_until = ?, conflicts_with_id = NULL, updated_at = ?
-		 WHERE id = ?`,
-		StatusSuperseded, supersededByID, sqlite.FormatTime(validUntil.UTC()), sqlite.FormatTime(updatedAt.UTC()), factID,
+	return sqlite.RunInTx(ctx, s.db, func(ctx context.Context) error {
+		if validUntil.After(updatedAt) {
+			waiting, err := s.endFactLater(ctx, factID, supersededByID, validUntil, updatedAt)
+			if err != nil || waiting {
+				return err
+			}
+		}
+		if err := s.releasePredecessors(ctx, []string{factID}, updatedAt); err != nil {
+			return err
+		}
+		result, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+			`UPDATE profile_fact
+			 SET status = ?, superseded_by_id = ?, valid_until = ?, conflicts_with_id = NULL, updated_at = ?
+			 WHERE id = ?`,
+			StatusSuperseded, supersededByID, sqlite.FormatTime(validUntil.UTC()), sqlite.FormatTime(updatedAt.UTC()), factID,
+		)
+		if err != nil {
+			return sqlite.Classify(fmt.Errorf("supersede profile fact: %w", err))
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return sqlite.Classify(fmt.Errorf("supersede profile fact: %w", err))
+		}
+		if affected == 0 {
+			return fault.New(ErrorCodeProfileNotFound, "fact does not exist")
+		}
+		return nil
+	})
+}
+
+// endFactLater gives an active fact that starts before the given time its end
+// there, unless it already ends sooner. It reports whether the fact qualified.
+func (s *SQLiteStore) endFactLater(ctx context.Context, factID, successorID string, end, now time.Time) (bool, error) {
+	at := sqlite.FormatTime(end.UTC())
+	result, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE profile_fact SET
+			superseded_by_id = CASE WHEN valid_until IS NOT NULL AND strftime('%Y-%m-%dT%H:%M:%fZ', valid_until) < strftime('%Y-%m-%dT%H:%M:%fZ', ?1)
+				THEN superseded_by_id ELSE ?2 END,
+			valid_until = CASE WHEN valid_until IS NOT NULL AND strftime('%Y-%m-%dT%H:%M:%fZ', valid_until) < strftime('%Y-%m-%dT%H:%M:%fZ', ?1)
+				THEN valid_until ELSE ?1 END,
+			conflicts_with_id = NULL, updated_at = ?3
+		WHERE id = ?4 AND status = 'active'
+			AND (valid_from IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', valid_from) < strftime('%Y-%m-%dT%H:%M:%fZ', ?1))`,
+		at, successorID, sqlite.FormatTime(now.UTC()), factID,
 	)
 	if err != nil {
-		return sqlite.Classify(fmt.Errorf("supersede profile fact: %w", err))
+		return false, sqlite.Classify(fmt.Errorf("end profile fact later: %w", err))
 	}
 	affected, err := result.RowsAffected()
 	if err != nil {
-		return sqlite.Classify(fmt.Errorf("supersede profile fact: %w", err))
+		return false, sqlite.Classify(fmt.Errorf("end profile fact later: %w", err))
 	}
-	if affected == 0 {
-		return fault.New(ErrorCodeProfileNotFound, "fact does not exist")
+	return affected > 0, nil
+}
+
+// releasePredecessors is for facts that are about to be removed or replaced.
+// Values still waiting for one of them to start stay in force, or wait for
+// whatever was planned after it.
+func (s *SQLiteStore) releasePredecessors(ctx context.Context, factIDs []string, now time.Time) error {
+	at := sqlite.FormatTime(now.UTC())
+	for _, id := range factIDs {
+		if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+			`UPDATE profile_fact SET
+				valid_until = (SELECT CASE WHEN n.superseded_by_id IS NULL THEN NULL ELSE n.valid_until END FROM profile_fact n WHERE n.id = ?1),
+				superseded_by_id = (SELECT n.superseded_by_id FROM profile_fact n WHERE n.id = ?1),
+				updated_at = ?2
+			WHERE superseded_by_id = ?1 AND status = 'active'
+				AND strftime('%Y-%m-%dT%H:%M:%fZ', valid_until) > strftime('%Y-%m-%dT%H:%M:%fZ', ?2)`,
+			id, at,
+		); err != nil {
+			return sqlite.Classify(fmt.Errorf("release profile fact predecessors: %w", err))
+		}
+	}
+	return nil
+}
+
+// retimePredecessors follows a new start of a fact: values waiting for it now
+// end then, or at once when it has already started.
+func (s *SQLiteStore) retimePredecessors(ctx context.Context, factID string, validFrom *time.Time, now time.Time) error {
+	start := now.UTC()
+	if validFrom != nil && validFrom.After(now) {
+		start = validFrom.UTC()
+	}
+	ahead := 0
+	if start.After(now) {
+		ahead = 1
+	}
+	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE profile_fact SET
+			status = CASE WHEN ?1 = 1 AND (valid_from IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', valid_from) < strftime('%Y-%m-%dT%H:%M:%fZ', ?2))
+				THEN status ELSE 'superseded' END,
+			valid_until = CASE WHEN valid_from IS NOT NULL AND strftime('%Y-%m-%dT%H:%M:%fZ', valid_from) >= strftime('%Y-%m-%dT%H:%M:%fZ', ?2)
+				THEN valid_from ELSE ?2 END,
+			updated_at = ?3
+		WHERE superseded_by_id = ?4 AND status = 'active'
+			AND strftime('%Y-%m-%dT%H:%M:%fZ', valid_until) > strftime('%Y-%m-%dT%H:%M:%fZ', ?3)`,
+		ahead, sqlite.FormatTime(start), sqlite.FormatTime(now.UTC()), factID,
+	); err != nil {
+		return sqlite.Classify(fmt.Errorf("retime profile fact predecessors: %w", err))
 	}
 	return nil
 }
@@ -1051,6 +1136,9 @@ func (s *SQLiteStore) SoftDeleteFacts(ctx context.Context, factIDs, entityIDs []
 				updateArgs = append(updateArgs, id)
 				idArgs = append(idArgs, id)
 			}
+			if err := s.releasePredecessors(txCtx, factIDs, now); err != nil {
+				return err
+			}
 			if _, err := conn.ExecContext(txCtx,
 				`UPDATE profile_fact SET status = ?, updated_at = ? WHERE id IN (`+placeholders+`)`,
 				updateArgs...,
@@ -1362,11 +1450,11 @@ func (s *SQLiteStore) FindRecentVerifiedPredecessors(ctx context.Context, ownerI
 		return map[string]RecentPredecessor{}, nil
 	}
 	clause, idArgs := agentInClause("superseded_by_id", activeIDs)
-	args := append([]any{ownerID, StatusSuperseded}, idArgs...)
+	args := append([]any{ownerID, StatusSuperseded, StatusActive}, idArgs...)
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
 		`SELECT superseded_by_id, fact_value, valid_until, updated_at
 		FROM profile_fact
-		WHERE owner_id = ? AND status = ? AND owner_verified = 1
+		WHERE owner_id = ? AND status IN (?, ?) AND owner_verified = 1
 			AND (taint_source IS NULL OR taint_source = '')
 			AND `+clause+`
 		ORDER BY updated_at DESC, id ASC`,

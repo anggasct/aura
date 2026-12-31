@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/secret"
 )
@@ -59,7 +60,7 @@ func (s *Service) applySelection(ctx context.Context, sel *Selection, r *exportR
 	r.memoryDocs = slices.DeleteFunc(r.memoryDocs, func(v MemoryDocumentRecord) bool {
 		return v.SessionID != "" && dropped(v.SessionID)
 	})
-	r.selectProfile()
+	r.selectProfile(s.now().UTC())
 	// What the owner asked to forget is nobody else's to read.
 	r.profileForgets, r.tombstones = nil, nil
 
@@ -105,7 +106,7 @@ func (s *Service) applySelection(ctx context.Context, sel *Selection, r *exportR
 // owner rejected or removed. What the owner told it to remember always goes.
 // Anything else goes if a chosen chat taught it. It runs after events and
 // documents are narrowed.
-func (r *exportRecords) selectProfile() {
+func (r *exportRecords) selectProfile(now time.Time) {
 	chosen := make(map[string]bool, len(r.events)+len(r.memoryDocs))
 	for i := range r.events {
 		chosen[r.events[i].ID] = true
@@ -128,13 +129,34 @@ func (r *exportRecords) selectProfile() {
 	r.profileFacts = slices.DeleteFunc(r.profileFacts, func(f ProfileFactRecord) bool {
 		told := f.OwnerVerified && f.Origin != "derived"
 		unsourced := !sourced[f.ID] && (f.Origin == "owner" || f.OwnerVerified)
-		drop := f.Status != "active" || (!told && !unsourced && !kept[f.ID])
+		drop := f.Status != "active" || !inForce(&f, now) || (!told && !unsourced && !kept[f.ID])
 		listed[f.ID] = !drop
 		return drop
 	})
+	for i := range r.profileFacts {
+		if next := r.profileFacts[i].SupersededByID; next != nil && !listed[*next] {
+			r.profileFacts[i].SupersededByID = nil
+		}
+	}
 	r.profileEvidence = slices.DeleteFunc(r.profileEvidence, func(e ProfileEvidenceRecord) bool {
 		return !listed[e.FactID] || !fromChosen(&e)
 	})
+}
+
+// inForce reports whether a fact holds at the given time: not ended, and not
+// one that is only planned.
+func inForce(f *ProfileFactRecord, now time.Time) bool {
+	if f.ValidFrom != nil {
+		if from, err := time.Parse(time.RFC3339Nano, *f.ValidFrom); err == nil && from.After(now) {
+			return false
+		}
+	}
+	if f.ValidUntil != nil {
+		if until, err := time.Parse(time.RFC3339Nano, *f.ValidUntil); err == nil && !until.After(now) {
+			return false
+		}
+	}
+	return true
 }
 
 func redactText(text string, vault secret.Screen) string {

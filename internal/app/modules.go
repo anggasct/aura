@@ -38423,6 +38423,9 @@ func (a *appMemoryPageAdapter) buildFactItem(ctx context.Context, ownerID string
 		}
 	}
 	originText := formatFactOriginLine(fact, len(sessionIDs), firstOrigin, projectName, latestObserved, outside, now)
+	if dates := formatFactDates(fact, now); dates != "" {
+		originText = dates + " · " + originText
+	}
 	personaLabel := ""
 	agentID := fact.NormalizedAgentID()
 	if agentID != "" && agentID != profile.DefaultAgentID {
@@ -38453,6 +38456,23 @@ func (a *appMemoryPageAdapter) buildFactItem(ctx context.Context, ownerID string
 		UpdatedAt:  fact.UpdatedAt,
 		LastUsedAt: fact.LastUsedAt,
 	}
+}
+
+// formatFactDates says when a value that is not in force yet starts, or when the
+// current one stops.
+func formatFactDates(fact *profile.Fact, now time.Time) string {
+	label, at := "Until", fact.ValidUntil
+	if fact.ValidFrom != nil && fact.ValidFrom.After(now) {
+		label, at = "Starts", fact.ValidFrom
+	}
+	if at == nil || !at.After(now) {
+		return ""
+	}
+	layout := "2 January"
+	if at.UTC().Year() != now.UTC().Year() {
+		layout = "2 January 2006"
+	}
+	return label + " " + at.UTC().Format(layout)
 }
 
 func formatFactOriginLine(fact *profile.Fact, chatCount int, sessionOrigin, projectName string, latestObserved time.Time, outside bool, now time.Time) string {
@@ -38679,7 +38699,7 @@ func (a *appMemoryPageAdapter) GetMemoryFact(ctx context.Context, ownerID, factI
 			ObservedAt: ev.ObservedAt,
 		})
 	}
-	earlierRaw, _ := a.profileStore.ListEarlierVersions(ctx, &fact, 20)
+	earlierRaw, _ := a.profileStore.ListEarlierVersions(ctx, &fact, 20, a.now().UTC())
 	earlier := make([]appchannel.MemoryEarlierVersion, 0, len(earlierRaw))
 	for i := range earlierRaw {
 		earlier = append(earlier, appchannel.MemoryEarlierVersion{

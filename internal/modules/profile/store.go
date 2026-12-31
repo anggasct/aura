@@ -743,8 +743,8 @@ func (s *SQLiteStore) InsertCandidate(ctx context.Context, fact *Fact, evidence 
 			if err := conn.QueryRowContext(ctx,
 				`SELECT id FROM profile_fact
 				 WHERE owner_id = ? AND agent_id = ? AND category = ? AND fact_key = ? AND status = 'active' AND value_digest != ? AND id != ?
-				 ORDER BY id ASC LIMIT 1`,
-				stored.OwnerID, stored.AgentID, stored.Category, stored.Key, stored.ValueDigest, stored.ID,
+				 ORDER BY (valid_from IS NOT NULL AND strftime('%Y-%m-%dT%H:%M:%fZ', valid_from) > strftime('%Y-%m-%dT%H:%M:%fZ', ?)), id ASC LIMIT 1`,
+				stored.OwnerID, stored.AgentID, stored.Category, stored.Key, stored.ValueDigest, stored.ID, sqlite.FormatTime(stored.UpdatedAt.UTC()),
 			).Scan(&conflicts); err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return sqlite.Classify(fmt.Errorf("read conflicting active fact: %w", err))
 			} else if conflicts.Valid {
@@ -840,8 +840,8 @@ func (s *SQLiteStore) findConflictingActiveID(ctx context.Context, fact *Fact) (
 	if err := conn.QueryRowContext(ctx,
 		`SELECT id FROM profile_fact
 		 WHERE owner_id = ? AND agent_id = ? AND category = ? AND fact_key = ? AND status = 'active' AND value_digest != ? AND id != ?
-		 ORDER BY id ASC LIMIT 1`,
-		fact.OwnerID, normalizeAgentID(fact.AgentID), fact.Category, fact.Key, fact.ValueDigest, fact.ID,
+		 ORDER BY (valid_from IS NOT NULL AND strftime('%Y-%m-%dT%H:%M:%fZ', valid_from) > strftime('%Y-%m-%dT%H:%M:%fZ', ?)), id ASC LIMIT 1`,
+		fact.OwnerID, normalizeAgentID(fact.AgentID), fact.Category, fact.Key, fact.ValueDigest, fact.ID, sqlite.FormatTime(fact.UpdatedAt.UTC()),
 	).Scan(&conflicts); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", sqlite.Classify(fmt.Errorf("read conflicting active fact: %w", err))
 	} else if conflicts.Valid {
@@ -877,6 +877,11 @@ func (s *SQLiteStore) SetState(ctx context.Context, factID, status, conflictsWit
 		}
 		if !found {
 			return fault.New(ErrorCodeProfileNotFound, "fact does not exist")
+		}
+		if status == StatusRejected || status == StatusDeleted {
+			if err := s.releasePredecessors(ctx, []string{factID}, at); err != nil {
+				return err
+			}
 		}
 		fact.Status = status
 		fact.ConflictsWithID = conflictsWith
@@ -1010,7 +1015,13 @@ func (s *SQLiteStore) PromoteTemporal(ctx context.Context, factID, origin string
 		fact.FadedAt = nil
 		fact.Origin = origin
 		fact.UpdatedAt = at
-		return s.UpdateFact(ctx, &fact)
+		if err := s.UpdateFact(ctx, &fact); err != nil {
+			return err
+		}
+		if fact.Status == StatusExpired {
+			return s.releasePredecessors(ctx, []string{factID}, at)
+		}
+		return s.retimePredecessors(ctx, factID, fact.ValidFrom, at)
 	})
 }
 
@@ -1104,7 +1115,7 @@ func (s *SQLiteStore) Expire(ctx context.Context, now time.Time) ([]Fact, error)
 		clause, idArgs := agentInClause("id", updateIDs)
 		args := append([]any{formatted}, idArgs...)
 		if _, err := conn.ExecContext(ctx,
-			`UPDATE profile_fact SET status = 'expired', updated_at = ? WHERE `+clause,
+			`UPDATE profile_fact SET status = CASE WHEN superseded_by_id IS NULL THEN 'expired' ELSE 'superseded' END, updated_at = ? WHERE `+clause,
 			args...,
 		); err != nil {
 			return sqlite.Classify(fmt.Errorf("expire profile facts: %w", err))

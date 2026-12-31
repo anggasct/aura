@@ -1252,3 +1252,44 @@ func TestMemoryPageReviewRegressionsE2E(t *testing.T) {
 		}
 	}
 }
+
+func TestMemoryPageDatesAPlannedChange(t *testing.T) {
+	ctx := t.Context()
+	h := newMemoryPageTestHarness(t)
+	now := time.Now().UTC()
+	start := now.AddDate(0, 1, 0)
+	svc := h.profileMod.Service()
+	if _, err := svc.SetFact(ctx, principal.OwnerID, "identity", "city", "Bandung", nil, now.Add(-time.Hour)); err != nil {
+		t.Fatalf("set current: %v", err)
+	}
+	if _, err := svc.SetTemporalFact(ctx, &profile.SetFactInput{
+		OwnerID: principal.OwnerID, Category: "identity", Key: "city", Value: "Surabaya", ValidFrom: &start,
+	}, now); err != nil {
+		t.Fatalf("set planned: %v", err)
+	}
+
+	rec := h.doJSON(t, http.MethodGet, "/v1/app/memory", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/app/memory = %d %s", rec.Code, rec.Body.String())
+	}
+	var page appchannel.MemoryPageResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+		t.Fatalf("decode memory page: %v", err)
+	}
+	origins := map[string]string{}
+	for i := range page.Remembered {
+		origins[page.Remembered[i].Sentence] = page.Remembered[i].Origin.Text
+	}
+	if len(origins) != 2 {
+		t.Fatalf("remembered = %v", origins)
+	}
+	for sentence, origin := range origins {
+		want := "Until "
+		if strings.Contains(sentence, "Surabaya") {
+			want = "Starts "
+		}
+		if !strings.HasPrefix(origin, want) {
+			t.Fatalf("origin of %q = %q, want it to begin with %q", sentence, origin, want)
+		}
+	}
+}

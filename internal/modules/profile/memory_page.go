@@ -470,7 +470,7 @@ func (s *SQLiteStore) ListActiveCandidates(ctx context.Context, ownerID string, 
 	return out, nil
 }
 
-func (s *SQLiteStore) ListEarlierVersions(ctx context.Context, fact *Fact, limit int) ([]Fact, error) {
+func (s *SQLiteStore) ListEarlierVersions(ctx context.Context, fact *Fact, limit int, now time.Time) ([]Fact, error) {
 	if s == nil || s.db == nil {
 		return nil, fault.New(ErrorCodeInvalidArgument, "database must not be nil")
 	}
@@ -485,10 +485,11 @@ func (s *SQLiteStore) ListEarlierVersions(ctx context.Context, fact *Fact, limit
 		 FROM profile_fact
 		 WHERE owner_id = ? AND agent_id = ? AND category = ? AND fact_key = ?
 		   AND id <> ?
-		   AND (status IN ('superseded', 'expired') OR faded_at IS NOT NULL)
+		   AND (status IN ('superseded', 'expired') OR faded_at IS NOT NULL
+		     OR (status = 'active' AND strftime('%Y-%m-%dT%H:%M:%fZ', valid_until) <= strftime('%Y-%m-%dT%H:%M:%fZ', ?)))
 		 ORDER BY updated_at DESC, id DESC
 		 LIMIT ?`,
-		fact.OwnerID, fact.NormalizedAgentID(), fact.Category, fact.Key, fact.ID, limit,
+		fact.OwnerID, fact.NormalizedAgentID(), fact.Category, fact.Key, fact.ID, sqlite.FormatTime(now.UTC()), limit,
 	)
 	if err != nil {
 		return nil, sqlite.Classify(fmt.Errorf("list earlier fact versions: %w", err))
@@ -564,6 +565,21 @@ func (s *SQLiteStore) RestoreDeletedFact(ctx context.Context, ownerID, factID st
 		}
 		if !rFound {
 			return fault.New(ErrorCodeProfileNotFound, "fact does not exist")
+		}
+		if restored.Status != StatusActive || restored.ValidFrom == nil || !restored.ValidFrom.After(nowUTC) {
+			return nil
+		}
+		actives, err := s.ListActive(txCtx, ownerID, restored.Category, restored.Key)
+		if err != nil {
+			return err
+		}
+		for i := range actives {
+			if actives[i].ID == restored.ID || actives[i].NormalizedAgentID() != restored.NormalizedAgentID() {
+				continue
+			}
+			if _, err := s.endFactLater(txCtx, actives[i].ID, restored.ID, *restored.ValidFrom, nowUTC); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -851,6 +867,9 @@ func (s *SQLiteStore) DeleteSingleSourceSessionFacts(ctx context.Context, ownerI
 		for i, id := range factIDs {
 			args[i] = id
 		}
+		if err := s.releasePredecessors(txCtx, factIDs, time.Now().UTC()); err != nil {
+			return err
+		}
 		for _, stmt := range []string{
 			`UPDATE profile_fact SET conflicts_with_id = NULL WHERE conflicts_with_id IN (` + placeholders + `)`,
 			`UPDATE profile_fact SET superseded_by_id = NULL WHERE superseded_by_id IN (` + placeholders + `)`,
@@ -1029,7 +1048,18 @@ func (s *Service) ChangeFactBySentence(ctx context.Context, ownerID, factID, sen
 	if key == "" {
 		key = "owner_note"
 	}
+	// Rewording keeps the dates that are still ahead, so a planned value stays
+	// planned and the current one still ends when the plan says.
+	var validFrom, validUntil *time.Time
+	if existing.ValidFrom != nil && existing.ValidFrom.After(now) {
+		validFrom = existing.ValidFrom
+	}
+	if existing.ValidUntil != nil && existing.ValidUntil.After(now) {
+		validUntil = existing.ValidUntil
+	}
 	updated, err := s.SetTemporalFact(ctx, &SetFactInput{
+		ValidFrom:    validFrom,
+		ValidUntil:   validUntil,
 		OwnerID:      ownerID,
 		AgentID:      existing.NormalizedAgentID(),
 		Category:     category,

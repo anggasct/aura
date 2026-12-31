@@ -722,6 +722,10 @@ func (c *Consolidator) resolveScopeContradictions(ctx context.Context, caller Co
 			if NormalizeKey(a.Key) != NormalizeKey(b.Key) {
 				continue
 			}
+			// One already gives way to the other on a set date.
+			if a.SupersededByID == b.ID || b.SupersededByID == a.ID {
+				continue
+			}
 			older, newer := a, b
 			olderAt, newerAt := obsTime[a.ID], obsTime[b.ID]
 			if olderAt.After(newerAt) || (olderAt.Equal(newerAt) && a.ID > b.ID) {

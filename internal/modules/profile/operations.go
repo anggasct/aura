@@ -1180,7 +1180,7 @@ func setPreviewDigest(req *setRequest, valueDigest string, target *Fact, actives
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func setPreviewLines(req *setRequest, target *Fact, targetID string, actives []Fact, historical bool) []string {
+func setPreviewLines(req *setRequest, target *Fact, targetID string, actives []Fact, historical bool, now time.Time) []string {
 	var lines []string
 	if target != nil {
 		switch target.Status {
@@ -1195,13 +1195,17 @@ func setPreviewLines(req *setRequest, target *Fact, targetID string, actives []F
 	ordered := sortedSlotActives(actives)
 	for i := range ordered {
 		active := &ordered[i]
-		if active.ID == targetID {
+		if active.ID == targetID || startsOnceEnded(active, req.validUntil, now) {
 			continue
 		}
 		if historical && !shouldHistoricalFactSupersede(active, req.validFrom, req.validUntil) {
 			continue
 		}
-		lines = append(lines, "Supersedes active fact "+active.ID+": "+turn.NeutralizeUntrustedMarkers(active.Key)+" = "+turn.NeutralizeUntrustedMarkers(active.Value))
+		line := "Supersedes active fact " + active.ID + ": " + turn.NeutralizeUntrustedMarkers(active.Key) + " = " + turn.NeutralizeUntrustedMarkers(active.Value)
+		if req.validFrom != nil && req.validFrom.After(now) && (active.ValidFrom == nil || active.ValidFrom.Before(*req.validFrom)) {
+			line += " (still in force until " + formatExpiryUTC(req.validFrom) + ")"
+		}
+		lines = append(lines, line)
 	}
 	lines = append(lines, "Approving stores this fact as owner-verified for every owner turn.")
 	return lines
@@ -1236,7 +1240,7 @@ func (o *Operations) previewSet(ctx context.Context, call *operation.Call) (oper
 			equalTimePtrUTC(target.ValidFrom, request.validFrom) && equalTimePtrUTC(target.ValidUntil, request.validUntil) && !hasOtherSlotActive(targetID, actives) {
 			return operation.Preview{Lines: []string{"fact is already owner-verified"}, Digest: digest, Empty: true}, nil
 		}
-		return operation.Preview{Lines: setPreviewLines(request, target, targetID, actives, historical), Digest: digest}, nil
+		return operation.Preview{Lines: setPreviewLines(request, target, targetID, actives, historical, o.now().UTC()), Digest: digest}, nil
 	default:
 		return operation.Preview{}, operation.NewError(operation.ErrorCodeNotExposed, "operation: this surface cannot set a fact")
 	}
