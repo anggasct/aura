@@ -101,9 +101,10 @@ func (s *Service) applySelection(ctx context.Context, sel *Selection, r *exportR
 	return nil
 }
 
-// selectProfile keeps a fact if a chosen chat taught it. A fact with no source
-// stays only if the owner wrote or confirmed it, as with "remember that". It
-// runs after events and documents are narrowed.
+// selectProfile keeps what Aura holds as true, not guesses and nothing the
+// owner rejected or removed. What the owner told it to remember always goes.
+// Anything else goes if a chosen chat taught it. It runs after events and
+// documents are narrowed.
 func (r *exportRecords) selectProfile() {
 	chosen := make(map[string]bool, len(r.events)+len(r.memoryDocs))
 	for i := range r.events {
@@ -123,10 +124,17 @@ func (r *exportRecords) selectProfile() {
 			kept[e.FactID] = true
 		}
 	}
+	listed := map[string]bool{}
 	r.profileFacts = slices.DeleteFunc(r.profileFacts, func(f ProfileFactRecord) bool {
-		return !kept[f.ID] && (sourced[f.ID] || (f.Origin != "owner" && !f.OwnerVerified))
+		told := f.OwnerVerified && f.Origin != "derived"
+		unsourced := !sourced[f.ID] && (f.Origin == "owner" || f.OwnerVerified)
+		drop := f.Status != "active" || (!told && !unsourced && !kept[f.ID])
+		listed[f.ID] = !drop
+		return drop
 	})
-	r.profileEvidence = slices.DeleteFunc(r.profileEvidence, func(e ProfileEvidenceRecord) bool { return !fromChosen(&e) })
+	r.profileEvidence = slices.DeleteFunc(r.profileEvidence, func(e ProfileEvidenceRecord) bool {
+		return !listed[e.FactID] || !fromChosen(&e)
+	})
 }
 
 func redactText(text string, vault secret.Screen) string {

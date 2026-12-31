@@ -123,10 +123,11 @@ func TestExportSelectionKeepsOnlyFactsTaughtByChosenChats(t *testing.T) {
 		Memory: &stubMemoryPort{docs: []archive.MemoryDocumentRecord{{ID: private, OwnerID: "owner", SessionID: "private-chat"}}},
 		Profile: &stubProfilePort{
 			facts: []archive.ProfileFactRecord{
-				{ID: "f1", OwnerID: "owner", Origin: "derived", FactValue: "taught by the house chat"},
-				{ID: "f2", OwnerID: "owner", Origin: "derived", FactValue: "taught by the private chat"},
-				{ID: "f3", OwnerID: "owner", Origin: "owner", FactValue: "written down by hand"},
-				{ID: "f4", OwnerID: "owner", Origin: "derived", FactValue: "left over from a deleted chat"},
+				{ID: "f1", OwnerID: "owner", Status: "active", Origin: "derived", FactValue: "taught by the house chat"},
+				{ID: "f2", OwnerID: "owner", Status: "active", Origin: "derived", FactValue: "taught by the private chat"},
+				{ID: "f3", OwnerID: "owner", Status: "active", Origin: "owner", FactValue: "written down by hand"},
+				{ID: "f4", OwnerID: "owner", Status: "active", Origin: "derived", FactValue: "left over from a deleted chat"},
+				{ID: "f5", OwnerID: "owner", Status: "deleted", Origin: "owner", OwnerVerified: true, FactValue: "removed by the owner"},
 			},
 			evidence: []archive.ProfileEvidenceRecord{
 				{ID: "v1", FactID: "f1", SourceEventID: &house},
@@ -150,7 +151,7 @@ func TestExportSelectionKeepsOnlyFactsTaughtByChosenChats(t *testing.T) {
 			t.Fatalf("export is missing %q", want)
 		}
 	}
-	for _, leak := range []string{"taught by the private chat", "left over from a deleted chat", private} {
+	for _, leak := range []string{"taught by the private chat", "left over from a deleted chat", "removed by the owner", private} {
 		if strings.Contains(body, leak) {
 			t.Fatalf("export holds %q", leak)
 		}

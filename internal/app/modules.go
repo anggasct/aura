@@ -45060,7 +45060,7 @@ func (d *appEstateData) forgetLearnedFrom(ctx context.Context, ownerID string, g
 	return sqlite.RunInTx(ctx, d.db, func(txCtx context.Context) error {
 		conn := sqlite.Conn(txCtx, d.db)
 		for _, query := range []string{
-			`DELETE FROM profile_fact WHERE owner_id = ?1
+			`DELETE FROM profile_fact WHERE owner_id = ?1 AND NOT (owner_verified = 1 AND origin <> 'derived')
 				AND NOT EXISTS (SELECT 1 FROM profile_evidence e
 					LEFT JOIN runtime_event r ON r.id = e.source_event_id
 					LEFT JOIN memory_document m ON m.id = e.source_doc_id

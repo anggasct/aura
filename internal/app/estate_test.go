@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime"
@@ -390,6 +391,23 @@ func TestEstateHandsOverAndKeepsWhatTheOwnerAskedAuraToRemember(t *testing.T) {
 	if _, err := profMod.Service().SetApprovedAgentFact(ctx, principal.OwnerID, "preference", "editor", "Helix editor", nil, now); err != nil {
 		t.Fatalf("SetApprovedAgentFact: %v", err)
 	}
+	// The background learner later hears both again in a chat nobody gets.
+	stamp := now.Format(time.RFC3339)
+	estateExec(t, db, `INSERT INTO session (id, owner_id, created_at, updated_at) VALUES ('private-chat', ?, ?, ?)`,
+		principal.OwnerID, stamp, stamp)
+	for i, fact := range [][2]string{{"drink", "ginger tea"}, {"editor", "Helix editor"}} {
+		event := fmt.Sprintf("e%d", i)
+		estateExec(t, db, `INSERT INTO runtime_event (id, session_id, sequence, turn_id, invocation_id, author, kind, schema_version, payload_json, created_at)
+			VALUES (?, 'private-chat', ?, 't1', 'i1', 'user', 'message', 1, '{}', ?)`, event, i+1, stamp)
+		if _, err := profMod.Service().ProposeFact(ctx, principal.OwnerID, "preference", fact[0], fact[1],
+			&profile.Evidence{SourceEventID: event, SourceDigest: event, ObservedAt: now}, now); err != nil {
+			t.Fatalf("ProposeFact: %v", err)
+		}
+	}
+	if got := estateCount(t, db, `SELECT COUNT(*) FROM profile_evidence`); got != 2 {
+		t.Fatalf("evidence rows = %d, want the two facts to be sourced", got)
+	}
+
 	archMod, err := buildArchiveModule(&archiveModuleWiring{
 		dataRoot: dataRoot, db: db, profileStore: profMod.Store(), now: func() time.Time { return now }, logger: discard,
 	})
@@ -397,10 +415,7 @@ func TestEstateHandsOverAndKeepsWhatTheOwnerAskedAuraToRemember(t *testing.T) {
 		t.Fatalf("buildArchiveModule: %v", err)
 	}
 	data := &appEstateData{db: db, archive: archMod.Service(), logger: discard, workDir: t.TempDir()}
-	keep := []constitution.EstateKeep{
-		{Kind: constitution.ResourceKindSession, ID: constitution.EstateKeepAll},
-		{Kind: constitution.ResourceKindMemoryDoc, ID: constitution.EstateKeepAll},
-	}
+	keep := []constitution.EstateKeep{{Kind: constitution.ResourceKindMemoryDoc, ID: constitution.EstateKeepAll}}
 
 	var bundle bytes.Buffer
 	if err := data.Export(ctx, principal.OwnerID, keep, &bundle); err != nil {
@@ -411,8 +426,8 @@ func TestEstateHandsOverAndKeepsWhatTheOwnerAskedAuraToRemember(t *testing.T) {
 			t.Errorf("the handover is missing %q", want)
 		}
 	}
-	if _, err := data.Destroy(ctx, principal.OwnerID, keep); err != nil {
-		t.Fatalf("Destroy: %v", err)
+	if err := data.forgetLearnedFrom(ctx, principal.OwnerID, []string{"private-chat"}); err != nil {
+		t.Fatalf("forgetLearnedFrom: %v", err)
 	}
 	if got := estateCount(t, db, `SELECT COUNT(*) FROM profile_fact`); got != 2 {
 		t.Fatalf("facts left = %d, want 2", got)
