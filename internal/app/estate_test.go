@@ -1,0 +1,283 @@
+package app
+
+import (
+	"archive/tar"
+	"bytes"
+	"database/sql"
+	"errors"
+	"io"
+	"mime"
+	"net/mail"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/anggasct/aura/internal/modules/archive"
+	"github.com/anggasct/aura/internal/modules/constitution"
+	"github.com/anggasct/aura/internal/platform/principal"
+	"github.com/anggasct/aura/internal/platform/sqlite"
+	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
+)
+
+// estateStayTables hold settings, sign-ins, devices, safety records and running
+// machinery. The estate erasure leaves them alone.
+var estateStayTables = []string{
+	"a2a_peer", "a2a_peer_grant", "a2a_task", "access_circle", "action_receipt", "ambient_node", "ambient_rule",
+	"api_key", "archive_audit_log", "archive_tombstone", "automation_test", "avatar_consent_record",
+	"avatar_persona_profile", "backup_place", "blob", "bot_block", "bot_removed_document", "bot_version",
+	"bot_version_document", "broadcast_destination", "channel_resume", "circle_resource_binding",
+	"client_error_event", "client_error_group", "config_active", "config_revision", "conversation_session", "delegation_grant",
+	"delegation_token_jti", "desktop_node_policy", "desktop_session", "effect_approval", "effect_intent",
+	"email_cursor", "erased_blob", "estate_person", "estate_policy", "exec_allow_rule",
+	"exec_completion_outbox", "exec_job", "home_connection_meta", "home_rule", "home_rule_pending_timer",
+	"ingress_dedupe", "kb_chunk", "limitation_approval_window", "kb_collection", "kb_embedding", "kb_folder", "kb_source", "mcp_trust",
+	"message_index_state", "model_circuit_checkpoint", "operation_receipt", "operation_stub_ledger",
+	"owner_halt", "pairing_request", "pending_clarification", "pending_clarification_delivery",
+	"persona_eval_result", "plugin", "plugin_grant", "plugin_version", "principal_grant", "proactive_source_health",
+	"proactive_state", "proactive_suppression", "proactive_trigger", "proactive_trigger_handoff",
+	"purchase_policy", "runtime_event", "schema_migration", "secret_vault", "security_exception",
+	"security_mode_override", "self_improve_cycle_log", "self_improve_persona_overlay",
+	"self_improve_proposal", "self_improve_proposal_event", "self_improve_state", "session", "session_fork",
+	"skill_package", "smarthome_action_receipt", "smarthome_entity", "smarthome_entity_override",
+	"smarthome_rule", "standing_grant", "storage_meta", "talk_preference", "telegram_cursor",
+	"telephony_preference", "trust_ladder_state", "voice_preference", "webhook_execution",
+	"workflow_approval", "workflow_correlation", "workflow_definition", "workflow_proposal",
+	"workflow_routine_meta", "workflow_run", "workflow_step_run", "workspace_taint",
+	"artifact_ref", "goal", "project", "project_folder",
+}
+
+// estateStayPrefixes cover families of tables that are all machinery.
+var estateStayPrefixes = []string{
+	"app_", "benchmark_", "capability_eval_", "constitution_", "device_node", "durable_", "goal_", "matrix_",
+	"mesh_", "reviewer_", "scheduled_", "usage_",
+}
+
+func openEstateDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := sqlite.OpenAndMigrate(t.Context(), filepath.Join(t.TempDir(), "estate.db"), sqlite.Options{}, Migrations())
+	if err != nil {
+		t.Fatalf("OpenAndMigrate: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+// Every table must be decided on: erased when the estate opens, or kept.
+func TestEstateCoversEveryTable(t *testing.T) {
+	db := openEstateDB(t)
+	rows, err := db.QueryContext(t.Context(), `SELECT name FROM sqlite_master
+		WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%_fts%' ORDER BY name`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		tables = append(tables, name)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		t.Fatal(err)
+	}
+	erased := slices.Concat(estateRestTables, estateMemoryTables)
+	for _, name := range erased {
+		if !slices.Contains(tables, name) {
+			t.Errorf("table %s is erased by the estate but does not exist", name)
+		}
+	}
+	for _, name := range tables {
+		stays := slices.Contains(estateStayTables, name) ||
+			slices.ContainsFunc(estateStayPrefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) })
+		if !stays && !slices.Contains(erased, name) {
+			t.Errorf("table %s: decide whether the estate erases it (estate.go) or keeps it (this test)", name)
+		}
+	}
+}
+
+func estateExec(t *testing.T, db *sql.DB, query string, args ...any) {
+	t.Helper()
+	if _, err := db.ExecContext(t.Context(), query, args...); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+}
+
+func estateCount(t *testing.T, db *sql.DB, query string) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRowContext(t.Context(), query).Scan(&n); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	return n
+}
+
+func TestEstateOpensChosenDataAndErasesTheRest(t *testing.T) {
+	db := openEstateDB(t)
+	ctx := t.Context()
+	dataRoot := t.TempDir()
+	now := time.Date(2027, 1, 4, 9, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	archMod, err := archive.New(&archive.ModuleDeps{
+		DB: db, DataRoot: dataRoot,
+		Sessions: &appArchiveSessionAdapter{store: turnstore.NewTurnStore(db)},
+		Now:      clock,
+	})
+	if err != nil {
+		t.Fatalf("archive.New: %v", err)
+	}
+	build := func() *constitution.Service {
+		mod, err := buildConstitutionModule(&constitutionModuleWiring{
+			cfg:        constitution.Config{Enabled: true, DeadManGraceHours: 72},
+			dataRoot:   dataRoot,
+			db:         db,
+			archiveSvc: archMod.Service(),
+			now:        clock,
+		})
+		if err != nil {
+			t.Fatalf("buildConstitutionModule: %v", err)
+		}
+		return mod.Service()
+	}
+	svc := build()
+
+	stamp := now.Format(time.RFC3339)
+	estateExec(t, db, `INSERT INTO project (id, owner_id, slug, name, instructions, created_at, updated_at)
+		VALUES ('house', ?, 'house', 'House', 'roof is insured', ?, ?), ('work', ?, 'work', 'Work', 'work secrets', ?, ?)`,
+		principal.OwnerID, stamp, stamp, principal.OwnerID, stamp, stamp)
+	estateExec(t, db, `INSERT INTO session (id, owner_id, created_at, updated_at, project_id)
+		VALUES ('house-chat', ?, ?, ?, 'house'), ('private-chat', ?, ?, ?, NULL), ('work-chat', ?, ?, ?, 'work')`,
+		principal.OwnerID, stamp, stamp, principal.OwnerID, stamp, stamp, principal.OwnerID, stamp, stamp)
+	for _, chat := range []string{"house-chat", "private-chat", "work-chat"} {
+		estateExec(t, db, `INSERT INTO runtime_event (id, session_id, sequence, turn_id, invocation_id, author, kind, schema_version, payload_json, created_at)
+			VALUES (?, ?, 1, 't1', 'i1', 'user', 'message', 1, ?, ?)`, chat+"-e", chat, `{"text":"words from `+chat+`"}`, stamp)
+	}
+	estateExec(t, db, `INSERT INTO memory_document (id, owner_id, session_id, kind, source_from_sequence, source_to_sequence, content, trust_label, created_at)
+		VALUES ('m1', ?, 'private-chat', 'event_text', 1, 1, 'a private memory', 'owner_input', ?)`, principal.OwnerID, stamp)
+	estateExec(t, db, `INSERT INTO inbox_update (id, owner_id, dedupe_key, kind, producer, title, created_at)
+		VALUES ('u1', ?, 'k1', 'notice', 'test', 'something personal', ?)`, principal.OwnerID, stamp)
+
+	areas, err := svc.EstateOverview(ctx, principal.OwnerID)
+	if err != nil {
+		t.Fatalf("EstateOverview: %v", err)
+	}
+	counts := map[string]int{}
+	for _, a := range areas.Areas {
+		counts[a.Kind+":"+a.ID] = a.Items
+	}
+	if counts["project:house"] != 1 || counts["session:*"] != 3 || counts["memory_doc:*"] != 1 || counts["archive_stream:*"] < 1 {
+		t.Fatalf("areas = %+v", areas.Areas)
+	}
+	request := &constitution.EstateSetupRequest{
+		People: []constitution.EstatePersonInput{
+			{Name: "Rina", DeliveryKind: constitution.EstateDeliveryManual},
+			{Name: "Budi", DeliveryKind: constitution.EstateDeliveryManual},
+		},
+		ThresholdK:          2,
+		Keep:                []constitution.EstateKeep{{Kind: constitution.ResourceKindArchiveStream, ID: constitution.EstateKeepAll}},
+		DestroyConfirmation: constitution.EstateDestroyPhrase,
+	}
+	if _, err := svc.SetupEstate(ctx, principal.OwnerID, request); !constitution.IsCode(err, constitution.ErrorCodeInvalidArgument) {
+		t.Fatalf("keeping what nobody can receive = %v, want invalid_argument", err)
+	}
+	request.Keep = []constitution.EstateKeep{{Kind: constitution.ResourceKindProject, ID: "house"}}
+	setup, err := svc.SetupEstate(ctx, principal.OwnerID, request)
+	if err != nil {
+		t.Fatalf("SetupEstate: %v", err)
+	}
+
+	evaluate := func() constitution.DeadManEvaluation {
+		res, err := svc.EvaluateDeadManSwitch(ctx, principal.OwnerID)
+		if err != nil {
+			t.Fatalf("EvaluateDeadManSwitch: %v", err)
+		}
+		return res
+	}
+	now = now.Add(60 * 24 * time.Hour)
+	evaluate()
+	for range 3 {
+		now = now.Add(24 * time.Hour)
+		evaluate()
+	}
+	svc = build()
+	if !evaluate().Halted {
+		t.Fatal("Aura did not stop")
+	}
+
+	var bundle bytes.Buffer
+	shares := []constitution.ShareEnvelope{setup.Shares[0].Share, setup.Shares[1].Share}
+	if err := svc.OpenEstate(ctx, principal.OwnerID, shares, func(r io.Reader, _ int64) error {
+		_, err := io.Copy(&bundle, r)
+		return err
+	}); err != nil {
+		t.Fatalf("OpenEstate: %v", err)
+	}
+	var text strings.Builder
+	reader := tar.NewReader(&bundle)
+	for {
+		_, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read bundle: %v", err)
+		}
+		if _, err := io.Copy(&text, reader); err != nil { //nolint:gosec // test bundle
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []string{"words from house-chat", "roof is insured"} {
+		if !strings.Contains(text.String(), want) {
+			t.Fatalf("bundle is missing %q", want)
+		}
+	}
+	for _, leak := range []string{"words from private-chat", "words from work-chat", "work secrets", "a private memory", "something personal"} {
+		if strings.Contains(text.String(), leak) {
+			t.Fatalf("bundle holds %q", leak)
+		}
+	}
+
+	now = now.Add(7 * 24 * time.Hour)
+	if got := evaluate(); got.State != constitution.DeadManStateActivated {
+		t.Fatalf("state = %q", got.State)
+	}
+	for query, want := range map[string]int{
+		`SELECT COUNT(*) FROM session`:                                             1,
+		`SELECT COUNT(*) FROM session WHERE id = 'house-chat'`:                     1,
+		`SELECT COUNT(*) FROM runtime_event`:                                       1,
+		`SELECT COUNT(*) FROM project`:                                             1,
+		`SELECT COUNT(*) FROM project WHERE id = 'house'`:                          1,
+		`SELECT COUNT(*) FROM memory_document`:                                     0,
+		`SELECT COUNT(*) FROM inbox_update WHERE producer = 'test'`:                0,
+		`SELECT CAST(value AS INTEGER) FROM storage_meta WHERE key = 'data_epoch'`: 2,
+	} {
+		if got := estateCount(t, db, query); got != want {
+			t.Errorf("%s = %d, want %d", query, got, want)
+		}
+	}
+}
+
+func TestEstateMailIsOnePlainMessage(t *testing.T) {
+	raw, err := composeEstateMail("aura@example.test", &constitution.TrusteeMessage{
+		To: "rina@example.test", Subject: "A message — untuk kamu", Body: "first line\nsecond line",
+	}, time.Date(2027, 1, 4, 9, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	message, err := mail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject, err := new(mime.WordDecoder).DecodeHeader(message.Header.Get("Subject"))
+	if err != nil || subject != "A message — untuk kamu" || message.Header.Get("To") != "rina@example.test" {
+		t.Fatalf("headers = %q %q, %v", subject, message.Header.Get("To"), err)
+	}
+	if _, err := composeEstateMail("aura@example.test", &constitution.TrusteeMessage{
+		To: "rina@example.test\r\nBcc: other@example.test", Subject: "x", Body: "y",
+	}, time.Now()); err == nil {
+		t.Fatal("a header break was accepted")
+	}
+}

@@ -4227,6 +4227,12 @@ func (b *build) buildSchedule(ctx context.Context) error {
 		durableRuntime: s.broadcastRuntime,
 		execJobs:       constExecJobs,
 		desktopSvc:     constDesktopSvc,
+		meshService: func() *mesh.Service {
+			if s.meshMod == nil {
+				return nil
+			}
+			return s.meshMod.Service()
+		},
 		onChange: func(context.Context) {
 			publishSystemChangedEvent(s.appHub, principal.OwnerID, "limits.changed", "updated")
 		},
@@ -4268,23 +4274,12 @@ func (b *build) buildSchedule(ctx context.Context) error {
 	})); err != nil {
 		return err
 	}
-	if cfg.Constitution.Enabled {
-		if err := b.group.Add(server.Background("constitution_dead_man", func(ctx context.Context) {
-			ticker := time.NewTicker(15 * time.Minute)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-					if _, dErr := constSvc.EvaluateDeadManSwitch(ctx, principal.OwnerID); dErr != nil && !constitution.IsCode(dErr, constitution.ErrorCodeNotFound) {
-						logger.WarnContext(ctx, "constitution dead-man switch evaluation failed", "component", "constitution", "err", dErr)
-					}
-				}
-			}
-		})); err != nil {
-			return err
-		}
+	// Runs also while limits are off: setting up the estate turns them on
+	// without a restart.
+	if err := b.group.Add(server.Background("constitution_dead_man", func(ctx context.Context) {
+		runEstateClock(ctx, constSvc, logger)
+	})); err != nil {
+		return err
 	}
 	if err := b.group.Add(server.Background("self_improvement", func(ctx context.Context) {
 		_ = s.selfImproveMod.Run(ctx)

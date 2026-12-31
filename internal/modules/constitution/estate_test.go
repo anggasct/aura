@@ -93,8 +93,8 @@ func newEstateHarness(t *testing.T) *estateHarness {
 		t:     t,
 		clock: &fakeClock{now: time.Date(2027, 1, 4, 9, 0, 0, 0, time.UTC)},
 		data: &fakeEstateData{areas: []constitution.EstateArea{
-			{Kind: constitution.ResourceKindProject, ID: "house", Label: "House", Items: 4},
-			{Kind: constitution.ResourceKindSession, ID: constitution.EstateKeepAll, Label: "Chats", Items: 9},
+			{Kind: constitution.ResourceKindProject, ID: "house", Label: "House", Items: 4, Keepable: true},
+			{Kind: constitution.ResourceKindSession, ID: constitution.EstateKeepAll, Label: "Chats", Items: 9, Keepable: true},
 		}},
 		mail:   &fakeTrusteeMail{},
 		alerts: &fakeOwnerAlerts{},

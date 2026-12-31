@@ -63,7 +63,9 @@ type EstateArea struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
 	Items int    `json:"items"`
-	Kept  bool   `json:"kept"`
+	// Keepable is false for records nobody else can receive.
+	Keepable bool `json:"keepable"`
+	Kept     bool `json:"kept"`
 }
 
 type EstateDataPort interface {
@@ -286,54 +288,63 @@ func (s *Service) estateAreas(ctx context.Context, ownerID string, keep []Estate
 // SetupEstate replaces the estate policy and returns one share per person.
 // The shares exist only in the returned value.
 func (s *Service) SetupEstate(ctx context.Context, ownerID string, req *EstateSetupRequest) (EstateSetupResult, error) {
+	res, version, err := s.setupEstate(ctx, ownerID, req)
+	if err != nil {
+		return EstateSetupResult{}, err
+	}
+	s.activateOnFirstSignedLimit(ctx, version)
+	return res, nil
+}
+
+func (s *Service) setupEstate(ctx context.Context, ownerID string, req *EstateSetupRequest) (EstateSetupResult, int, error) {
 	var none EstateSetupResult
 	if strings.TrimSpace(ownerID) == "" || req == nil {
-		return none, errorf(ErrorCodeInvalidArgument, "owner_id and an estate setup request are required")
+		return none, 0, errorf(ErrorCodeInvalidArgument, "owner_id and an estate setup request are required")
 	}
 	people, err := normalizeEstatePeople(req.People)
 	if err != nil {
-		return none, err
+		return none, 0, err
 	}
 	total := len(people)
 	if req.ThresholdK < 2 || req.ThresholdK > total {
-		return none, errorf(ErrorCodeInvalidArgument, "the number of people needed to open must be between 2 and %d", total)
+		return none, 0, errorf(ErrorCodeInvalidArgument, "the number of people needed to open must be between 2 and %d", total)
 	}
 	window := req.DeadManWindowDays
 	if window == 0 {
 		window = DefaultEstateWindowDays
 	}
 	if window < MinEstateWindowDays || window > MaxEstateWindowDays {
-		return none, errorf(ErrorCodeInvalidArgument, "dead_man_window_days must be between %d and %d", MinEstateWindowDays, MaxEstateWindowDays)
+		return none, 0, errorf(ErrorCodeInvalidArgument, "dead_man_window_days must be between %d and %d", MinEstateWindowDays, MaxEstateWindowDays)
 	}
 	notice := strings.TrimSpace(req.NoticeText)
 	if utf8.RuneCountInString(notice) > estateMaxNoticeRunes {
-		return none, errorf(ErrorCodeInvalidArgument, "the note must be at most %d characters", estateMaxNoticeRunes)
+		return none, 0, errorf(ErrorCodeInvalidArgument, "the note must be at most %d characters", estateMaxNoticeRunes)
 	}
 	keep, err := normalizeEstateKeep(req.Keep)
 	if err != nil {
-		return none, err
+		return none, 0, err
 	}
 	areas, err := s.estateAreas(ctx, ownerID, keep)
 	if err != nil {
-		return none, err
+		return none, 0, err
 	}
 	for _, k := range keep {
-		if !slices.ContainsFunc(areas, func(a EstateArea) bool { return a.Kind == k.Kind && a.ID == k.ID }) {
-			return none, errorf(ErrorCodeInvalidArgument, "there is nothing called %s %q to keep", k.Kind, k.ID)
+		if !slices.ContainsFunc(areas, func(a EstateArea) bool { return a.Keepable && a.Kind == k.Kind && a.ID == k.ID }) {
+			return none, 0, errorf(ErrorCodeInvalidArgument, "there is nothing called %s %q to keep", k.Kind, k.ID)
 		}
 	}
 	destroys := slices.ContainsFunc(areas, func(a EstateArea) bool { return !a.Kept })
 	if destroys && req.DestroyConfirmation != EstateDestroyPhrase {
-		return none, errorf(ErrorCodeInvalidArgument, "type %s to confirm that everything you did not choose is destroyed for good", EstateDestroyPhrase)
+		return none, 0, errorf(ErrorCodeInvalidArgument, "type %s to confirm that everything you did not choose is destroyed for good", EstateDestroyPhrase)
 	}
 
 	head, _, err := s.loadVerifiedHead(ctx, ownerID)
 	if err != nil {
-		return none, err
+		return none, 0, err
 	}
 	if head.Version == 0 {
 		if _, err := s.SetConstitution(ctx, ownerID, &SetRequest{Document: normalizeDocument(&OwnerConstitution{})}); err != nil {
-			return none, err
+			return none, 0, err
 		}
 	}
 
@@ -344,27 +355,27 @@ func (s *Service) SetupEstate(ctx context.Context, ownerID string, req *EstateSe
 
 	head, _, err = s.loadVerifiedHead(ctx, ownerID)
 	if err != nil {
-		return none, err
+		return none, 0, err
 	}
 	halted, _, err := s.haltState(ctx, ownerID)
 	if err != nil {
-		return none, err
+		return none, 0, err
 	}
 	if halted {
-		return none, errorf(ErrorCodeHalted, "start Aura again before changing who gets your data")
+		return none, 0, errorf(ErrorCodeHalted, "start Aura again before changing who gets your data")
 	}
 
 	preserve := []string{CircleSpouseFamily}
 	shred := []string{CirclePrivateSelf, CircleTeamBusiness, CirclePublicLegacy}
 	for _, c := range shred {
 		if _, err := s.circleKey.EnsureCircleDEK(ownerID, c); err != nil {
-			return none, err
+			return none, 0, err
 		}
 	}
 	kek := make([]byte, EstateKEKBytes)
 	defer clear(kek)
 	if _, err := rand.Read(kek); err != nil {
-		return none, wrapError(ErrorCodeInternal, "generate estate preserve KEK", err)
+		return none, 0, wrapError(ErrorCodeInternal, "generate estate preserve KEK", err)
 	}
 
 	now := s.now().UTC()
@@ -393,7 +404,7 @@ func (s *Service) SetupEstate(ctx context.Context, ownerID string, req *EstateSe
 		id := "heir-" + randomHex(8)
 		code, err := newConfirmCode()
 		if err != nil {
-			return none, err
+			return none, 0, err
 		}
 		records[i] = EstatePersonRecord{
 			ID:                id,
@@ -410,19 +421,19 @@ func (s *Service) SetupEstate(ctx context.Context, ownerID string, req *EstateSe
 
 	preHash, err := estatePolicyHash(&rec, records, "")
 	if err != nil {
-		return none, err
+		return none, 0, err
 	}
 	rec.KeyCheckTagB64, err = ComputeKeyCheckTag(kek, ownerID, preHash)
 	if err != nil {
-		return none, err
+		return none, 0, err
 	}
 	rec.PolicySHA256, err = estatePolicyHash(&rec, records, rec.KeyCheckTagB64)
 	if err != nil {
-		return none, err
+		return none, 0, err
 	}
 	rawShares, err := ShamirSplit(kek, req.ThresholdK, total)
 	if err != nil {
-		return none, err
+		return none, 0, err
 	}
 	defer func() {
 		for i := range rawShares {
@@ -432,27 +443,27 @@ func (s *Service) SetupEstate(ctx context.Context, ownerID string, req *EstateSe
 	for i, raw := range rawShares {
 		env, err := EncodeShareEnvelope(rec.PolicySHA256, raw, req.ThresholdK, total)
 		if err != nil {
-			return none, err
+			return none, 0, err
 		}
 		issued[i].Share = env
 	}
 	payload, err := EstatePolicySigningPayload(ownerID, head.Version, rec.PolicySHA256)
 	if err != nil {
-		return none, err
+		return none, 0, err
 	}
 	rec.SigAlg, rec.SignerKeyID, rec.SignatureB64, err = s.signBestEffort("", "", payload)
 	if err != nil {
-		return none, err
+		return none, 0, err
 	}
 	if err := s.circleKey.WrapPreserveCircles(ownerID, kek, preserve); err != nil {
-		return none, err
+		return none, 0, err
 	}
 	if err := s.store.ReplaceEstate(ctx, &rec, records); err != nil {
-		return none, err
+		return none, 0, err
 	}
 	s.forgetActivity(ownerID)
 	s.estateChanged(ownerID, "setup")
-	return EstateSetupResult{ThresholdK: req.ThresholdK, TotalN: total, PolicySHA256: rec.PolicySHA256, Shares: issued}, nil
+	return EstateSetupResult{ThresholdK: req.ThresholdK, TotalN: total, PolicySHA256: rec.PolicySHA256, Shares: issued}, head.Version, nil
 }
 
 // LoadVerifiedEstatePolicy returns the policy only when its hash and owner

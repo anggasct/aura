@@ -25489,6 +25489,7 @@ type constitutionModuleWiring struct {
 	execJobs       *shellexec.JobManager
 	desktopSvc     *desktop.Service
 	onChange       func(ctx context.Context)
+	meshService    func() *mesh.Service
 	loc            *time.Location
 	now            func() time.Time
 	logger         *slog.Logger
@@ -25502,23 +25503,21 @@ func buildConstitutionModule(w *constitutionModuleWiring) (*constitution.Module,
 	if dataRoot == "" && strings.TrimSpace(w.artifactRoot) != "" {
 		dataRoot = strings.TrimSpace(w.artifactRoot)
 	}
-	var archivePort constitution.ArchiveEstatePort
-	if w.archiveSvc != nil {
-		archivePort = &appConstitutionArchiveAdapter{
-			svc:      w.archiveSvc,
-			db:       w.db,
-			dataRoot: dataRoot,
-		}
+	alerts := &appConstitutionLimitsNotifier{
+		broadcaster:  w.broadcaster,
+		cfg:          w.broadcastCfg,
+		appNotifier:  w.appNotifier,
+		inboxUpdates: w.inboxUpdates,
+		hub:          w.appHub,
+		now:          w.now,
 	}
-	var trustees constitution.TrusteeNotifier
-	var challengeNotifier constitution.EstateChallengeNotifier
-	if w.broadcaster != nil {
-		notifier := &appConstitutionTrusteeNotifier{
-			broadcaster: w.broadcaster,
-			cfg:         w.broadcastCfg,
-		}
-		trustees = notifier
-		challengeNotifier = notifier
+	logger := w.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	now := w.now
+	if now == nil {
+		now = time.Now
 	}
 	var purchaseSpend constitution.PurchaseSpendResolver
 	if w.purchasesMod != nil && w.purchasesMod.Store() != nil {
@@ -25571,13 +25570,18 @@ func buildConstitutionModule(w *constitutionModuleWiring) (*constitution.Module,
 			now:            w.now,
 			logger:         w.logger,
 		},
-		Archive:           archivePort,
-		Trustees:          trustees,
-		ChallengeNotifier: challengeNotifier,
-		Spend:             &appConstitutionDailySpendTracker{db: w.db, loc: w.loc, now: w.now},
-		PurchaseSpend:     purchaseSpend,
-		LimitModel:        limitModel,
-		LimitsNotifier:    limitsNotifier,
+		EstateData: &appEstateData{
+			db: w.db, archive: w.archiveSvc, mesh: w.meshService, hub: w.appHub, logger: logger, workDir: dataRoot,
+		},
+		Trustees:    &appEstateMail{cfg: w.cfg.NoticeMail, now: now},
+		OwnerAlerts: &appEstateAlerts{notifier: alerts},
+		OnEstateChange: func(ownerID, action string) {
+			publishSystemChangedEvent(w.appHub, ownerID, "estate.changed", action)
+		},
+		Spend:          &appConstitutionDailySpendTracker{db: w.db, loc: w.loc, now: w.now},
+		PurchaseSpend:  purchaseSpend,
+		LimitModel:     limitModel,
+		LimitsNotifier: limitsNotifier,
 		PermanentL0Check: func(opClass string) bool {
 			_, ok := permanentL0Ops[strings.ToLower(strings.TrimSpace(opClass))]
 			return ok
@@ -25997,60 +26001,74 @@ func (n *appConstitutionLimitsNotifier) nowUTC() time.Time {
 	return time.Now().UTC()
 }
 
-func (n *appConstitutionLimitsNotifier) dispatch(ctx context.Context, ownerID, dedupeKey, refID, title, body string, urgent bool, wsAction string) error {
+type constitutionAlert struct {
+	ownerID, dedupeKey, refID, title, body, collapseKey string
+	urgent                                              bool
+	updateKind                                          string
+	eventType                                           string
+}
+
+func (n *appConstitutionLimitsNotifier) deliver(ctx context.Context, alert *constitutionAlert) {
 	now := n.nowUTC()
 	if n.broadcaster != nil {
-		alias := ""
+		destination := ""
 		if n.cfg != nil {
-			alias = strings.TrimSpace(n.cfg.OwnerDestination)
+			destination = strings.TrimSpace(n.cfg.OwnerDestination)
 		}
 		priority := broadcast.PriorityWarning
-		if urgent {
+		if alert.urgent {
 			priority = broadcast.PriorityUrgent
 		}
 		_, _, _ = n.broadcaster.Submit(ctx, &broadcast.Notification{
 			Producer:         "constitution",
-			IdempotencyKey:   dedupeKey,
-			DestinationAlias: alias,
+			IdempotencyKey:   alert.dedupeKey,
+			DestinationAlias: destination,
 			Priority:         priority,
-			ContentJSON:      notifyContentJSON(title + "\n" + body),
+			ContentJSON:      notifyContentJSON(alert.title + "\n" + alert.body),
 			CreatedAt:        now,
 		})
 	}
 	if n.inboxUpdates != nil {
 		_, _, _ = n.inboxUpdates.Record(ctx, &inbox.UpdateRecord{
-			OwnerID:   ownerID,
-			DedupeKey: dedupeKey,
-			Kind:      inbox.UpdateKindNotice,
+			OwnerID:   alert.ownerID,
+			DedupeKey: alert.dedupeKey,
+			Kind:      alert.updateKind,
 			Producer:  "constitution",
-			Title:     title,
-			Text:      body,
-			Ref:       refID,
+			Title:     alert.title,
+			Text:      alert.body,
+			Ref:       alert.refID,
 			CreatedAt: now,
 		})
 	}
 	if n.appNotifier != nil {
 		pushPriority := appdevice.PushPriorityNormal
-		if urgent {
+		if alert.urgent {
 			pushPriority = appdevice.PushPriorityUrgent
 		}
 		_ = n.appNotifier.notify(ctx, &appdevice.NotifyRequest{
-			OwnerID:          ownerID,
-			EventType:        appdevice.PushEventProactiveAlert,
-			RefID:            refID,
-			Title:            title,
-			Text:             body,
-			FullTitle:        title,
-			FullText:         body,
-			UpdateKind:       inbox.UpdateKindNotice,
+			OwnerID:          alert.ownerID,
+			EventType:        alert.eventType,
+			RefID:            alert.refID,
+			Title:            alert.title,
+			Text:             alert.body,
+			FullTitle:        alert.title,
+			FullText:         alert.body,
+			UpdateKind:       alert.updateKind,
 			Producer:         "constitution",
-			DedupeKey:        dedupeKey,
+			DedupeKey:        alert.dedupeKey,
 			Priority:         pushPriority,
-			CollapseKey:      "limits:" + refID,
+			CollapseKey:      alert.collapseKey,
 			TTL:              24 * time.Hour,
-			BypassQuietHours: urgent,
+			BypassQuietHours: alert.urgent,
 		})
 	}
+}
+
+func (n *appConstitutionLimitsNotifier) dispatch(ctx context.Context, ownerID, dedupeKey, refID, title, body string, urgent bool, wsAction string) error {
+	n.deliver(ctx, &constitutionAlert{
+		ownerID: ownerID, dedupeKey: dedupeKey, refID: refID, title: title, body: body, urgent: urgent,
+		collapseKey: "limits:" + refID, updateKind: inbox.UpdateKindNotice, eventType: appdevice.PushEventProactiveAlert,
+	})
 	publishSystemChangedEvent(n.hub, ownerID, "limits.changed", wsAction)
 	return nil
 }
@@ -26676,134 +26694,6 @@ func (a *appA2AScopedDataAdapter) LeaveInboxMessage(ctx context.Context, req *ht
 	}
 	publishSystemChangedEvent(a.hub, req.OwnerID, "inbox.changed", "external_message")
 	return rec.ID, nil
-}
-
-type appConstitutionArchiveAdapter struct {
-	svc      *archive.Service
-	db       *sql.DB
-	dataRoot string
-}
-
-func (a *appConstitutionArchiveAdapter) ExportPreserveCircles(ctx context.Context, ownerID, outputPath string, preserveCircles []string, preserveBindings []constitution.ResourceBindingRecord) (string, error) {
-	if a == nil {
-		return "", fault.New(constitution.ErrorCodeUnavailable, "constitution archive adapter is not initialized")
-	}
-	outPath := strings.TrimSpace(outputPath)
-	if outPath == "" {
-		base := strings.TrimSpace(a.dataRoot)
-		if base == "" {
-			base = os.TempDir()
-		}
-		outPath = filepath.Join(base, "estate-preserve-"+ownerID+".aura-estate.json")
-	}
-	records := make([]map[string]any, 0, len(preserveBindings))
-	for _, b := range preserveBindings {
-		rec := map[string]any{
-			"resource_kind": b.ResourceKind,
-			"resource_id":   b.ResourceID,
-			"circle":        b.Circle,
-		}
-		if a.db != nil && b.ResourceKind == constitution.ResourceKindMemoryDoc {
-			var kind, content, createdAt string
-			err := a.db.QueryRowContext(ctx, `SELECT kind, content, created_at FROM memory_document WHERE id = ? AND owner_id = ?`, b.ResourceID, ownerID).Scan(&kind, &content, &createdAt)
-			if err != nil {
-				if !errors.Is(err, sql.ErrNoRows) {
-					return "", err
-				}
-			} else {
-				rec["kind"] = kind
-				rec["content"] = content
-				rec["created_at"] = createdAt
-			}
-		}
-		records = append(records, rec)
-	}
-	bundle := map[string]any{
-		"format_version":   "aura-archive.v1",
-		"owner_id":         ownerID,
-		"preserve_circles": preserveCircles,
-		"records":          records,
-	}
-	raw, err := constitution.CanonicalJSON(bundle)
-	if err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(filepath.Dir(outPath), 0o700); err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(outPath, raw, 0o600); err != nil {
-		return "", err
-	}
-	return outPath, nil
-}
-
-func (a *appConstitutionArchiveAdapter) ForgetResource(ctx context.Context, ownerID, targetKind, targetID, reason string) error {
-	if a == nil || a.svc == nil {
-		return fault.New(constitution.ErrorCodeUnavailable, "constitution archive service is not initialized")
-	}
-	_, err := a.svc.Forget(ctx, ownerID, &archive.ForgetRequest{
-		TargetKind: targetKind,
-		TargetID:   targetID,
-		Reason:     reason,
-	})
-	return err
-}
-
-type appConstitutionTrusteeNotifier struct {
-	broadcaster *broadcast.Broadcaster
-	cfg         *broadcast.Config
-}
-
-func (n *appConstitutionTrusteeNotifier) NotifyTrustees(ctx context.Context, ownerID, reason string) error {
-	if n == nil {
-		return errors.New("constitution trustee notifier is not initialized")
-	}
-	if n.broadcaster == nil {
-		return nil
-	}
-	alias := ""
-	if n.cfg != nil {
-		alias = strings.TrimSpace(n.cfg.OwnerDestination)
-	}
-	_, _, err := n.broadcaster.Submit(ctx, &broadcast.Notification{
-		Producer:         "constitution",
-		IdempotencyKey:   "estate-deadman-" + ownerID,
-		DestinationAlias: alias,
-		Priority:         broadcast.PriorityUrgent,
-		ContentJSON:      notifyContentJSON("Aura owner constitution dead-man switch halted awaiting trustee quorum (" + reason + ")"),
-		CreatedAt:        time.Now().UTC(),
-	})
-	return err
-}
-
-func (n *appConstitutionTrusteeNotifier) NotifyEstateChallenge(ctx context.Context, ownerID, challengeNonce string) error {
-	if n == nil {
-		return errors.New("constitution trustee notifier is not initialized")
-	}
-	if n.broadcaster == nil {
-		return nil
-	}
-	alias := ""
-	if n.cfg != nil {
-		alias = strings.TrimSpace(n.cfg.OwnerDestination)
-	}
-	raw, err := json.Marshal(map[string]any{
-		"event_type": "estate_checkin_challenge",
-		"ref_id":     ownerID,
-		"priority":   "urgent",
-	})
-	if err != nil {
-		return err
-	}
-	_, _, err = n.broadcaster.Submit(ctx, &broadcast.Notification{
-		Producer:         "constitution",
-		IdempotencyKey:   "estate-challenge-" + ownerID + "-" + challengeNonce,
-		DestinationAlias: alias,
-		Priority:         broadcast.PriorityUrgent,
-		ContentJSON:      string(raw),
-		CreatedAt:        time.Now().UTC(),
-	})
-	return err
 }
 
 type appConstitutionDailySpendTracker struct {
