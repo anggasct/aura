@@ -61,6 +61,7 @@ export default withMermaid({
         items: [
           { text: 'Settings & Configuration', link: '/guides/configuration' },
           { text: 'Backups & Going Back', link: '/operations/backups-and-restore' },
+          { text: 'If Something Happens to You', link: '/guides/if-something-happens' },
           { text: 'Running & Maintaining Aura', link: '/operations/deployment-and-ops' },
         ],
       },
@@ -125,6 +126,7 @@ export default withMermaid({
         items: [
           { text: 'Settings & Configuration', link: '/guides/configuration' },
           { text: 'Backups & Going Back', link: '/operations/backups-and-restore' },
+          { text: 'If Something Happens to You', link: '/guides/if-something-happens' },
           { text: 'Running & Maintaining Aura', link: '/operations/deployment-and-ops' },
         ],
       },

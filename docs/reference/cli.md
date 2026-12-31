@@ -41,6 +41,7 @@ These flags work with any `aura` command:
 | `aura secrets` | `rotate-kek` — rotate the vault's master encryption key offline |
 | `aura archive` | `export`, `verify`, `import`, `rewrap`, `forget`, `rebuild-indices` — portable signed/encrypted archives and permanent deletion |
 | `aura sync` | Synchronize reviewed text assets (skills, persona prompts, notes) with a Git remote |
+| `aura estate` | `open --backup <dir> --parts <file> --out <file>` — save the data you left for trusted people from a backup, using their printed parts ([guide](../guides/if-something-happens.md)) |
 
 ## Safety, Approvals & Access
 
