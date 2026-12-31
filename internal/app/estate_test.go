@@ -77,6 +77,7 @@ func TestEstateCoversEveryTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = rows.Close() }()
 	var tables []string
 	for rows.Next() {
 		var name string
@@ -85,7 +86,7 @@ func TestEstateCoversEveryTable(t *testing.T) {
 		}
 		tables = append(tables, name)
 	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
 	erased := slices.Concat(estateRestTables, estateMemoryTables)
@@ -231,7 +232,7 @@ func TestEstateOpensChosenDataAndErasesTheRest(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read bundle: %v", err)
 		}
-		if _, err := io.Copy(&text, reader); err != nil { //nolint:gosec // test bundle
+		if _, err := io.Copy(&text, reader); err != nil {
 			t.Fatal(err)
 		}
 	}

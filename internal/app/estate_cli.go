@@ -78,7 +78,7 @@ func readEstateParts(path string) ([]constitution.ShareEnvelope, error) {
 	if !info.Mode().IsRegular() || info.Size() > maxEstatePartsFileBytes {
 		return nil, fault.New(constitution.ErrorCodeInvalidArgument, "the parts file must be a small text file")
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path) //nolint:gosec // the person on the host names the file
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +135,7 @@ func openEstateBackup(ctx context.Context, cfg *appconfig.Config, logger *slog.L
 		return 0, err
 	}
 
-	out, err := os.OpenFile(outPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	out, err := os.OpenFile(outPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // the person on the host names the file
 	if err != nil {
 		return 0, err
 	}

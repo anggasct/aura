@@ -94,7 +94,7 @@ func (d *appEstateData) count(ctx context.Context, tables []string) (int, error)
 	total := 0
 	for _, table := range tables {
 		var n int
-		if err := sqlite.Conn(ctx, d.db).QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&n); err != nil { //nolint:gosec // fixed table names
+		if err := sqlite.Conn(ctx, d.db).QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&n); err != nil {
 			return 0, sqlite.Classify(err)
 		}
 		total += n
@@ -309,7 +309,7 @@ func (d *appEstateData) Destroy(ctx context.Context, ownerID string, keep []cons
 			tables = slices.Concat(estateMemoryTables, tables)
 		}
 		for _, table := range tables {
-			if err := exec(`DELETE FROM ` + table); err != nil { //nolint:gosec // fixed table names
+			if err := exec(`DELETE FROM ` + table); err != nil {
 				return fmt.Errorf("erase %s: %w", table, err)
 			}
 		}
