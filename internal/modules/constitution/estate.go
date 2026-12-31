@@ -777,7 +777,7 @@ func (s *Service) OpenEstate(ctx context.Context, ownerID string, shares []Share
 		return err
 	}
 	if moved {
-		if err := s.recordEstateWarning(&rec, now); err != nil {
+		if err := s.recordEstateWarning(&rec, now, false); err != nil {
 			s.logger.WarnContext(ctx, "record estate warning failed", "component", "constitution", "err", err)
 		}
 		s.alertOwner(context.WithoutCancel(ctx), ownerID, openingAlert(&rec, now))
@@ -1027,7 +1027,7 @@ func (s *Service) advanceShred(ctx context.Context, rec *EstatePolicyRecord) err
 	}
 	last, warned := s.lastEstateWarning(rec, now)
 	if warned && !now.Before(due) {
-		return s.claimAndErase(ctx, rec)
+		return s.claimAndErase(ctx, rec, last)
 	}
 	if floor := now.Add(estateLateNotice); !warned && due.Before(floor) {
 		rec.ShredDueAt = estateStamp(floor)
@@ -1042,7 +1042,7 @@ func (s *Service) advanceShred(ctx context.Context, rec *EstatePolicyRecord) err
 	}
 	// Recorded first: a warning that cannot be recorded would repeat on every
 	// run, and without the record nothing is erased anyway.
-	if err := s.recordEstateWarning(rec, now); err != nil {
+	if err := s.recordEstateWarning(rec, now, false); err != nil {
 		return err
 	}
 	s.alertOwner(ctx, rec.OwnerID, openingAlert(rec, now))
@@ -1063,12 +1063,16 @@ func (s *Service) lockErasure(ctx context.Context) (unlock func(), err error) {
 	}, nil
 }
 
-func (s *Service) claimAndErase(ctx context.Context, rec *EstatePolicyRecord) error {
+func (s *Service) claimAndErase(ctx context.Context, rec *EstatePolicyRecord, warnedAt time.Time) error {
 	unlock, err := s.lockErasure(ctx)
 	if err != nil {
 		return wrapError(ErrorCodeConflict, "another process is erasing the data", err)
 	}
 	defer unlock()
+	// Data restored from the wait, after erasing began, must not count as warned.
+	if err := s.recordEstateWarning(rec, warnedAt, true); err != nil {
+		return err
+	}
 	rec.DeadManState = DeadManStateErasing
 	rec.UpdatedAt = estateStamp(s.now())
 	moved, err := s.store.TransitionEstate(ctx, rec, DeadManStateOpenPendingShred)
@@ -1173,7 +1177,9 @@ const (
 
 type estateWarning struct {
 	OpenRequestedAt string `json:"open_requested_at"`
+	ShredDueAt      string `json:"shred_due_at"`
 	LastWarnedAt    string `json:"last_warned_at"`
+	Erasing         bool   `json:"erasing"`
 }
 
 // lastEstateWarning reports when the owner was last warned about this
@@ -1181,7 +1187,9 @@ type estateWarning struct {
 func (s *Service) lastEstateWarning(rec *EstatePolicyRecord, now time.Time) (time.Time, bool) {
 	warning, found := s.readEstateWarning()
 	last, err := time.Parse(time.RFC3339, warning.LastWarnedAt)
-	if !found || err != nil || warning.OpenRequestedAt != rec.OpenRequestedAt || now.Sub(last) > estateWarningGap {
+	// Data brought back from a backup differs from what was last warned about.
+	if !found || err != nil || warning.OpenRequestedAt != rec.OpenRequestedAt || warning.ShredDueAt != rec.ShredDueAt ||
+		warning.Erasing != (rec.DeadManState == DeadManStateErasing) || now.Sub(last) > estateWarningGap {
 		return time.Time{}, false
 	}
 	return last, true
@@ -1199,11 +1207,14 @@ func (s *Service) readEstateWarning() (estateWarning, bool) {
 	return w, true
 }
 
-func (s *Service) recordEstateWarning(rec *EstatePolicyRecord, now time.Time) error {
+func (s *Service) recordEstateWarning(rec *EstatePolicyRecord, warnedAt time.Time, erasing bool) error {
 	if s.estateDir == "" {
 		return errorf(ErrorCodeUnavailable, "there is nowhere to record the warning, so nothing is erased")
 	}
-	raw, err := json.Marshal(estateWarning{OpenRequestedAt: rec.OpenRequestedAt, LastWarnedAt: estateStamp(now)})
+	raw, err := json.Marshal(estateWarning{
+		OpenRequestedAt: rec.OpenRequestedAt, ShredDueAt: rec.ShredDueAt,
+		LastWarnedAt: estateStamp(warnedAt), Erasing: erasing,
+	})
 	if err != nil {
 		return wrapError(ErrorCodeInternal, "encode estate warning", err)
 	}

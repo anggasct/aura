@@ -45053,8 +45053,6 @@ func (d *appEstateData) Export(ctx context.Context, ownerID string, keep []const
 	return err
 }
 
-// Destroy erases everything that was not chosen. It is safe to run again after
-// a partial failure.
 // forgetLearnedFrom removes what Aura learned only from the chats that are
 // being erased, the same things an export of the kept chats leaves out.
 func (d *appEstateData) forgetLearnedFrom(ctx context.Context, ownerID string, gone []string) error {
@@ -45068,7 +45066,7 @@ func (d *appEstateData) forgetLearnedFrom(ctx context.Context, ownerID string, g
 					LEFT JOIN memory_document m ON m.id = e.source_doc_id
 					WHERE e.fact_id = profile_fact.id AND COALESCE(r.session_id, m.session_id) IS NOT NULL
 						AND COALESCE(r.session_id, m.session_id) NOT IN (SELECT value FROM json_each(?2)))
-				AND (origin <> 'owner' OR EXISTS (SELECT 1 FROM profile_evidence e WHERE e.fact_id = profile_fact.id))`,
+				AND ((origin <> 'owner' AND owner_verified = 0) OR EXISTS (SELECT 1 FROM profile_evidence e WHERE e.fact_id = profile_fact.id))`,
 			`DELETE FROM memory_relation WHERE owner_id = ?1
 				AND EXISTS (SELECT 1 FROM memory_relation_source s JOIN memory_document m ON m.id = s.source_doc_id
 					WHERE s.relation_id = memory_relation.id AND m.session_id IN (SELECT value FROM json_each(?2)))
@@ -45090,6 +45088,8 @@ func (d *appEstateData) forgetLearnedFrom(ctx context.Context, ownerID string, g
 	})
 }
 
+// Destroy erases everything that was not chosen. It is safe to run again after
+// a partial failure.
 func (d *appEstateData) Destroy(ctx context.Context, ownerID string, keep []constitution.EstateKeep) (int, error) {
 	if d.archive == nil {
 		return 0, fault.New(constitution.ErrorCodeUnavailable, "the erase service is not available")

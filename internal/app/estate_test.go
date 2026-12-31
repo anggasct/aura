@@ -20,6 +20,7 @@ import (
 	appconfig "github.com/anggasct/aura/internal/app/config"
 	"github.com/anggasct/aura/internal/modules/archive"
 	"github.com/anggasct/aura/internal/modules/constitution"
+	"github.com/anggasct/aura/internal/modules/profile"
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/sqlite"
 	"github.com/anggasct/aura/internal/platform/storage"
@@ -365,5 +366,55 @@ func TestEstateErasesWhatOnlyUnchosenChatsTaught(t *testing.T) {
 		if got := estateCount(t, db, `SELECT COUNT(*) FROM profile_fact WHERE id = '`+id+`'`); got != want {
 			t.Errorf("%s: %d rows, want %d", id, got, want)
 		}
+	}
+}
+
+// Facts the owner asks Aura to remember carry no source chat, so they are
+// written here the way the product writes them.
+func TestEstateHandsOverAndKeepsWhatTheOwnerAskedAuraToRemember(t *testing.T) {
+	db := openEstateDB(t)
+	ctx := t.Context()
+	dataRoot := t.TempDir()
+	now := time.Date(2027, 1, 4, 9, 0, 0, 0, time.UTC)
+	discard := slog.New(slog.DiscardHandler)
+
+	profMod, err := profile.New(ctx, &profile.Deps{
+		Config: profile.Default(), DB: db, Scanner: resolvedAllSecrets(&appconfig.Config{}), Logger: discard,
+	})
+	if err != nil {
+		t.Fatalf("profile.New: %v", err)
+	}
+	if _, err := profMod.Service().SetFact(ctx, principal.OwnerID, "preference", "drink", "ginger tea", nil, now); err != nil {
+		t.Fatalf("SetFact: %v", err)
+	}
+	if _, err := profMod.Service().SetApprovedAgentFact(ctx, principal.OwnerID, "preference", "editor", "Helix editor", nil, now); err != nil {
+		t.Fatalf("SetApprovedAgentFact: %v", err)
+	}
+	archMod, err := buildArchiveModule(&archiveModuleWiring{
+		dataRoot: dataRoot, db: db, profileStore: profMod.Store(), now: func() time.Time { return now }, logger: discard,
+	})
+	if err != nil {
+		t.Fatalf("buildArchiveModule: %v", err)
+	}
+	data := &appEstateData{db: db, archive: archMod.Service(), logger: discard, workDir: t.TempDir()}
+	keep := []constitution.EstateKeep{
+		{Kind: constitution.ResourceKindSession, ID: constitution.EstateKeepAll},
+		{Kind: constitution.ResourceKindMemoryDoc, ID: constitution.EstateKeepAll},
+	}
+
+	var bundle bytes.Buffer
+	if err := data.Export(ctx, principal.OwnerID, keep, &bundle); err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	for _, want := range []string{"ginger tea", "Helix editor"} {
+		if !bytes.Contains(bundle.Bytes(), []byte(want)) {
+			t.Errorf("the handover is missing %q", want)
+		}
+	}
+	if _, err := data.Destroy(ctx, principal.OwnerID, keep); err != nil {
+		t.Fatalf("Destroy: %v", err)
+	}
+	if got := estateCount(t, db, `SELECT COUNT(*) FROM profile_fact`); got != 2 {
+		t.Fatalf("facts left = %d, want 2", got)
 	}
 }

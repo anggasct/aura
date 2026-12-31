@@ -788,3 +788,60 @@ func (h *estateHarness) crashWhileErasing() {
 		h.t.Fatal(err)
 	}
 }
+
+func TestEstateFinishesAFreshInterruptedErasure(t *testing.T) {
+	h := openedEstate(t)
+	h.pass(6)
+	h.clock.Advance(24 * time.Hour)
+	// The process stops between claiming the data and finishing.
+	h.data.whileErasing = func() { panic("stopped") }
+	func() {
+		defer func() { _ = recover() }()
+		_, _ = h.svc.EvaluateDeadManSwitch(t.Context(), principal.OwnerID)
+	}()
+	h.data.whileErasing = nil
+	h.restart()
+	h.clock.Advance(time.Hour)
+	if got := h.evaluate().State; got != constitution.DeadManStateActivated || len(h.data.destroys) != 1 {
+		t.Fatalf("state = %q, destroys = %d", got, len(h.data.destroys))
+	}
+}
+
+func TestEstateWarnsAfterARestoreThatUndoesAnErasureOrAnExtension(t *testing.T) {
+	for name, change := range map[string]struct {
+		before func(*estateHarness)
+		query  string
+	}{
+		"erasing began": {
+			before: func(h *estateHarness) {
+				h.pass(6)
+				h.clock.Advance(24 * time.Hour)
+				h.data.whileErasing = func() { panic("stopped") }
+				defer func() { _ = recover(); h.data.whileErasing = nil; h.restart() }()
+				_, _ = h.svc.EvaluateDeadManSwitch(h.t.Context(), principal.OwnerID)
+			},
+			query: `UPDATE estate_policy SET dead_man_state = 'open_pending_shred'`,
+		},
+		"wait was extended": {
+			before: func(h *estateHarness) {
+				h.clock.Advance(20 * 24 * time.Hour)
+				h.evaluate()
+				h.clock.Advance(24 * time.Hour)
+			},
+			query: `UPDATE estate_policy SET shred_due_at = strftime('%Y-%m-%dT%H:%M:%SZ', open_requested_at, '+7 days')`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := openedEstate(t)
+			change.before(h)
+			if _, err := h.deps.DB.ExecContext(t.Context(), change.query); err != nil {
+				t.Fatal(err)
+			}
+			before := h.alerts.titled("Your people opened your data")
+			h.evaluate()
+			if len(h.data.destroys) != 0 || h.alerts.titled("Your people opened your data") != before+1 {
+				t.Fatalf("destroys = %d, new alerts = %d", len(h.data.destroys), h.alerts.titled("Your people opened your data")-before)
+			}
+		})
+	}
+}

@@ -101,8 +101,9 @@ func (s *Service) applySelection(ctx context.Context, sel *Selection, r *exportR
 	return nil
 }
 
-// selectProfile keeps a fact only if a chosen chat taught it, or the owner
-// wrote it down directly. It runs after events and documents are narrowed.
+// selectProfile keeps a fact if a chosen chat taught it. A fact with no source
+// stays only if the owner wrote or confirmed it, as with "remember that". It
+// runs after events and documents are narrowed.
 func (r *exportRecords) selectProfile() {
 	chosen := make(map[string]bool, len(r.events)+len(r.memoryDocs))
 	for i := range r.events {
@@ -123,7 +124,7 @@ func (r *exportRecords) selectProfile() {
 		}
 	}
 	r.profileFacts = slices.DeleteFunc(r.profileFacts, func(f ProfileFactRecord) bool {
-		return !kept[f.ID] && (sourced[f.ID] || f.Origin != "owner")
+		return !kept[f.ID] && (sourced[f.ID] || (f.Origin != "owner" && !f.OwnerVerified))
 	})
 	r.profileEvidence = slices.DeleteFunc(r.profileEvidence, func(e ProfileEvidenceRecord) bool { return !fromChosen(&e) })
 }
