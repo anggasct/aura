@@ -12,7 +12,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 
 	wantTop := []string{
 		"agents", "ambient", "apikey", "approvals", "archive", "attachments", "automation", "avatar", "backup", "benchmarks", "bindings", "bot", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "constitution", "cron", "delegation", "desktop", "devices", "diagnostics", "doctor",
-		"effects", "evals", "exec", "federation", "goals", "grants", "handoff", "home", "hooks", "images", "improve", "interpreter", "kb", "limitations", "limits", "mcp", "meetings", "memory", "mesh",
+		"effects", "estate", "evals", "exec", "federation", "goals", "grants", "handoff", "home", "hooks", "images", "improve", "interpreter", "kb", "limitations", "limits", "mcp", "meetings", "memory", "mesh",
 		"models", "node", "nodes", "owner", "pairing", "persona", "plan", "plugin", "principal", "privacy", "proactive", "profile", "projects", "purchases", "reminder", "resume", "reviewer", "safety",
 		"secrets", "security", "server", "sessions", "setup", "skills", "staff", "status", "stop", "storage", "sync", "talk", "telephony", "todo", "update", "usage", "version", "views", "voice", "web", "workflow", "workspace",
 	}
@@ -58,6 +58,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"devices":      {"grant", "list", "pair", "rename", "revoke", "status"},
 		"diagnostics":  {"errors", "prune", "resolve"},
 		"effects":      {"approve", "list", "mark", "prune", "reconcile", "retry"},
+		"estate":       {"open"},
 		"evals":        {"activate", "compare", "list", "propose", "results", "retire", "run", "show", "update"},
 		"exec":         {"allow-add", "allow-list", "allow-revoke", "jobs-list", "jobs-status"},
 		"federation":   {"peers-add", "peers-approve", "peers-list", "peers-revoke", "tasks-cancel", "tasks-list"},
