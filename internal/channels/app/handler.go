@@ -3464,6 +3464,8 @@ func (h *Handler) submitAppMessage(ctx context.Context, dev *appdevice.Device, s
 			return SubmitResult{}, "", fault.Wrap(ErrorCodeModelUnavailable, vErr.Error(), vErr)
 		}
 	}
+	// Chat sent over the socket passes no request the activity check sees.
+	h.ownerActed(ctx, dev)
 	submitted, err := h.turns.Submit(ctx, &turn.TurnRequest{
 		TurnID:           reqTurnID,
 		SessionID:        sess.ID,

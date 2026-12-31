@@ -103,18 +103,22 @@ type EstateService interface {
 // recordOwnerActivity counts only things the owner does. Reads and the calls an
 // app makes by itself would keep the countdown from ever starting.
 func (h *Handler) recordOwnerActivity(r *http.Request, dev *appdevice.Device) {
-	if h.estate == nil || dev == nil || dev.PrincipalClass != string(principal.ClassOwner) {
-		return
-	}
 	if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
 		return
 	}
-	for _, background := range []string{"/push", "/heartbeat", "/diagnostics/", "/location"} {
+	for _, background := range []string{"/push", "/heartbeat", "/diagnostics/", "/location", "/node/events", "/node/artifacts"} {
 		if strings.Contains(r.URL.Path, background) {
 			return
 		}
 	}
-	h.estate.Activity(r.Context(), dev.OwnerID)
+	h.ownerActed(r.Context(), dev)
+}
+
+func (h *Handler) ownerActed(ctx context.Context, dev *appdevice.Device) {
+	if h.estate == nil || dev == nil || dev.PrincipalClass != string(principal.ClassOwner) {
+		return
+	}
+	h.estate.Activity(ctx, dev.OwnerID)
 }
 
 func (h *Handler) routeEstate(w http.ResponseWriter, r *http.Request, dev *appdevice.Device, rest string) {
