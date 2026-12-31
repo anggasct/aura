@@ -221,6 +221,7 @@ func TestEstateSetupStoresNoShareAndChecksParts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = rows.Close() }()
 	var tables []string
 	for rows.Next() {
 		var name string
@@ -229,7 +230,7 @@ func TestEstateSetupStoresNoShareAndChecksParts(t *testing.T) {
 		}
 		tables = append(tables, name)
 	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
 	for _, table := range tables {
@@ -284,7 +285,7 @@ func TestEstateSetupStoresNoShareAndChecksParts(t *testing.T) {
 
 func tableText(t *testing.T, h *estateHarness, table string) []string {
 	t.Helper()
-	rows, err := h.deps.DB.QueryContext(t.Context(), `SELECT * FROM `+table) //nolint:gosec // table names come from sqlite_master
+	rows, err := h.deps.DB.QueryContext(t.Context(), `SELECT * FROM `+table)
 	if err != nil {
 		t.Fatal(err)
 	}

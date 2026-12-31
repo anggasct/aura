@@ -85,14 +85,6 @@ func canonicalPreviewDigest(v any) (string, error) {
 	return sha256Hex(raw), nil
 }
 
-func escapeStrings(items []string) string {
-	escaped := make([]string, 0, len(items))
-	for _, s := range items {
-		escaped = append(escaped, tools.EscapeDisplayText(s))
-	}
-	return "[" + strings.Join(escaped, ", ") + "]"
-}
-
 const verifiedAppBiometricChannel = "app"
 
 func isAppBiometricPreviewCaller(call *operation.Call) bool {

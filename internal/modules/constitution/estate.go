@@ -570,21 +570,21 @@ func (s *Service) EstateOverview(ctx context.Context, ownerID string) (EstateOve
 	return out, nil
 }
 
-func (s *Service) estatePerson(ctx context.Context, ownerID, personID string) (EstatePolicyRecord, EstatePersonRecord, error) {
-	rec, people, err := s.loadVerifiedEstate(ctx, ownerID)
+func (s *Service) estatePerson(ctx context.Context, ownerID, personID string) (EstatePersonRecord, error) {
+	_, people, err := s.loadVerifiedEstate(ctx, ownerID)
 	if err != nil {
-		return EstatePolicyRecord{}, EstatePersonRecord{}, err
+		return EstatePersonRecord{}, err
 	}
 	for i := range people {
 		if people[i].ID == personID {
-			return rec, people[i], nil
+			return people[i], nil
 		}
 	}
-	return EstatePolicyRecord{}, EstatePersonRecord{}, errorf(ErrorCodeNotFound, "person not found")
+	return EstatePersonRecord{}, errorf(ErrorCodeNotFound, "person not found")
 }
 
 func (s *Service) ConfirmEstatePerson(ctx context.Context, ownerID, personID, code string) error {
-	_, person, err := s.estatePerson(ctx, ownerID, personID)
+	person, err := s.estatePerson(ctx, ownerID, personID)
 	if err != nil {
 		return err
 	}
@@ -619,7 +619,7 @@ func estateNoticeBody(note string) string {
 }
 
 func (s *Service) RemindEstatePerson(ctx context.Context, ownerID, personID string) error {
-	_, person, err := s.estatePerson(ctx, ownerID, personID)
+	person, err := s.estatePerson(ctx, ownerID, personID)
 	if err != nil {
 		return err
 	}
