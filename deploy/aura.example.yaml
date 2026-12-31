@@ -117,7 +117,7 @@ constitution:
   #   port: 465
   #   username: aura@example.com
   #   from: aura@example.com
-  #   password_ref: env:AURA_NOTICE_MAIL_PASSWORD
+  #   password_ref: env://AURA_NOTICE_MAIL_PASSWORD
 
 tools:
   exec:
