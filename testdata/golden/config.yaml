@@ -185,6 +185,12 @@ constitution:
   required: false
   anchor_path: ""
   dead_man_grace_hours: 72
+  notice_mail:
+    host: ""
+    port: 0
+    username: ""
+    from: ""
+    password_ref: ""
 telemetry:
   exporter: none
   endpoint: ""
