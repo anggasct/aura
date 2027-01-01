@@ -1047,7 +1047,7 @@ func (s *SQLiteStore) SoftDeleteFacts(ctx context.Context, factIDs, entityIDs []
 			// The owner means the value, not one stretch of it. A cleanup
 			// without a request of its own removes only what it picked.
 			var err error
-			if factIDs, err = s.valueIDs(txCtx, factIDs); err != nil {
+			if factIDs, err = s.statementIDs(txCtx, factIDs); err != nil {
 				return err
 			}
 		}

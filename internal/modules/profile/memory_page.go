@@ -575,7 +575,7 @@ func (s *SQLiteStore) RestoreDeletedFact(ctx context.Context, ownerID, factID st
 				restored = rows[i]
 			}
 		}
-		taken := restored.Status == StatusSuperseded && before != StatusSuperseded
+		taken := restored.Status == StatusSuperseded && before == StatusScheduled
 		if restored.Status == StatusActive {
 			holders, err := s.slotFacts(txCtx, ownerID, restored.AgentID, restored.Category, restored.Key, StatusActive)
 			if err != nil {

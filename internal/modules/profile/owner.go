@@ -224,8 +224,8 @@ func (s *Service) RejectFactScoped(ctx stdcontext.Context, ownerID string, allow
 		}
 		ids := []string{factID}
 		if s.store != nil {
-			// The same value in other rows is rejected with it.
-			if ids, err = s.store.valueIDs(ctx, ids); err != nil {
+			// An old page may still show a value that has continued since.
+			if ids, err = s.store.statementIDs(ctx, ids); err != nil {
 				return err
 			}
 		}
@@ -722,6 +722,9 @@ func (s *Service) DateFact(ctx stdcontext.Context, input *DateFactInput, now tim
 			}
 		}
 		if fact.Status != StatusActive && nextStatus == StatusActive {
+			if err := s.store.setResumption(txCtx, fact.ID, resumption{}); err != nil {
+				return err
+			}
 			if err := s.store.retireTwin(txCtx, &fact, now); err != nil {
 				return err
 			}

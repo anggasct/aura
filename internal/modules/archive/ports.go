@@ -78,6 +78,7 @@ type ProfileFactRecord struct {
 	SupersededByID          *string `json:"superseded_by_id,omitempty"`
 	ResumesID               *string `json:"resumes_id,omitempty"`
 	ResumesUntil            *string `json:"resumes_until,omitempty"`
+	ForgottenStatus         *string `json:"forgotten_status,omitempty"`
 	ValidFrom               *string `json:"valid_from,omitempty"`
 	ValidUntil              *string `json:"valid_until,omitempty"`
 	FadedAt                 *string `json:"faded_at,omitempty"`

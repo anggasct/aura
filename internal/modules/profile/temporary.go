@@ -119,17 +119,15 @@ const sameStatement = `FROM profile_fact f JOIN profile_fact o
 		AND o.fact_key = f.fact_key AND o.value_digest = f.value_digest AND o.created_at = f.created_at
 	WHERE f.id = ?`
 
-// valueIDs widens a list of rows to all that the owner means by them: every
-// row of the same statement and, unless a row is only a plan, the same value
-// where it waits below to hold again.
-func (s *SQLiteStore) valueIDs(ctx context.Context, factIDs []string) ([]string, error) {
+// statementIDs widens a list of rows to everything stated together with them.
+func (s *SQLiteStore) statementIDs(ctx context.Context, factIDs []string) ([]string, error) {
 	out := slices.Clone(factIDs)
 	seen := make(map[string]bool, len(factIDs))
 	for _, id := range factIDs {
 		seen[id] = true
 	}
 	for _, id := range factIDs {
-		rows, err := s.valueRows(ctx, id)
+		rows, err := s.statement(ctx, id)
 		if err != nil {
 			return nil, err
 		}
@@ -141,33 +139,6 @@ func (s *SQLiteStore) valueIDs(ctx context.Context, factIDs []string) ([]string,
 		}
 	}
 	return out, nil
-}
-
-func (s *SQLiteStore) valueRows(ctx context.Context, factID string) ([]Fact, error) {
-	rows, err := s.statement(ctx, factID)
-	if err != nil || len(rows) == 0 {
-		return rows, err
-	}
-	// A plan has no link yet, so nothing waits below it.
-	digest, seen := rows[0].ValueDigest, make(map[string]bool)
-	for i := range rows {
-		next, err := s.resumptionOf(ctx, rows[i].ID)
-		for err == nil && next.factID != "" && !seen[next.factID] {
-			seen[next.factID] = true
-			var below []Fact
-			if below, err = s.statement(ctx, next.factID); err != nil {
-				return nil, err
-			}
-			if len(below) > 0 && below[0].ValueDigest == digest {
-				rows = append(rows, below...)
-			}
-			next, err = s.resumptionOf(ctx, next.factID)
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return rows, nil
 }
 
 func (s *SQLiteStore) statement(ctx context.Context, factID string) ([]Fact, error) {
@@ -219,7 +190,7 @@ func (s *SQLiteStore) returning(ctx context.Context, facts []Fact, at time.Time)
 	for i := range facts {
 		ids = append(ids, facts[i].ID)
 	}
-	removed, err := s.valueIDs(ctx, ids)
+	removed, err := s.statementIDs(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -285,8 +256,8 @@ func (s *SQLiteStore) continueFact(ctx context.Context, fact *Fact, until *time.
 	return id, nil
 }
 
-// finish closes a value whose end has come. If nothing can continue, because
-// the earlier value is forgotten for now, it keeps its link for an undo.
+// finish closes a value whose end has come. It keeps its link, because what it
+// interrupted may be forgotten for now and come back with an undo.
 func (s *SQLiteStore) finish(ctx context.Context, fact *Fact, now time.Time) (string, error) {
 	next, err := s.resumptionOf(ctx, fact.ID)
 	if err != nil {
@@ -297,11 +268,7 @@ func (s *SQLiteStore) finish(ctx context.Context, fact *Fact, now time.Time) (st
 	); err != nil {
 		return "", sqlite.Classify(fmt.Errorf("expire profile fact: %w", err))
 	}
-	id, err := s.continueAfter(ctx, fact, next, *fact.ValidUntil, now)
-	if err != nil || id == "" {
-		return "", err
-	}
-	return id, s.setResumption(ctx, fact.ID, resumption{})
+	return s.continueAfter(ctx, fact, next, *fact.ValidUntil, now)
 }
 
 // closeEnded expires the values among the given ones that are over, and returns
@@ -351,29 +318,46 @@ func (s *SQLiteStore) continueWithdrawn(ctx context.Context, facts []Fact, now t
 	return nil
 }
 
-// giveWay closes a value that held again only because a stay was forgotten,
-// now that the stay is back.
-func (s *SQLiteStore) giveWay(ctx context.Context, holder, stay *Fact, now time.Time) error {
+// waitsBelow finds the link through which a stay would continue the statement
+// of a fact. It returns the row that the link names.
+func (s *SQLiteStore) waitsBelow(ctx context.Context, stay, fact *Fact) (linked string, found bool, err error) {
+	rows, err := s.statement(ctx, fact.ID)
+	if err != nil {
+		return "", false, err
+	}
 	seen := make(map[string]bool)
 	next, err := s.resumptionOf(ctx, stay.ID)
 	for err == nil && next.factID != "" && !seen[next.factID] {
 		seen[next.factID] = true
-		rows, err := s.statement(ctx, next.factID)
-		if err != nil {
-			return err
+		if slices.ContainsFunc(rows, func(f Fact) bool { return f.ID == next.factID }) {
+			return next.factID, true, nil
 		}
-		if slices.ContainsFunc(rows, func(f Fact) bool { return f.ID == holder.ID }) {
-			// The owner may have given it another end in the meantime.
-			if _, err := s.redateInterrupted(ctx, next.factID, holder.ValidUntil); err != nil {
-				return err
-			}
-			return s.SupersedeFact(ctx, holder.ID, stay.ID, now, now)
-		}
-		if next, err = s.resumptionOf(ctx, next.factID); err != nil {
-			return err
-		}
+		next, err = s.resumptionOf(ctx, next.factID)
 	}
-	return err
+	return "", false, err
+}
+
+// giveWay closes a value that held again only because a stay was forgotten,
+// now that the stay is back.
+func (s *SQLiteStore) giveWay(ctx context.Context, holder, stay *Fact, now time.Time) error {
+	linked, found, err := s.waitsBelow(ctx, stay, holder)
+	if err != nil || !found {
+		return err
+	}
+	return s.waitFor(ctx, holder, stay, linked, now)
+}
+
+// waitFor puts a value back below a stay. The owner may have given it another
+// end in the time it held.
+func (s *SQLiteStore) waitFor(ctx context.Context, fact, stay *Fact, linked string, now time.Time) error {
+	if _, err := s.redateInterrupted(ctx, linked, fact.ValidUntil); err != nil {
+		return err
+	}
+	end := fact.UpdatedAt
+	if fact.Status == StatusActive {
+		end = now
+	}
+	return s.SupersedeFact(ctx, fact.ID, stay.ID, end, now)
 }
 
 // bypass prepares rows for removal: whoever would continue one of them
@@ -409,17 +393,12 @@ func (s *SQLiteStore) redateInterrupted(ctx context.Context, factID string, unti
 // undoRemoval brings back the rows that were forgotten together with one.
 // What held then holds again, and the rest returns to history.
 func (s *SQLiteStore) undoRemoval(ctx context.Context, fact *Fact, now time.Time) error {
-	rows, err := s.valueRows(ctx, fact.ID)
+	rows, err := s.statement(ctx, fact.ID)
 	if err != nil {
 		return err
 	}
-	seen := make(map[string]bool, len(rows))
 	for i := range rows {
 		row := &rows[i]
-		if seen[row.ID] {
-			continue
-		}
-		seen[row.ID] = true
 		if row.ID == fact.ID || row.Status != StatusDeleted || !row.UpdatedAt.Equal(fact.UpdatedAt) {
 			continue
 		}
@@ -437,6 +416,15 @@ func (s *SQLiteStore) forgottenStatus(ctx context.Context, factID string) (strin
 		return "", sqlite.Classify(fmt.Errorf("read what a forgotten profile fact was: %w", err))
 	}
 	return status.String, nil
+}
+
+func (s *SQLiteStore) setForgottenStatus(ctx context.Context, factID, status string) error {
+	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE profile_fact SET forgotten_status = ? WHERE id = ?`, nullProfileText(status), factID,
+	); err != nil {
+		return sqlite.Classify(fmt.Errorf("keep what a forgotten profile fact was: %w", err))
+	}
+	return nil
 }
 
 // statusBeforeRemoval tells what a forgotten row becomes again. A guess comes
@@ -484,6 +472,17 @@ func (s *SQLiteStore) restoreRow(ctx context.Context, fact *Fact, now time.Time)
 			return err
 		}
 		for i := range holders {
+			// The stay that interrupted this value may be back already.
+			linked, found, err := s.waitsBelow(ctx, &holders[i], fact)
+			if err != nil {
+				return err
+			}
+			if found {
+				if err := s.setForgottenStatus(ctx, fact.ID, ""); err != nil {
+					return err
+				}
+				return s.waitFor(ctx, fact, &holders[i], linked, now)
+			}
 			if err := s.giveWay(ctx, &holders[i], fact, now); err != nil {
 				return err
 			}
@@ -514,7 +513,11 @@ func (s *SQLiteStore) continueRestored(ctx context.Context, fact *Fact, now time
 		stays = append(stays, rows...)
 	}
 	for i := range stays {
-		if stays[i].UpdatedAt.Before(fact.UpdatedAt) {
+		settled := stays[i].UpdatedAt
+		if stays[i].Status == StatusExpired && stays[i].ValidUntil != nil {
+			settled = *stays[i].ValidUntil
+		}
+		if settled.Before(fact.UpdatedAt) {
 			continue
 		}
 		if stays[i].Status == StatusDeleted {
@@ -534,11 +537,45 @@ func (s *SQLiteStore) continueRestored(ctx context.Context, fact *Fact, now time
 		if err != nil {
 			return err
 		}
+		if at, err = s.stepAside(ctx, &stays[i], fact, next, at, now); err != nil {
+			return err
+		}
 		if _, err := s.continueAfter(ctx, &stays[i], next, at, now); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// stepAside closes a value that holds only because the restored one, which
+// comes before it, was missing when the stay ended. It returns the time from
+// which the restored one holds.
+func (s *SQLiteStore) stepAside(ctx context.Context, stay, restored *Fact, next resumption, at, now time.Time) (time.Time, error) {
+	again, _, found, err := s.findContinuation(ctx, next, now, nil)
+	if err != nil || !found {
+		return at, err
+	}
+	rows, err := s.statement(ctx, restored.ID)
+	if err != nil || !slices.ContainsFunc(rows, func(f Fact) bool { return f.ID == again.ID }) {
+		return at, err
+	}
+	holders, err := s.slotFacts(ctx, stay.OwnerID, stay.AgentID, stay.Category, stay.Key, StatusActive)
+	if err != nil {
+		return at, err
+	}
+	for i := range holders {
+		linked, found, err := s.waitsBelow(ctx, &again, &holders[i])
+		if err != nil {
+			return at, err
+		}
+		if found {
+			at = now
+			if err := s.waitFor(ctx, &holders[i], stay, linked, now); err != nil {
+				return at, err
+			}
+		}
+	}
+	return at, nil
 }
 
 // change is a moment at which something else comes into force.
