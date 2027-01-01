@@ -48,12 +48,12 @@ func (s *SQLiteStore) resumptionOf(ctx context.Context, factID string) (resumpti
 	return next, nil
 }
 
-func (s *SQLiteStore) setResumption(ctx context.Context, factID string, next resumption) error {
+// clearResumption makes a value interrupt nothing.
+func (s *SQLiteStore) clearResumption(ctx context.Context, factID string) error {
 	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
-		`UPDATE profile_fact SET resumes_id = ?, resumes_until = ? WHERE id = ?`,
-		nullProfileText(next.factID), nullProfileTime(next.until), factID,
+		`UPDATE profile_fact SET resumes_id = NULL, resumes_until = NULL WHERE id = ?`, factID,
 	); err != nil {
-		return sqlite.Classify(fmt.Errorf("record what a profile fact interrupts: %w", err))
+		return sqlite.Classify(fmt.Errorf("clear what a profile fact interrupts: %w", err))
 	}
 	return nil
 }
@@ -105,7 +105,7 @@ func (s *SQLiteStore) replaceForGood(ctx context.Context, fact *Fact) error {
 		return err
 	}
 	for _, id := range forgotten {
-		if err := s.setResumption(ctx, id, resumption{}); err != nil {
+		if err := s.clearResumption(ctx, id); err != nil {
 			return err
 		}
 	}
@@ -127,7 +127,7 @@ func (s *SQLiteStore) saidAgain(ctx context.Context, fact *Fact) error {
 		if !above {
 			continue
 		}
-		if err := s.setResumption(ctx, forgotten[i].ID, resumption{}); err != nil {
+		if err := s.clearResumption(ctx, forgotten[i].ID); err != nil {
 			return err
 		}
 	}

@@ -727,7 +727,7 @@ func (s *Service) DateFact(ctx stdcontext.Context, input *DateFactInput, now tim
 			}
 		}
 		if fact.Status != StatusActive && nextStatus == StatusActive {
-			if err := s.store.setResumption(txCtx, fact.ID, resumption{}); err != nil {
+			if err := s.store.clearResumption(txCtx, fact.ID); err != nil {
 				return err
 			}
 			if err := s.store.retireTwin(txCtx, &fact, now); err != nil {
@@ -795,7 +795,7 @@ func (s *Service) DateFact(ctx stdcontext.Context, input *DateFactInput, now tim
 			if nextStatus == StatusExpired {
 				at = *nextUntil
 			}
-			if err := s.store.setResumption(txCtx, fact.ID, resumption{}); err != nil {
+			if err := s.store.clearResumption(txCtx, fact.ID); err != nil {
 				return err
 			}
 			if _, err := s.store.continueAfter(txCtx, &fact, next, at, now); err != nil {
