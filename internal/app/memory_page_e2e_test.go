@@ -1292,4 +1292,24 @@ func TestMemoryPageDatesAPlannedChange(t *testing.T) {
 			t.Fatalf("origin of %q = %q, want it to begin with %q", sentence, origin, want)
 		}
 	}
+
+	rec = h.doJSON(t, http.MethodGet, "/v1/app/search?q=Surabaya", nil)
+	if want := "Surabaya · Starts " + start.Format("2 January"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
+		t.Fatalf("search = %d %s, want %q", rec.Code, rec.Body.String(), want)
+	}
+
+	// Somebody who is asked to keep a plan sees when it starts.
+	if _, err := svc.ProposeAgentFact(ctx, &profile.AgentProposal{
+		OwnerID: principal.OwnerID, Category: "workflow", Key: "editor", Value: "Helix", ValidFrom: &start,
+	}, now); err != nil {
+		t.Fatalf("propose: %v", err)
+	}
+	rec = h.doJSON(t, http.MethodGet, "/v1/app/memory", nil)
+	page = appchannel.MemoryPageResponse{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+		t.Fatalf("decode memory page: %v", err)
+	}
+	if len(page.New) != 1 || !strings.HasPrefix(page.New[0].Origin.Text, "Starts ") {
+		t.Fatalf("new = %+v", page.New)
+	}
 }

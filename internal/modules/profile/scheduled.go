@@ -17,6 +17,9 @@ import (
 // later plans in place. ActivateDue is the only place where a plan turns into
 // the active value, so a subject never has two of them.
 
+// maxSubjectFacts is the most rows one listing may return.
+const maxSubjectFacts = 10000
+
 func startsLater(validFrom *time.Time, now time.Time) bool {
 	return validFrom != nil && validFrom.After(now)
 }
@@ -42,39 +45,81 @@ func sameSubject(key, other string) bool {
 }
 
 // slotFacts lists the facts of one subject in the given status, scheduled ones
-// by start date.
+// by start date. Keys are compared in Go because spelling varies, so the first
+// query reads only them.
 func (s *SQLiteStore) slotFacts(ctx context.Context, ownerID, agentID, category, key, status string) ([]Fact, error) {
-	facts, err := s.ListFactsScoped(ctx, ownerID, []string{normalizeAgentID(agentID)}, status, category, dedupeScanLimit)
+	ids, err := s.slotFactIDs(ctx, ownerID, agentID, category, key, status)
 	if err != nil {
 		return nil, err
 	}
-	facts = slices.DeleteFunc(facts, func(f Fact) bool { return !sameSubject(f.Key, key) })
+	facts := make([]Fact, 0, len(ids))
+	for _, id := range ids {
+		fact, found, err := s.GetFact(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			facts = append(facts, fact)
+		}
+	}
 	if status == StatusScheduled {
 		slices.SortStableFunc(facts, func(a, b Fact) int { return a.ValidFrom.Compare(*b.ValidFrom) })
 	}
 	return facts, nil
 }
 
-// NextPlan returns the value that is due to replace a fact next, if any.
+func (s *SQLiteStore) slotFactIDs(ctx context.Context, ownerID, agentID, category, key, status string) ([]string, error) {
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
+		`SELECT id, fact_key FROM profile_fact
+		WHERE owner_id = ? AND agent_id = ? AND status = ? AND category = ?
+		ORDER BY confidence DESC, id`,
+		ownerID, normalizeAgentID(agentID), status, category,
+	)
+	if err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list facts of a subject: %w", err))
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	for rows.Next() {
+		var id, stored string
+		if err := rows.Scan(&id, &stored); err != nil {
+			return nil, sqlite.Classify(fmt.Errorf("scan fact of a subject: %w", err))
+		}
+		if sameSubject(stored, key) {
+			ids = append(ids, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, sqlite.Classify(fmt.Errorf("list facts of a subject: %w", err))
+	}
+	return ids, nil
+}
+
+// NextPlan returns the value that is due to replace a fact next, if any. A
+// guess is not due to replace what the owner confirmed.
 func (s *SQLiteStore) NextPlan(ctx context.Context, fact *Fact) (plan Fact, found bool, err error) {
 	plans, err := s.slotFacts(ctx, fact.OwnerID, fact.AgentID, fact.Category, fact.Key, StatusScheduled)
-	if err != nil || len(plans) == 0 {
+	if err != nil {
 		return Fact{}, false, err
 	}
-	return plans[0], true, nil
+	for i := range plans {
+		if plans[i].OwnerVerified || !fact.OwnerVerified {
+			return plans[i], true, nil
+		}
+	}
+	return Fact{}, false, nil
 }
 
 func (s *SQLiteStore) duePlans(ctx context.Context, now time.Time) ([]Fact, error) {
-	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
-		`SELECT `+selectProfileFactColumns+`
-		FROM profile_fact
-		WHERE status = 'scheduled'
-			AND strftime('%Y-%m-%dT%H:%M:%fZ', valid_from) <= strftime('%Y-%m-%dT%H:%M:%fZ', ?)
-		ORDER BY strftime('%Y-%m-%dT%H:%M:%fZ', valid_from), created_at, id`,
-		sqlite.FormatTime(now.UTC()),
-	)
+	return s.selectFacts(ctx, `status = 'scheduled'
+		AND strftime('%Y-%m-%dT%H:%M:%fZ', valid_from) <= strftime('%Y-%m-%dT%H:%M:%fZ', ?)
+		ORDER BY strftime('%Y-%m-%dT%H:%M:%fZ', valid_from), created_at, id`, sqlite.FormatTime(now.UTC()))
+}
+
+func (s *SQLiteStore) selectFacts(ctx context.Context, where string, args ...any) ([]Fact, error) {
+	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `SELECT `+selectProfileFactColumns+` FROM profile_fact WHERE `+where, args...)
 	if err != nil {
-		return nil, sqlite.Classify(fmt.Errorf("list due profile facts: %w", err))
+		return nil, sqlite.Classify(fmt.Errorf("select profile facts: %w", err))
 	}
 	defer func() { _ = rows.Close() }()
 	var out []Fact
@@ -86,7 +131,7 @@ func (s *SQLiteStore) duePlans(ctx context.Context, now time.Time) ([]Fact, erro
 		out = append(out, fact)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, sqlite.Classify(fmt.Errorf("list due profile facts: %w", err))
+		return nil, sqlite.Classify(fmt.Errorf("select profile facts: %w", err))
 	}
 	return out, nil
 }
@@ -112,8 +157,15 @@ func (s *SQLiteStore) ActivateDue(ctx context.Context, now time.Time) error {
 			return err
 		}
 		for i := range due {
-			if err := s.activate(ctx, &due[i], now); err != nil {
-				return err
+			// One plan that cannot be stored must not hold up everything else.
+			err := sqlite.RunInSavepoint(ctx, s.db, func(ctx context.Context) error {
+				return s.activate(ctx, &due[i], now)
+			})
+			if err != nil {
+				if ctx.Err() != nil {
+					return err
+				}
+				s.logActivation(ctx, due[i].ID, err)
 			}
 		}
 		return nil
@@ -127,8 +179,14 @@ func (s *SQLiteStore) ActivateDue(ctx context.Context, now time.Time) error {
 // activateBeforeRead keeps a read working when the write fails: the value from
 // before the change is better than none.
 func (s *SQLiteStore) activateBeforeRead(ctx context.Context, now time.Time) {
-	if err := s.ActivateDue(ctx, now); err != nil && ctx.Err() == nil && s.logger != nil {
-		s.logger.WarnContext(ctx, "planned profile facts not put into force", "component", "profile", "error", err)
+	if err := s.ActivateDue(ctx, now); err != nil && ctx.Err() == nil {
+		s.logActivation(ctx, "", err)
+	}
+}
+
+func (s *SQLiteStore) logActivation(ctx context.Context, factID string, err error) {
+	if s.logger != nil {
+		s.logger.WarnContext(ctx, "planned profile fact not put into force", "component", "profile", "fact_id", factID, "error", err)
 	}
 }
 
@@ -145,22 +203,19 @@ func (s *SQLiteStore) activate(ctx context.Context, plan *Fact, now time.Time) e
 			return s.SupersedeFact(ctx, plan.ID, actives[i].ID, start, now)
 		}
 	}
-	candidate, found, err := s.FindLiveByTuple(ctx, plan.OwnerID, plan.AgentID, plan.Category, plan.Key, plan.ValueDigest)
-	if err != nil {
+	if err := s.retireTwin(ctx, plan, now); err != nil {
 		return err
 	}
-	if found && candidate.Status == StatusCandidate {
-		if err := s.SetState(ctx, candidate.ID, StatusRejected, plan.ID, candidate.Confidence, candidate.OwnerVerified, now); err != nil {
-			return err
-		}
-	}
 	plan.UpdatedAt = now.UTC()
-	for i := range actives {
-		// A guess does not replace what the owner confirmed. It asks.
-		if actives[i].OwnerVerified && !plan.OwnerVerified {
-			plan.Status = StatusCandidate
-			plan.ConflictsWithID = actives[i].ID
-			return s.UpdateFact(ctx, plan)
+	if !plan.OwnerVerified {
+		for i := range actives {
+			if !actives[i].OwnerVerified {
+				continue
+			}
+			if actives[i].ValueDigest == plan.ValueDigest {
+				return s.SupersedeFact(ctx, plan.ID, actives[i].ID, start, now)
+			}
+			return s.askAbout(ctx, plan, &actives[i], now)
 		}
 	}
 	for i := range actives {
@@ -174,6 +229,31 @@ func (s *SQLiteStore) activate(ctx context.Context, plan *Fact, now time.Time) e
 	}
 	plan.Status = statusFor(plan.ValidFrom, plan.ValidUntil, now)
 	return s.UpdateFact(ctx, plan)
+}
+
+// retireTwin drops a suggestion of exactly the value that is about to hold.
+func (s *SQLiteStore) retireTwin(ctx context.Context, fact *Fact, now time.Time) error {
+	twin, found, err := s.FindLiveByTuple(ctx, fact.OwnerID, fact.AgentID, fact.Category, fact.Key, fact.ValueDigest)
+	if err != nil || !found || twin.ID == fact.ID || twin.Status != StatusCandidate {
+		return err
+	}
+	return s.SetState(ctx, twin.ID, StatusRejected, fact.ID, twin.Confidence, twin.OwnerVerified, now)
+}
+
+// askAbout turns a guess whose date has come into a question, because it
+// contradicts what the owner confirmed. The time to answer starts now.
+func (s *SQLiteStore) askAbout(ctx context.Context, plan, holder *Fact, now time.Time) error {
+	plan.Status = StatusCandidate
+	plan.ConflictsWithID = holder.ID
+	if err := s.UpdateFact(ctx, plan); err != nil {
+		return err
+	}
+	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
+		`UPDATE profile_fact SET created_at = ? WHERE id = ?`, sqlite.FormatTime(now.UTC()), plan.ID,
+	); err != nil {
+		return sqlite.Classify(fmt.Errorf("restart review time of a profile fact: %w", err))
+	}
+	return nil
 }
 
 // replacedBy reports whether a new plan takes the place of an older one.
@@ -300,4 +380,70 @@ func (s *SQLiteStore) findScheduled(ctx context.Context, ownerID, agentID, categ
 		}
 	}
 	return Fact{}, false, nil
+}
+
+// replacedAt works out which of the active and scheduled facts will have given
+// way by a later time, the way ActivateDue will decide it.
+func replacedAt(actives, plans []Fact, at time.Time) map[string]bool {
+	gone := make(map[string]bool)
+	current := slices.Clone(actives)
+	slices.SortStableFunc(plans, func(a, b Fact) int { return a.ValidFrom.Compare(*b.ValidFrom) })
+	for i := range plans {
+		plan := &plans[i]
+		if plan.ValidFrom.After(at) {
+			break
+		}
+		same := func(f Fact) bool {
+			return f.Category == plan.Category && f.NormalizedAgentID() == plan.NormalizedAgentID() && sameSubject(f.Key, plan.Key)
+		}
+		if !plan.OwnerVerified && slices.ContainsFunc(current, func(f Fact) bool { return same(f) && f.OwnerVerified && f.ValidAt(*plan.ValidFrom) }) {
+			gone[plan.ID] = true
+			continue
+		}
+		for j := range current {
+			if same(current[j]) {
+				gone[current[j].ID] = true
+			}
+		}
+		current = append(slices.DeleteFunc(current, same), *plan)
+	}
+	return gone
+}
+
+// reopenBehind gives the values that were closed early for a plan their place
+// back. Archives from before plans had a status of their own hold such rows.
+func (s *SQLiteStore) reopenBehind(ctx context.Context, plan *Fact, now time.Time) error {
+	closed, err := s.selectFacts(ctx, `superseded_by_id = ? AND status = 'superseded' ORDER BY updated_at DESC, id`, plan.ID)
+	if err != nil {
+		return err
+	}
+	for i := range closed {
+		fact := &closed[i]
+		if fact.ValidUntil == nil || !fact.ValidUntil.After(now) || (fact.ValidFrom != nil && !fact.ValidFrom.Before(*fact.ValidUntil)) {
+			continue
+		}
+		status := statusFor(fact.ValidFrom, nil, now)
+		if status == StatusActive {
+			holders, err := s.slotFacts(ctx, fact.OwnerID, fact.AgentID, fact.Category, fact.Key, StatusActive)
+			if err != nil {
+				return err
+			}
+			if len(holders) > 0 {
+				continue
+			}
+		}
+		fact.Status, fact.ValidUntil, fact.SupersededByID = status, nil, ""
+		if err := s.UpdateFact(ctx, fact); err != nil {
+			if fault.HasCode(err, ErrorCodeProfileConflict) {
+				continue
+			}
+			return err
+		}
+		if status == StatusScheduled {
+			if err := s.reopenBehind(ctx, fact, now); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

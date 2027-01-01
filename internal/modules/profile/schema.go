@@ -723,9 +723,9 @@ CREATE TABLE owner_about (
 const scheduledFactsStepVersion = 193
 
 // Values that start later move out of the active ones. They used to close the
-// value they were meant to replace as soon as they were stored, which the last
-// three statements before the indexes undo: an end that is still ahead was
-// only ever written for a plan.
+// value they were meant to replace as soon as they were stored. Those values
+// come back, but only while the plan that closed them still stands: a value
+// the owner has replaced or dropped since must not return.
 const scheduledFactsStepSQL = `
 DROP TRIGGER IF EXISTS profile_fact_fts_insert;
 DROP TRIGGER IF EXISTS profile_fact_fts_delete;
@@ -778,44 +778,57 @@ ALTER TABLE profile_fact_new RENAME TO profile_fact;
 UPDATE profile_fact SET status = 'scheduled'
 WHERE status = 'active' AND strftime('%Y-%m-%dT%H:%M:%fZ', valid_from) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now');
 
-UPDATE profile_fact AS f SET status = 'scheduled', valid_until = NULL, superseded_by_id = NULL
-WHERE f.status = 'superseded' AND f.superseded_by_id IS NOT NULL
-    AND strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_from) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_until) > strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_from)
-    AND NOT EXISTS (
-        SELECT 1 FROM profile_fact AS p
-        WHERE p.status = 'scheduled' AND p.owner_id = f.owner_id AND p.agent_id = f.agent_id
-            AND p.category = f.category AND p.fact_key = f.fact_key AND p.value_digest = f.value_digest
-    )
-    AND NOT EXISTS (
-        SELECT 1 FROM profile_fact AS o
-        WHERE o.status = 'superseded' AND o.superseded_by_id IS NOT NULL AND o.owner_id = f.owner_id AND o.agent_id = f.agent_id
-            AND o.category = f.category AND o.fact_key = f.fact_key AND o.value_digest = f.value_digest
-            AND strftime('%Y-%m-%dT%H:%M:%fZ', o.valid_from) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND strftime('%Y-%m-%dT%H:%M:%fZ', o.valid_until) > strftime('%Y-%m-%dT%H:%M:%fZ', o.valid_from)
-            AND (strftime('%Y-%m-%dT%H:%M:%fZ', o.updated_at) > strftime('%Y-%m-%dT%H:%M:%fZ', f.updated_at) OR (strftime('%Y-%m-%dT%H:%M:%fZ', o.updated_at) = strftime('%Y-%m-%dT%H:%M:%fZ', f.updated_at) AND o.id > f.id))
-    );
+CREATE TABLE profile_fact_waiting AS
+WITH RECURSIVE waiting(id) AS (
+    SELECT id FROM profile_fact WHERE status = 'scheduled'
+    UNION
+    SELECT f.id FROM profile_fact f JOIN waiting w ON f.superseded_by_id = w.id
+    WHERE f.status = 'superseded' AND strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_until) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        AND (f.valid_from IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_until) > strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_from))
+)
+SELECT f.id, f.owner_id, f.agent_id, f.category, f.fact_key, f.value_digest, f.superseded_by_id, f.updated_at,
+    strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_from) AS starts
+FROM profile_fact f JOIN waiting w ON w.id = f.id
+WHERE f.status = 'superseded';
+
+UPDATE profile_fact SET status = 'scheduled', valid_until = NULL, superseded_by_id = NULL
+WHERE id IN (
+    SELECT w.id FROM profile_fact_waiting w
+    WHERE w.starts > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        AND NOT EXISTS (
+            SELECT 1 FROM profile_fact p
+            WHERE p.status = 'scheduled' AND p.owner_id = w.owner_id AND p.agent_id = w.agent_id
+                AND p.category = w.category AND p.fact_key = w.fact_key AND p.value_digest = w.value_digest
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM profile_fact_waiting o
+            WHERE o.owner_id = w.owner_id AND o.agent_id = w.agent_id
+                AND o.category = w.category AND o.fact_key = w.fact_key AND o.value_digest = w.value_digest
+                AND (o.starts > w.starts OR (o.starts = w.starts AND o.id > w.id))
+        )
+);
+
+UPDATE profile_fact SET status = 'active', valid_until = NULL, superseded_by_id = NULL
+WHERE id IN (
+    SELECT w.id FROM profile_fact_waiting w
+    WHERE (w.starts IS NULL OR w.starts <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        AND NOT EXISTS (
+            SELECT 1 FROM profile_fact a
+            WHERE a.status IN ('active', 'candidate') AND a.owner_id = w.owner_id AND a.agent_id = w.agent_id
+                AND a.category = w.category AND a.fact_key = w.fact_key
+                AND (a.status = 'active' OR a.value_digest = w.value_digest)
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM profile_fact_waiting o
+            WHERE o.superseded_by_id = w.superseded_by_id AND (o.starts IS NULL OR o.starts <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                AND (strftime('%Y-%m-%dT%H:%M:%fZ', o.updated_at) > strftime('%Y-%m-%dT%H:%M:%fZ', w.updated_at)
+                    OR (strftime('%Y-%m-%dT%H:%M:%fZ', o.updated_at) = strftime('%Y-%m-%dT%H:%M:%fZ', w.updated_at) AND o.id > w.id))
+        )
+);
+
+DROP TABLE profile_fact_waiting;
 
 DELETE FROM profile_embedding WHERE fact_id IN (SELECT id FROM profile_fact WHERE status = 'scheduled');
-
-UPDATE profile_fact AS f SET status = 'active', valid_until = NULL, superseded_by_id = NULL
-WHERE f.status = 'superseded' AND strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_until) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-    AND (f.valid_from IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_from) <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-    AND NOT EXISTS (
-        SELECT 1 FROM profile_fact AS a
-        WHERE a.status = 'active' AND a.owner_id = f.owner_id AND a.agent_id = f.agent_id
-            AND a.category = f.category AND replace(replace(lower(a.fact_key), '_', ' '), '-', ' ') = replace(replace(lower(f.fact_key), '_', ' '), '-', ' ')
-    )
-    AND NOT EXISTS (
-        SELECT 1 FROM profile_fact AS c
-        WHERE c.status = 'candidate' AND c.owner_id = f.owner_id AND c.agent_id = f.agent_id
-            AND c.category = f.category AND c.fact_key = f.fact_key AND c.value_digest = f.value_digest
-    )
-    AND NOT EXISTS (
-        SELECT 1 FROM profile_fact AS o
-        WHERE o.status = 'superseded' AND o.owner_id = f.owner_id AND o.agent_id = f.agent_id
-            AND o.category = f.category AND replace(replace(lower(o.fact_key), '_', ' '), '-', ' ') = replace(replace(lower(f.fact_key), '_', ' '), '-', ' ')
-            AND strftime('%Y-%m-%dT%H:%M:%fZ', o.valid_until) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AND (o.valid_from IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', o.valid_from) <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-            AND (strftime('%Y-%m-%dT%H:%M:%fZ', o.updated_at) > strftime('%Y-%m-%dT%H:%M:%fZ', f.updated_at) OR (strftime('%Y-%m-%dT%H:%M:%fZ', o.updated_at) = strftime('%Y-%m-%dT%H:%M:%fZ', f.updated_at) AND o.id > f.id))
-    );
 
 CREATE UNIQUE INDEX profile_fact_live_uidx
     ON profile_fact(owner_id, agent_id, category, fact_key, value_digest)

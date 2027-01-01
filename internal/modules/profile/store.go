@@ -888,7 +888,7 @@ func (s *SQLiteStore) SetState(ctx context.Context, factID, status, conflictsWit
 		fact.SupersededByID = ""
 		fact.Confidence = normalizeVerifiedConfidence(verified, confidence)
 		fact.OwnerVerified = verified
-		if verified && (status == StatusActive || status == StatusExpired) {
+		if verified && (status == StatusActive || status == StatusScheduled || status == StatusExpired) {
 			fact.TaintSource = ""
 			fact.FadedAt = nil
 		}

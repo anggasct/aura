@@ -605,7 +605,16 @@ func taintDisplay(source string) string {
 	return turn.NeutralizeUntrustedMarkers(source)
 }
 
-func acceptDigest(fact *Fact, actives []Fact, entities []EntityLink, supersede bool) string {
+func writePlanDigest(h hash.Hash, plans []Fact) {
+	writeDigestPart(h, strconv.Itoa(len(plans)))
+	for i := range plans {
+		writeDigestPart(h, factDigest(&plans[i]))
+		writeDigestPart(h, formatExpiryUTC(plans[i].ValidFrom))
+		writeDigestPart(h, formatExpiryUTC(plans[i].ValidUntil))
+	}
+}
+
+func acceptDigest(fact *Fact, actives, plans []Fact, entities []EntityLink, supersede bool) string {
 	if fact == nil {
 		return ""
 	}
@@ -628,6 +637,7 @@ func acceptDigest(fact *Fact, actives []Fact, entities []EntityLink, supersede b
 		writeDigestPart(h, ordered[i].ValueDigest)
 		writeDigestPart(h, strconv.FormatBool(ordered[i].OwnerVerified))
 	}
+	writePlanDigest(h, plans)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -742,7 +752,7 @@ func (o *Operations) previewAccept(ctx context.Context, call *operation.Call) (o
 			}
 		}
 	}
-	digest := acceptDigest(&fact, actives, fact.Entities, in.Supersede)
+	digest := acceptDigest(&fact, actives, plans, fact.Entities, in.Supersede)
 	switch call.Caller.Surface {
 	case operation.SurfaceAgent:
 		if fact.Status == StatusActive && fact.OwnerVerified && fact.TaintSource == "" && !hasOtherSlotActive(fact.ID, actives) {
@@ -782,7 +792,11 @@ func (o *Operations) accept(ctx context.Context, call *operation.Call) (operatio
 		if err != nil {
 			return operation.Result{}, err
 		}
-		currentDigest := acceptDigest(&current, actives, current.Entities, in.Supersede)
+		plans, err := o.service.Plans(txCtx, principal.OwnerID, current.NormalizedAgentID(), current.Category, current.Key)
+		if err != nil {
+			return operation.Result{}, err
+		}
+		currentDigest := acceptDigest(&current, actives, plans, current.Entities, in.Supersede)
 		switch call.Caller.Surface {
 		case operation.SurfaceAgent:
 			if call.PreviewDigest == "" {
@@ -1217,7 +1231,7 @@ func (o *Operations) parseSetRequest(call *operation.Call) (*setRequest, error) 
 	}, nil
 }
 
-func setPreviewDigest(req *setRequest, valueDigest string, target *Fact, actives []Fact) string {
+func setPreviewDigest(req *setRequest, valueDigest string, target *Fact, actives, plans []Fact) string {
 	h := sha256.New()
 	writeDigestPart(h, req.agentID)
 	writeDigestPart(h, req.category)
@@ -1246,6 +1260,7 @@ func setPreviewDigest(req *setRequest, valueDigest string, target *Fact, actives
 		writeDigestPart(h, ordered[i].ValueDigest)
 		writeDigestPart(h, strconv.FormatBool(ordered[i].OwnerVerified))
 	}
+	writePlanDigest(h, plans)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -1301,7 +1316,11 @@ func (o *Operations) previewSet(ctx context.Context, call *operation.Call) (oper
 		return operation.Preview{}, moduleFailure(err)
 	}
 	valueDigest := ValueDigest(request.value)
-	digest := setPreviewDigest(request, valueDigest, target, actives)
+	plans, err := o.service.Plans(ctx, principal.OwnerID, request.agentID, request.category, request.key)
+	if err != nil {
+		return operation.Preview{}, moduleFailure(err)
+	}
+	digest := setPreviewDigest(request, valueDigest, target, actives, plans)
 	switch call.Caller.Surface {
 	case operation.SurfaceCLI, operation.SurfaceChat:
 		return operation.Preview{Digest: digest, Direct: true}, nil
@@ -1311,10 +1330,6 @@ func (o *Operations) previewSet(ctx context.Context, call *operation.Call) (oper
 			targetID = target.ID
 		}
 		now := o.now().UTC()
-		plans, err := o.service.Plans(ctx, principal.OwnerID, request.agentID, request.category, request.key)
-		if err != nil {
-			return operation.Preview{}, moduleFailure(err)
-		}
 		if found && !isHistoricalInterval(request.validUntil, now) && len(request.entities) == 0 && target.Status == StatusActive && target.OwnerVerified && target.TaintSource == "" &&
 			equalTimePtrUTC(target.ValidFrom, request.validFrom) && equalTimePtrUTC(target.ValidUntil, request.validUntil) && !hasOtherSlotActive(targetID, actives) {
 			return operation.Preview{Lines: []string{"fact is already owner-verified"}, Digest: digest, Empty: true}, nil
@@ -1384,7 +1399,11 @@ func (o *Operations) set(ctx context.Context, call *operation.Call) (operation.R
 			if err != nil {
 				return operation.Result{}, err
 			}
-			currentDigest := setPreviewDigest(request, ValueDigest(request.value), target, actives)
+			plans, err := o.service.Plans(txCtx, principal.OwnerID, request.agentID, request.category, request.key)
+			if err != nil {
+				return operation.Result{}, err
+			}
+			currentDigest := setPreviewDigest(request, ValueDigest(request.value), target, actives, plans)
 			if currentDigest != call.PreviewDigest {
 				return operation.Result{}, staleSet("the profile state changed after the preview")
 			}

@@ -574,6 +574,9 @@ func (s *Service) promoteExistingTemporal(ctx stdcontext.Context, existing *Fact
 		}
 	}
 	if s.store != nil {
+		if err := s.store.retireTwin(ctx, existing, now); err != nil {
+			return Fact{}, err
+		}
 		if err := s.store.PromoteTemporal(ctx, existing.ID, origin, validFrom, true, validUntil, true, now); err != nil {
 			return Fact{}, err
 		}
@@ -671,6 +674,9 @@ func (s *Service) DateFact(ctx stdcontext.Context, input *DateFactInput, now tim
 			}
 		}
 		if fact.Status != StatusActive && nextStatus == StatusActive {
+			if err := s.store.retireTwin(txCtx, &fact, now); err != nil {
+				return err
+			}
 			actives, err := s.matchingSlotActivesScoped(txCtx, input.OwnerID, fact.NormalizedAgentID(), fact.Category, fact.Key)
 			if err != nil {
 				return err
@@ -956,18 +962,7 @@ func (s *Service) matchingSlotActivesScoped(ctx stdcontext.Context, ownerID, age
 	var categoryActives []Fact
 	var err error
 	if s.store != nil {
-		categoryActives, err = s.store.ListFactsScoped(ctx, ownerID, []string{agent}, StatusActive, category, dedupeScanLimit)
-		if err != nil {
-			return nil, err
-		}
-		normKey := normalizeFactKey(key)
-		merged := make([]Fact, 0, len(categoryActives))
-		for i := range categoryActives {
-			if categoryActives[i].Key == key || (normKey != "" && normalizeFactKey(categoryActives[i].Key) == normKey) {
-				merged = append(merged, categoryActives[i])
-			}
-		}
-		return merged, nil
+		return s.store.slotFacts(ctx, ownerID, agent, category, key, StatusActive)
 	}
 	exactActives, err := s.registry.Active(ctx, ownerID, category, key)
 	if err != nil {

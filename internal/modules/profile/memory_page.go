@@ -574,7 +574,15 @@ func (s *SQLiteStore) RestoreDeletedFact(ctx context.Context, ownerID, factID st
 		if !rFound {
 			return fault.New(ErrorCodeProfileNotFound, "fact does not exist")
 		}
-		if restored.Status == StatusSuperseded {
+		taken := restored.Status == StatusSuperseded
+		if restored.Status == StatusActive {
+			holders, err := s.slotFactIDs(txCtx, ownerID, restored.AgentID, restored.Category, restored.Key, StatusActive)
+			if err != nil {
+				return err
+			}
+			taken = len(holders) > 1
+		}
+		if taken {
 			return fault.New(ErrorCodeProfileConflict, "a newer value has taken its place")
 		}
 		return nil
@@ -700,7 +708,7 @@ func (s *SQLiteStore) ListOrphanedEntityIDs(ctx context.Context, ownerID string,
 				FROM profile_fact_entity pfe
 				JOIN profile_fact pf ON pf.id = pfe.fact_id
 				WHERE pf.owner_id = ?
-				  AND pf.status = 'active'
+				  AND pf.status IN ('active', 'scheduled')
 				  AND pfe.entity_id IN (`+placeholders+`)
 			`, args...)
 			if err != nil {

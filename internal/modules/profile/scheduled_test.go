@@ -1,8 +1,10 @@
 package profile_test
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -16,6 +18,7 @@ import (
 	"github.com/anggasct/aura/internal/platform/principal"
 	"github.com/anggasct/aura/internal/platform/secret"
 	"github.com/anggasct/aura/internal/platform/sqlite"
+	"github.com/anggasct/aura/internal/platform/toolbroker"
 	turnstore "github.com/anggasct/aura/internal/platform/turn/store"
 )
 
@@ -463,6 +466,33 @@ func TestSetSaysWhatStaysPlanned(t *testing.T) {
 	}
 }
 
+func TestApprovalCoversThePlansItWasShown(t *testing.T) {
+	t.Parallel()
+	start := time.Now().UTC().AddDate(1, 0, 0).Truncate(time.Second)
+	var rig *opsRig
+	plan := func(ctx context.Context, value string) error {
+		_, err := rig.module.Service().SetTemporalFact(ctx, &profile.SetFactInput{
+			OwnerID: principal.OwnerID, Category: "identity", Key: "city", Value: value, ValidFrom: &start,
+		}, time.Now().UTC())
+		return err
+	}
+	var card string
+	rig = newOpsRigAnswering(t, func(ctx context.Context, prompt *toolbroker.ApprovalPrompt) (bool, error) {
+		card = fmt.Sprintf("%+v", *prompt)
+		return true, plan(ctx, "Jakarta")
+	})
+	if err := plan(t.Context(), "Surabaya"); err != nil {
+		t.Fatal(err)
+	}
+	outcome := rig.tool("profile.set", `{"category":"identity","key":"city","value":"Medan","valid_from":"`+start.Format(time.RFC3339)+`"}`)
+	if !strings.Contains(card, "Replaces the change planned for") || !strings.Contains(card, "Surabaya") {
+		t.Fatalf("card = %s", card)
+	}
+	if outcome.Err == nil || !strings.Contains(outcome.Err.Error(), string(operation.ErrorCodePreviewStale)) {
+		t.Fatalf("the approval replaced a plan the card never showed: %+v", outcome)
+	}
+}
+
 // TestPlansAgainstAModel walks random sequences of what an owner can do and
 // compares every step with a plain description of the rules.
 func TestPlansAgainstAModel(t *testing.T) {
@@ -639,8 +669,20 @@ func TestMigrationGivesPlansTheirOwnStatusAndCurrentValuesBack(t *testing.T) {
 	// Something newer already holds.
 	insert("e2", "editor", "helix", "active", nil, nil, nil, -1)
 	insert("e1", "editor", "vim", "superseded", nil, at(9), "e2", -2)
-	// The plan was forgotten, its predecessor never came back.
+	// The plan is gone, so nobody knows whether the earlier value still holds.
 	insert("t1", "team", "blue", "superseded", nil, at(9), nil, -2)
+	// A value for now dropped the plan and has ended since.
+	insert("o3", "office", "hub", "expired", nil, at(-1), nil, -1)
+	insert("o2", "office", "tower", "superseded", at(9), at(9), "o3", -2)
+	insert("o1", "office", "home", "superseded", nil, at(9), "o2", -3)
+	// Forgotten by the owner, with the plan still standing.
+	insert("x2", "pet", "cat", "active", at(9), nil, nil, -1)
+	insert("x1", "pet", "dog", "deleted", nil, at(9), "x2", -1)
+	// The same value twice on the way to another one.
+	insert("d3", "desk", "left", "active", at(30), nil, nil, -1)
+	insert("d2", "desk", "right", "superseded", at(20), at(30), "d3", -1)
+	insert("d1", "desk", "left", "superseded", at(10), at(20), "d2", -2)
+	insert("d0", "desk", "middle", "superseded", nil, at(10), "d1", -3)
 	if _, err := db.ExecContext(ctx, `INSERT INTO profile_embedding (fact_id, fingerprint, content_sha256, vector, created_at) VALUES ('e2', 'fp', 'sha', X'01', ?)`, at(0)); err != nil {
 		t.Fatal(err)
 	}
@@ -653,8 +695,9 @@ func TestMigrationGivesPlansTheirOwnStatusAndCurrentValuesBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	for id, want := range map[string]string{
-		"c0": "superseded", "c1": "active", "c2": "scheduled", "c3": "scheduled", "s1": "superseded", "s2": "scheduled", "s2b": "superseded",
-		"s3": "scheduled", "e1": "superseded", "e2": "active", "t1": "active",
+		"c0": "superseded", "c1": "active", "c2": "scheduled", "c3": "scheduled", "s1": "superseded", "s2": "superseded", "s2b": "scheduled",
+		"s3": "scheduled", "e1": "superseded", "e2": "active", "t1": "superseded",
+		"x1": "deleted", "x2": "scheduled", "o1": "superseded", "o2": "superseded", "o3": "expired", "d0": "active", "d1": "superseded", "d2": "scheduled", "d3": "scheduled",
 	} {
 		fact, found, err := store.GetFact(ctx, id)
 		if err != nil || !found || fact.Status != want || fact.Sentence != "kept sentence" {
@@ -726,6 +769,269 @@ func TestPlansSurviveAnOwnerMoveAndAnArchive(t *testing.T) {
 	}
 	if got := plan.fact("old-plan"); got.Status != profile.StatusScheduled {
 		t.Fatalf("imported plan = %s", got.Status)
+	}
+}
+
+// guess stores a plan Aura is sure enough of to keep without asking.
+func (p *planRig) guess(value string, from time.Time) profile.Fact {
+	p.t.Helper()
+	var fact profile.Fact
+	for i := range 3 {
+		fact = p.propose(value, value+"-guess"+strconv.Itoa(i), &from)
+	}
+	if fact.Status != profile.StatusScheduled || fact.OwnerVerified {
+		p.t.Fatalf("guessed plan = %+v", fact)
+	}
+	return fact
+}
+
+func emptyPlanRig(t *testing.T) *planRig {
+	t.Helper()
+	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	rig, store := newScopedOpsRig(t, nil, now)
+	return &planRig{t: t, svc: rig.module.Service(), store: store, now: now, start: now.AddDate(0, 1, 0), db: rig.DB}
+}
+
+func TestAPlanThatCannotStartHoldsNothingUp(t *testing.T) {
+	t.Run("its value holds already", func(t *testing.T) {
+		plan := emptyPlanRig(t)
+		october := plan.start.AddDate(0, 2, 0)
+		guess := plan.guess("Bandung", october)
+		august := plan.set("Surabaya", &plan.start, nil)
+		plan.set("Bandung", nil, nil)
+		plan.forget(august.ID)
+		plan.now = october.Add(time.Hour)
+		plan.wantHeld(plan.now, "Bandung")
+		if got := plan.fact(guess.ID); got.Status != profile.StatusSuperseded {
+			t.Fatalf("guess = %s", got.Status)
+		}
+		plan.set("Medan", nil, nil)
+		plan.wantHeld(plan.now, "Medan")
+	})
+	t.Run("a broken row", func(t *testing.T) {
+		plan, _, planned := newPlanRig(t)
+		// No path writes this; it stands in for whatever a row may hold one day.
+		if _, err := plan.db.ExecContext(t.Context(), `UPDATE profile_fact SET category = 'unknown' WHERE id = ?`, planned.ID); err != nil {
+			t.Fatal(err)
+		}
+		later := plan.start.Add(time.Hour)
+		plan.set("Medan", &later, nil)
+		plan.now = later
+		plan.wantHeld(plan.now, "Medan")
+		plan.forget(planned.ID)
+	})
+}
+
+func TestAGuessedPlanIsNotShownAsSettled(t *testing.T) {
+	plan := emptyPlanRig(t)
+	far := plan.now.AddDate(0, 4, 0)
+	guess := plan.guess("Surabaya", far)
+	current := plan.set("Bandung", nil, nil)
+	if _, found, err := plan.store.NextPlan(t.Context(), &current); err != nil || found {
+		t.Fatalf("a guess is announced as the end of a confirmed value (%v)", err)
+	}
+	after := far.AddDate(0, 0, 1)
+	facts, err := plan.svc.QueryFacts(t.Context(), &profile.TemporalQuery{OwnerID: "owner", AsOf: &after, Limit: 10}, plan.now)
+	if err != nil || len(facts) != 1 || facts[0].Value != "Bandung" {
+		t.Fatalf("as of %s = %+v (%v)", after, facts, err)
+	}
+
+	// On its date it becomes a question, and there is time to answer it.
+	plan.now = after
+	plan.wantHeld(plan.now, "Bandung")
+	asked := func(at time.Time) bool {
+		t.Helper()
+		facts, err := plan.store.ListActiveCandidates(t.Context(), "owner", 10, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(facts, func(f profile.Fact) bool { return f.ID == guess.ID && f.ConflictsWithID == current.ID })
+	}
+	if !asked(plan.now.AddDate(0, 0, 50)) {
+		t.Fatal("the question expired before the owner could see it")
+	}
+	if asked(plan.now.AddDate(0, 0, 70)) {
+		t.Fatal("an unanswered question stays forever")
+	}
+}
+
+func TestKeepingAPlanFromOutsideClearsItsMark(t *testing.T) {
+	plan, _, _ := newPlanRig(t)
+	learned := plan.propose("Jakarta", "mail", &plan.start)
+	if _, err := plan.db.ExecContext(t.Context(), `UPDATE profile_fact SET taint_source = 'email' WHERE id = ?`, learned.ID); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := plan.svc.AcceptFact(t.Context(), "owner", learned.ID, plan.now)
+	if err != nil || kept.Status != profile.StatusScheduled || kept.TaintSource != "" {
+		t.Fatalf("kept = %+v (%v)", kept, err)
+	}
+}
+
+func TestUndoNeverPutsTwoValuesInForce(t *testing.T) {
+	plan, current, _ := newPlanRig(t)
+	plan.forget(current.ID)
+	plan.set("Medan", nil, nil)
+	if _, err := plan.store.RestoreDeletedFact(t.Context(), "owner", current.ID, plan.now); err == nil {
+		t.Fatal("undo brought a second value into force")
+	}
+	plan.wantHeld(plan.now, "Medan")
+}
+
+func TestForgettingTheCurrentValueKeepsWhatAPlanRefersTo(t *testing.T) {
+	plan, _, _ := newPlanRig(t)
+	input := &profile.SetFactInput{
+		OwnerID: "owner", Category: "project", Key: "lead", Value: "Aura phase one",
+		Entities: []profile.EntityLinkInput{{Kind: profile.EntityKindProject, Name: "Aura", Role: profile.EntityRoleSubject}},
+	}
+	first, err := plan.svc.SetTemporalFact(t.Context(), input, plan.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.Value, input.ValidFrom = "Aura phase two", &plan.start
+	if _, err := plan.svc.SetTemporalFact(t.Context(), input, plan.now); err != nil {
+		t.Fatal(err)
+	}
+	plan.forget(first.ID)
+	orphans, err := plan.store.ListOrphanedEntityIDs(t.Context(), "owner", []string{first.Entities[0].EntityID})
+	if err != nil || len(orphans) != 0 {
+		t.Fatalf("orphans = %v (%v)", orphans, err)
+	}
+}
+
+func TestOldArchivesGetTheirCurrentValueBack(t *testing.T) {
+	plan := emptyPlanRig(t)
+	now := time.Now().UTC()
+	at := func(days int) *string { v := sqlite.FormatTime(now.AddDate(0, 0, days)); return &v }
+	link := func(id string) *string { return &id }
+	// Bandung now, Surabaya from day 10, Jakarta from day 20, as main wrote it.
+	rows := []profile.ArchiveFact{
+		{ID: "a", FactValue: "Bandung", Status: "superseded", ValidUntil: at(10), SupersededByID: link("b")},
+		{ID: "b", FactValue: "Surabaya", Status: "superseded", ValidFrom: at(10), ValidUntil: at(20), SupersededByID: link("c")},
+		{ID: "c", FactValue: "Jakarta", Status: "active", ValidFrom: at(20)},
+		{ID: "x", FactKey: "office", FactValue: "Ambon", Status: "active", ValidFrom: at(40)},
+		{ID: "y", FactKey: "office", FactValue: "Kupang", Status: "superseded", ValidUntil: at(-4), SupersededByID: link("x")},
+		{ID: "z", FactValue: "Medan", Status: "superseded", ValidUntil: at(-5), SupersededByID: link("a")},
+	}
+	for i := range rows {
+		r := &rows[i]
+		r.OwnerID, r.AgentID, r.Category, r.FactKey, r.ValueDigest = "owner", "main", "identity", cmp.Or(r.FactKey, "city"), profile.ValueDigest(r.FactValue)
+		r.Origin, r.OwnerVerified, r.Confidence, r.ConfidencePolicyVersion = "owner", true, 1, "conf-v1"
+		r.CreatedAt, r.UpdatedAt = *at(-30), *at(-1)
+		if _, err := plan.store.ImportArchiveFact(t.Context(), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range rows {
+		if rows[i].SupersededByID != nil {
+			if err := plan.store.UpdateArchiveFactLinks(t.Context(), "owner", rows[i].ID, nil, rows[i].SupersededByID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	plan.wantHeld(now, "Bandung")
+	plan.wantHeld(now.AddDate(0, 0, 11), "Surabaya")
+	plan.wantHeld(now.AddDate(0, 0, 21), "Jakarta")
+	for _, id := range []string{"y", "z"} {
+		if got := plan.fact(id); got.Status != profile.StatusSuperseded {
+			t.Fatalf("old history %s came back: %s", id, got.Status)
+		}
+	}
+}
+
+// TestNoSequenceLeavesTwoValuesOrAnOverduePlan mixes what the owner does with
+// what Aura learns by itself. It checks what must always hold, not the values.
+func TestNoSequenceLeavesTwoValuesOrAnOverduePlan(t *testing.T) {
+	values := []string{"Bandung", "Surabaya", "Jakarta", "Medan"}
+	keys := []string{"city", "City", "home_city", "home city"}
+	for seed := range uint64(40) {
+		t.Run(strconv.FormatUint(seed, 10), func(t *testing.T) {
+			t.Parallel()
+			rng := rand.New(rand.NewPCG(seed, 11))
+			plan := emptyPlanRig(t)
+			ctx := t.Context()
+			pick := func(where string) string {
+				var id string
+				err := plan.db.QueryRowContext(ctx, `SELECT id FROM profile_fact WHERE `+where+` ORDER BY substr(id, ?) LIMIT 1`, 3+rng.IntN(8)).Scan(&id)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					t.Fatal(err)
+				}
+				return id
+			}
+			for step := range 40 {
+				key, value := keys[rng.IntN(len(keys))], values[rng.IntN(len(values))]
+				var from *time.Time
+				if rng.IntN(2) == 0 {
+					at := plan.now.AddDate(0, 0, 1+rng.IntN(15))
+					from = &at
+				}
+				action := rng.IntN(10)
+				var err error
+				switch action {
+				case 0:
+					plan.now = plan.now.AddDate(0, 0, 1+rng.IntN(12))
+				case 1, 2:
+					_, err = plan.svc.SetTemporalFact(ctx, &profile.SetFactInput{OwnerID: "owner", Category: "identity", Key: key, Value: value, ValidFrom: from}, plan.now)
+				case 3, 4:
+					event := fmt.Sprintf("e%d", step)
+					seedEventForTemporal(t, plan.db, "main/app/"+event, event, plan.now)
+					for i := range 3 {
+						digest := event + strconv.Itoa(i)
+						// A forgotten value may not be learned again.
+						_, _ = plan.svc.ProposeTemporalFact(ctx, &profile.TemporalProposal{
+							OwnerID: "owner", AgentID: "main", Category: "identity", Key: key, Value: value, ValidFrom: from,
+							Evidence: &profile.Evidence{SourceEventID: event, SourceDigest: digest, Provider: "p", Model: "m", ObservedAt: plan.now},
+						}, plan.now)
+					}
+				case 5:
+					if id := pick(`status = 'candidate'`); id != "" {
+						_, err = plan.svc.AcceptFactWithOptions(ctx, "owner", nil, id, true, plan.now)
+					}
+				case 6:
+					if id := pick(`status IN ('active', 'scheduled')`); id != "" {
+						err = plan.svc.DeleteFact(ctx, "owner", id, plan.now)
+					}
+				case 7:
+					if id := pick(`status = 'deleted'`); id != "" {
+						_, _ = plan.store.RestoreDeletedFact(ctx, "owner", id, plan.now)
+					}
+				case 8:
+					if id := pick(`status IN ('active', 'scheduled', 'expired')`); id != "" {
+						_, err = plan.svc.DateFact(ctx, &profile.DateFactInput{OwnerID: "owner", FactID: id, ValidFrom: from, ClearValidFrom: from == nil, Supersede: true}, plan.now)
+					}
+				case 9:
+					_, err = plan.svc.DeduplicateActiveFacts(ctx, "owner", plan.now)
+				}
+				if err != nil {
+					t.Fatalf("step %d action %d: %v", step, action, err)
+				}
+				if err := plan.store.ActivateDue(ctx, plan.now); err != nil {
+					t.Fatal(err)
+				}
+				active, err := plan.svc.ListFacts(ctx, "owner", profile.StatusActive, "", 100)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// The same value under two spellings of a key is the
+				// business of the startup cleanup.
+				seen := map[string]string{}
+				for i := range active {
+					slot, digest := profile.NormalizeKey(active[i].Key), active[i].ValueDigest
+					if other, taken := seen[slot]; (taken && other != digest) || (active[i].ValidFrom != nil && active[i].ValidFrom.After(plan.now)) {
+						t.Fatalf("step %d action %d: %+v", step, action, active)
+					}
+					seen[slot] = digest
+				}
+				waiting, err := plan.svc.ListFacts(ctx, "owner", profile.StatusScheduled, "", 100)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i := range waiting {
+					if !waiting[i].ValidFrom.After(plan.now) {
+						t.Fatalf("step %d action %d: overdue plan %+v", step, action, waiting[i])
+					}
+				}
+			}
+		})
 	}
 }
 

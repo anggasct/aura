@@ -1129,13 +1129,17 @@ func (s *SQLiteStore) QueryTemporalFacts(ctx context.Context, query *TemporalQue
 		asOf = query.AsOf.UTC()
 	}
 	agents := normalizeAgentFilter(query.AllowedAgents)
-	var plans []Fact
+	var gone map[string]bool
 	if hasExplicitAsOf && asOf.After(now) {
-		planned, err := s.ListFactsScoped(ctx, query.OwnerID, agents, StatusScheduled, query.Category, dedupeScanLimit)
+		actives, err := s.ListFactsScoped(ctx, query.OwnerID, agents, StatusActive, query.Category, maxSubjectFacts)
 		if err != nil {
 			return nil, err
 		}
-		plans = planned
+		plans, err := s.ListFactsScoped(ctx, query.OwnerID, agents, StatusScheduled, query.Category, maxSubjectFacts)
+		if err != nil {
+			return nil, err
+		}
+		gone = replacedAt(actives, plans, asOf)
 	}
 	var entityIDs []string
 	if strings.TrimSpace(query.Entity) != "" {
@@ -1235,7 +1239,7 @@ func (s *SQLiteStore) QueryTemporalFacts(ctx context.Context, query *TemporalQue
 		if (hasExplicitAsOf || !query.IncludeHistory) && !fact.ValidAt(asOf) {
 			continue
 		}
-		if replacedAt(&fact, plans, asOf) {
+		if gone[fact.ID] {
 			continue
 		}
 		out = append(out, fact)
@@ -1247,21 +1251,6 @@ func (s *SQLiteStore) QueryTemporalFacts(ctx context.Context, query *TemporalQue
 		return nil, sqlite.Classify(fmt.Errorf("query temporal profile facts: %w", err))
 	}
 	return out, nil
-}
-
-// replacedAt reports whether a plan will have taken over from a fact by then.
-func replacedAt(fact *Fact, plans []Fact, at time.Time) bool {
-	for i := range plans {
-		plan := &plans[i]
-		if plan.ID == fact.ID || plan.Category != fact.Category || plan.NormalizedAgentID() != fact.NormalizedAgentID() ||
-			!sameSubject(plan.Key, fact.Key) || plan.ValidFrom.After(at) {
-			continue
-		}
-		if fact.Status != StatusScheduled || plan.ValidFrom.After(*fact.ValidFrom) {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *SQLiteStore) TimelineFacts(ctx context.Context, query *TimelineQuery) ([]Fact, error) {

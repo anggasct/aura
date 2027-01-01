@@ -38472,6 +38472,10 @@ func (a *appMemoryPageAdapter) factDates(ctx context.Context, fact *profile.Fact
 	switch fact.Status {
 	case profile.StatusScheduled:
 		label, at = "Starts", fact.ValidFrom
+	case profile.StatusCandidate:
+		if fact.ValidFrom != nil && fact.ValidFrom.After(now) {
+			label, at = "Starts", fact.ValidFrom
+		}
 	case profile.StatusActive:
 		if a.profileStore == nil {
 			break
@@ -39607,10 +39611,14 @@ func (a *appMemoryPageAdapter) Search(ctx context.Context, ownerID, query, inGro
 			return appchannel.MemorySearchResponse{}, mapProfileToAppError(err)
 		}
 		for i := range facts {
+			part := facts[i].Value
+			if dates := a.factDates(ctx, &facts[i], now); dates != "" {
+				part += " · " + dates
+			}
 			resp.Facts = append(resp.Facts, appchannel.MemorySearchHit{
 				Kind:  "fact",
 				Title: profile.DisplaySentence(&facts[i]),
-				Part:  facts[i].Value,
+				Part:  part,
 				At:    facts[i].UpdatedAt,
 				Ref:   map[string]any{"fact_id": facts[i].ID, "category": facts[i].Category},
 			})
