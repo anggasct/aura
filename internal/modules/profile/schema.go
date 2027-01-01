@@ -871,6 +871,22 @@ END;
 INSERT INTO profile_fact_fts(profile_fact_fts) VALUES ('rebuild');
 `
 
+const temporaryFactsStepVersion = 194
+
+// A value with an end remembers the one it interrupts and the end that one had.
+const temporaryFactsStepSQL = `
+ALTER TABLE profile_fact ADD COLUMN resumes_id TEXT REFERENCES profile_fact(id) ON DELETE SET NULL;
+ALTER TABLE profile_fact ADD COLUMN resumes_until TEXT;
+
+CREATE INDEX profile_fact_resumes_idx
+    ON profile_fact(resumes_id)
+    WHERE resumes_id IS NOT NULL;
+
+CREATE INDEX profile_fact_ending_idx
+    ON profile_fact(valid_until)
+    WHERE status = 'active' AND resumes_id IS NOT NULL;
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "profile",
@@ -885,6 +901,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: entityKindExpansionStepVersion, SQL: entityKindExpansionStepSQL, DisableForeignKeys: true},
 			{Version: memoryPageStepVersion, SQL: memoryPageStepSQL},
 			{Version: scheduledFactsStepVersion, SQL: scheduledFactsStepSQL, DisableForeignKeys: true},
+			{Version: temporaryFactsStepVersion, SQL: temporaryFactsStepSQL},
 		},
 	}
 }

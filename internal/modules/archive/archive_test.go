@@ -133,7 +133,7 @@ func (p *stubProfilePort) ImportFactWithoutLinks(_ context.Context, rec *archive
 	return true, nil
 }
 
-func (p *stubProfilePort) UpdateFactLinks(_ context.Context, _, _ string, _, _ *string) error {
+func (p *stubProfilePort) UpdateFactLinks(_ context.Context, _, _ string, _, _, _, _ *string) error {
 	return nil
 }
 

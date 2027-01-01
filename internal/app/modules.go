@@ -20519,6 +20519,8 @@ func (a *appArchiveProfileAdapter) ListOwnerFacts(ctx context.Context, ownerID s
 			ConfidencePolicyVersion: r.ConfidencePolicyVersion,
 			ConflictsWithID:         r.ConflictsWithID,
 			SupersededByID:          r.SupersededByID,
+			ResumesID:               r.ResumesID,
+			ResumesUntil:            r.ResumesUntil,
 			ValidFrom:               r.ValidFrom,
 			ValidUntil:              r.ValidUntil,
 			FadedAt:                 r.FadedAt,
@@ -20555,8 +20557,8 @@ func (a *appArchiveProfileAdapter) ImportFactWithoutLinks(ctx context.Context, r
 	})
 }
 
-func (a *appArchiveProfileAdapter) UpdateFactLinks(ctx context.Context, ownerID, factID string, conflictsWithID, supersededByID *string) error {
-	return a.store.UpdateArchiveFactLinks(ctx, ownerID, factID, conflictsWithID, supersededByID)
+func (a *appArchiveProfileAdapter) UpdateFactLinks(ctx context.Context, ownerID, factID string, conflictsWithID, supersededByID, resumesID, resumesUntil *string) error {
+	return a.store.UpdateArchiveFactLinks(ctx, ownerID, factID, conflictsWithID, supersededByID, resumesID, resumesUntil)
 }
 
 func (a *appArchiveProfileAdapter) ListOwnerForgetTombstones(ctx context.Context, ownerID string) ([]archive.ProfileForgetTombstoneRecord, error) {

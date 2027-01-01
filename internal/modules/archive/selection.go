@@ -132,6 +132,10 @@ func (r *exportRecords) selectProfile() {
 		listed[f.ID] = !drop
 		return drop
 	})
+	for i := range r.profileFacts {
+		// What a temporary value interrupts is not true today.
+		r.profileFacts[i].ResumesID, r.profileFacts[i].ResumesUntil = nil, nil
+	}
 	r.profileEvidence = slices.DeleteFunc(r.profileEvidence, func(e ProfileEvidenceRecord) bool {
 		return !listed[e.FactID] || !fromChosen(&e)
 	})

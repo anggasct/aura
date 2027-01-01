@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -1042,6 +1043,10 @@ func (s *SQLiteStore) SoftDeleteFacts(ctx context.Context, factIDs, entityIDs []
 		if err := s.ActivateDue(txCtx, now); err != nil {
 			return err
 		}
+		withdrawn, err := s.withdrawn(txCtx, factIDs)
+		if err != nil {
+			return err
+		}
 		conn := sqlite.Conn(txCtx, s.db)
 		if len(factIDs) > 0 {
 			formattedNow := sqlite.FormatTime(now.UTC())
@@ -1098,7 +1103,7 @@ func (s *SQLiteStore) SoftDeleteFacts(ctx context.Context, factIDs, entityIDs []
 			return err
 		}
 		written = count
-		return nil
+		return s.continueWithdrawn(txCtx, withdrawn, now)
 	})
 	return written, err
 }
@@ -1130,6 +1135,7 @@ func (s *SQLiteStore) QueryTemporalFacts(ctx context.Context, query *TemporalQue
 	}
 	agents := normalizeAgentFilter(query.AllowedAgents)
 	var gone map[string]bool
+	var back map[string]Fact
 	if hasExplicitAsOf && asOf.After(now) {
 		actives, err := s.ListFactsScoped(ctx, query.OwnerID, agents, StatusActive, query.Category, maxSubjectFacts)
 		if err != nil {
@@ -1139,7 +1145,9 @@ func (s *SQLiteStore) QueryTemporalFacts(ctx context.Context, query *TemporalQue
 		if err != nil {
 			return nil, err
 		}
-		gone = replacedAt(actives, plans, asOf)
+		if gone, back, err = s.outlook(ctx, actives, plans, asOf); err != nil {
+			return nil, err
+		}
 	}
 	var entityIDs []string
 	if strings.TrimSpace(query.Entity) != "" {
@@ -1220,9 +1228,15 @@ func (s *SQLiteStore) QueryTemporalFacts(ctx context.Context, query *TemporalQue
 	}
 	if hasExplicitAsOf || !query.IncludeHistory {
 		formatted := sqlite.FormatTime(asOf)
-		sqlQuery.WriteString(` AND (f.valid_from IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_from) <= strftime('%Y-%m-%dT%H:%M:%fZ', ?))`)
+		sqlQuery.WriteString(` AND ((f.valid_from IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_from) <= strftime('%Y-%m-%dT%H:%M:%fZ', ?))`)
 		sqlQuery.WriteString(` AND (f.valid_until IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_until) >= strftime('%Y-%m-%dT%H:%M:%fZ', ?))`)
 		args = append(args, formatted, formatted)
+		if len(back) > 0 {
+			clause, backArgs := agentInClause("f.id", slices.Sorted(maps.Keys(back)))
+			sqlQuery.WriteString(" OR " + clause)
+			args = append(args, backArgs...)
+		}
+		sqlQuery.WriteString(")")
 	}
 	sqlQuery.WriteString(" ORDER BY f.confidence DESC, f.updated_at DESC, f.id ASC")
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, sqlQuery.String(), args...)
@@ -1235,6 +1249,12 @@ func (s *SQLiteStore) QueryTemporalFacts(ctx context.Context, query *TemporalQue
 		fact, err := scanProfileFact(rows)
 		if err != nil {
 			return nil, err
+		}
+		if again, ok := back[fact.ID]; ok {
+			fact.ValidFrom, fact.ValidUntil, fact.SupersededByID = again.ValidFrom, again.ValidUntil, ""
+			if fact.Status == StatusSuperseded {
+				fact.Status = StatusScheduled
+			}
 		}
 		if (hasExplicitAsOf || !query.IncludeHistory) && !fact.ValidAt(asOf) {
 			continue

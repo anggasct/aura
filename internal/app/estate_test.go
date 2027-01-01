@@ -397,6 +397,13 @@ func TestEstateHandsOverAndKeepsWhatTheOwnerAskedAuraToRemember(t *testing.T) {
 	}, now); err != nil {
 		t.Fatalf("SetTemporalFact: %v", err)
 	}
+	stay := time.Date(2099, 4, 5, 0, 0, 0, 0, time.UTC)
+	for _, input := range []profile.SetFactInput{{Value: "Lives in Bandung"}, {Value: "Visits Jakarta", ValidUntil: &stay}} {
+		input.OwnerID, input.Category, input.Key = principal.OwnerID, "identity", "city"
+		if _, err := profMod.Service().SetTemporalFact(ctx, &input, now); err != nil {
+			t.Fatalf("SetTemporalFact: %v", err)
+		}
+	}
 	// The background learner later hears both again in a chat nobody gets.
 	stamp := now.Format(time.RFC3339)
 	estateExec(t, db, `INSERT INTO session (id, owner_id, created_at, updated_at) VALUES ('private-chat', ?, ?, ?)`,
@@ -427,12 +434,12 @@ func TestEstateHandsOverAndKeepsWhatTheOwnerAskedAuraToRemember(t *testing.T) {
 	if err := data.Export(ctx, principal.OwnerID, keep, &bundle); err != nil {
 		t.Fatalf("Export: %v", err)
 	}
-	for _, want := range []string{"ginger tea", "Helix editor"} {
+	for _, want := range []string{"ginger tea", "Helix editor", "Visits Jakarta"} {
 		if !bytes.Contains(bundle.Bytes(), []byte(want)) {
 			t.Errorf("the handover is missing %q", want)
 		}
 	}
-	for _, leak := range []string{"Kakoune", "2099-03-02"} {
+	for _, leak := range []string{"Kakoune", "2099-03-02", "Bandung", "resumes_id"} {
 		if bytes.Contains(bundle.Bytes(), []byte(leak)) {
 			t.Errorf("the handover tells of a plan: %q", leak)
 		}
@@ -440,7 +447,7 @@ func TestEstateHandsOverAndKeepsWhatTheOwnerAskedAuraToRemember(t *testing.T) {
 	if err := data.forgetLearnedFrom(ctx, principal.OwnerID, []string{"private-chat"}); err != nil {
 		t.Fatalf("forgetLearnedFrom: %v", err)
 	}
-	if got := estateCount(t, db, `SELECT COUNT(*) FROM profile_fact`); got != 3 {
-		t.Fatalf("facts left = %d, want 3", got)
+	if got := estateCount(t, db, `SELECT COUNT(*) FROM profile_fact`); got != 5 {
+		t.Fatalf("facts left = %d, want 5", got)
 	}
 }

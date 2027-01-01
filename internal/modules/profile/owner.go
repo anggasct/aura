@@ -138,7 +138,7 @@ func (s *Service) AcceptFactWithOptions(ctx stdcontext.Context, ownerID string, 
 			}
 			if s.store != nil {
 				transitionAt := computeSupersessionTransition(actives[i].ValidFrom, fact.ValidFrom, now)
-				if err := s.store.SupersedeFact(txCtx, actives[i].ID, factID, transitionAt, now); err != nil {
+				if err := s.store.takeOver(txCtx, &actives[i], factID, fact.ValidUntil, transitionAt, now); err != nil {
 					return err
 				}
 			} else {
@@ -203,23 +203,40 @@ func (s *Service) RejectFactScoped(ctx stdcontext.Context, ownerID string, allow
 	if err := s.ownerArgs(ctx, ownerID, factID, now); err != nil {
 		return err
 	}
-	if err := s.ActivateDue(ctx, now); err != nil {
-		return err
+	apply := func(ctx stdcontext.Context) error {
+		if err := s.ActivateDue(ctx, now); err != nil {
+			return err
+		}
+		fact, found, err := s.registry.Get(ctx, factID)
+		if err != nil {
+			return err
+		}
+		if !found || fact.OwnerID != ownerID || !agentInScope(fact.NormalizedAgentID(), allowedAgents) {
+			return fault.New(ErrorCodeProfileNotFound, "fact does not exist")
+		}
+		if fact.Status == StatusDeleted || fact.Status == StatusRejected {
+			return nil
+		}
+		var next resumption
+		if s.store != nil && fact.Status == StatusActive {
+			if next, err = s.store.resumptionOf(ctx, factID); err != nil {
+				return err
+			}
+		}
+		if err := s.registry.SetState(ctx, factID, StatusRejected, fact.ConflictsWithID, fact.Confidence, fact.OwnerVerified, now); err != nil {
+			return err
+		}
+		if s.store != nil {
+			if _, err := s.store.continueAfter(ctx, &fact, next, now, now); err != nil {
+				return err
+			}
+		}
+		return s.recordAction(ctx, ownerID, factID, "reject", &fact, now)
 	}
-	fact, found, err := s.registry.Get(ctx, factID)
-	if err != nil {
-		return err
+	if s.store == nil {
+		return apply(ctx)
 	}
-	if !found || fact.OwnerID != ownerID || !agentInScope(fact.NormalizedAgentID(), allowedAgents) {
-		return fault.New(ErrorCodeProfileNotFound, "fact does not exist")
-	}
-	if fact.Status == StatusDeleted || fact.Status == StatusRejected {
-		return nil
-	}
-	if err := s.registry.SetState(ctx, factID, StatusRejected, fact.ConflictsWithID, fact.Confidence, fact.OwnerVerified, now); err != nil {
-		return err
-	}
-	return s.recordAction(ctx, ownerID, factID, "reject", &fact, now)
+	return sqlite.RunInTx(ctx, s.store.db, apply)
 }
 
 func (s *Service) SetFact(ctx stdcontext.Context, ownerID, category, key, value string, validUntil *time.Time, now time.Time) (Fact, error) {
@@ -405,7 +422,7 @@ func (s *Service) SetTemporalFact(ctx stdcontext.Context, input *SetFactInput, n
 					if actives[j].ID == actives[i].ID {
 						continue
 					}
-					if err := s.supersedeActiveFact(txCtx, &actives[j], actives[i].ID, input.ValidFrom, now); err != nil {
+					if err := s.supersedeActiveFact(txCtx, &actives[j], actives[i].ID, input.ValidFrom, input.ValidUntil, now); err != nil {
 						return err
 					}
 					changed = true
@@ -512,7 +529,12 @@ func (s *Service) SetTemporalFact(ctx stdcontext.Context, input *SetFactInput, n
 			if historical && !shouldHistoricalFactSupersede(&actives[i], input.ValidFrom, input.ValidUntil) {
 				continue
 			}
-			if err := s.supersedeActiveFact(txCtx, &actives[i], created.ID, input.ValidFrom, now); err != nil {
+			if err := s.supersedeActiveFact(txCtx, &actives[i], created.ID, input.ValidFrom, input.ValidUntil, now); err != nil {
+				return err
+			}
+		}
+		if s.store != nil && historical {
+			if _, err := s.store.finish(txCtx, &created, now); err != nil {
 				return err
 			}
 		}
@@ -550,13 +572,13 @@ func (s *Service) SetTemporalFact(ctx stdcontext.Context, input *SetFactInput, n
 	return out, nil
 }
 
-func (s *Service) supersedeActiveFact(ctx stdcontext.Context, oldFact *Fact, newFactID string, newValidFrom *time.Time, now time.Time) error {
+func (s *Service) supersedeActiveFact(ctx stdcontext.Context, oldFact *Fact, newFactID string, newValidFrom, newValidUntil *time.Time, now time.Time) error {
 	if oldFact == nil {
 		return nil
 	}
 	if s.store != nil {
 		transitionAt := computeSupersessionTransition(oldFact.ValidFrom, newValidFrom, now)
-		return s.store.SupersedeFact(ctx, oldFact.ID, newFactID, transitionAt, now)
+		return s.store.takeOver(ctx, oldFact, newFactID, newValidUntil, transitionAt, now)
 	}
 	return s.registry.SetState(ctx, oldFact.ID, StatusSuperseded, newFactID, oldFact.Confidence, oldFact.OwnerVerified, now)
 }
@@ -569,7 +591,7 @@ func (s *Service) promoteExistingTemporal(ctx stdcontext.Context, existing *Fact
 		if actives[i].ID == existing.ID {
 			continue
 		}
-		if err := s.supersedeActiveFact(ctx, &actives[i], existing.ID, validFrom, now); err != nil {
+		if err := s.supersedeActiveFact(ctx, &actives[i], existing.ID, validFrom, validUntil, now); err != nil {
 			return Fact{}, err
 		}
 	}
@@ -690,10 +712,15 @@ func (s *Service) DateFact(ctx stdcontext.Context, input *DateFactInput, now tim
 				if actives[i].ID == fact.ID {
 					continue
 				}
-				if err := s.supersedeActiveFact(txCtx, &actives[i], fact.ID, nextFrom, now); err != nil {
+				if err := s.supersedeActiveFact(txCtx, &actives[i], fact.ID, nextFrom, nextUntil, now); err != nil {
 					return err
 				}
 			}
+		}
+		held := fact.Status == StatusActive
+		next, err := s.store.resumptionOf(txCtx, fact.ID)
+		if err != nil {
+			return err
 		}
 		fact.ValidFrom = nextFrom
 		fact.ValidUntil = nextUntil
@@ -705,6 +732,24 @@ func (s *Service) DateFact(ctx stdcontext.Context, input *DateFactInput, now tim
 		fact.UpdatedAt = now.UTC()
 		if err := s.store.UpdateFact(txCtx, &fact); err != nil {
 			return err
+		}
+		if held && nextStatus != StatusActive {
+			// It no longer holds today: what it interrupted does.
+			at := now
+			if nextStatus == StatusExpired {
+				at = *nextUntil
+			}
+			if err := s.store.setResumption(txCtx, fact.ID, resumption{}); err != nil {
+				return err
+			}
+			if _, err := s.store.continueAfter(txCtx, &fact, next, at, now); err != nil {
+				return err
+			}
+		}
+		if nextStatus == StatusSuperseded && (input.ClearValidUntil || input.ValidUntil != nil) {
+			if err := s.store.redateInterrupted(txCtx, fact.ID, nextUntil); err != nil {
+				return err
+			}
 		}
 		if err := s.recordAction(txCtx, input.OwnerID, fact.ID, "date", &fact, now); err != nil {
 			return err
@@ -747,6 +792,9 @@ func (s *Service) Forget(ctx stdcontext.Context, req *ForgetRequest, now time.Ti
 	}
 	var out ForgetResult
 	err := sqlite.RunInTx(ctx, s.store.db, func(txCtx stdcontext.Context) error {
+		if err := s.store.ActivateDue(txCtx, now); err != nil {
+			return err
+		}
 		preview, err := s.store.ResolveForgetTargets(txCtx, req)
 		if err != nil {
 			return err

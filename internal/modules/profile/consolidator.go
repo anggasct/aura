@@ -792,7 +792,7 @@ func (c *Consolidator) resolveScopeContradictions(ctx context.Context, caller Co
 					return nil
 				}
 				transitionAt := computeSupersessionTransition(curOld.ValidFrom, curNew.ValidFrom, pair.NewerObserved)
-				if err := c.store.SupersedeFact(txCtx, curOld.ID, curNew.ID, transitionAt, now); err != nil {
+				if err := c.store.takeOver(txCtx, &curOld, curNew.ID, curNew.ValidUntil, transitionAt, now); err != nil {
 					return err
 				}
 				needsNewUpdate := false

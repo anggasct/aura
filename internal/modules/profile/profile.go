@@ -160,7 +160,11 @@ func NewService(registry Registry, options ServiceOptions) (*Service, error) {
 	if sm, ok := registry.(semanticFactMatcher); ok {
 		semantic = sm
 	}
-	return &Service{registry: registry, store: store, embedder: embedder, semantic: semantic, minConfidence: options.MinConfidence, scanner: scanner, actions: options.Actions, observer: options.Observer}, nil
+	service := &Service{registry: registry, store: store, embedder: embedder, semantic: semantic, minConfidence: options.MinConfidence, scanner: scanner, actions: options.Actions, observer: options.Observer}
+	if store != nil && options.Observer != nil {
+		store.onEnded = service.observeExpired
+	}
+	return service, nil
 }
 
 func (s *Service) EmbedFactBestEffort(ctx stdcontext.Context, fact *Fact) {

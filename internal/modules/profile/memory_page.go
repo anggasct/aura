@@ -585,14 +585,22 @@ func (s *SQLiteStore) RestoreDeletedFact(ctx context.Context, ownerID, factID st
 			if err != nil {
 				return err
 			}
+			next, err := s.resumptionOf(txCtx, restored.ID)
+			if err != nil {
+				return err
+			}
+			if err := s.setResumption(txCtx, restored.ID, resumption{}); err != nil {
+				return err
+			}
 			for i := range holders {
 				switch {
 				case holders[i].ID == restored.ID:
-				case holders[i].OwnerVerified:
+				case holders[i].OwnerVerified && holders[i].ID != next.factID:
 					taken = true
 				default:
-					// What Aura guessed in the meantime gives way.
-					if err := s.SupersedeFact(txCtx, holders[i].ID, restored.ID, nowUTC, nowUTC); err != nil {
+					// What held again because of the removal gives way, and so
+					// does what Aura guessed in the meantime.
+					if err := s.takeOver(txCtx, &holders[i], restored.ID, restored.ValidUntil, nowUTC, nowUTC); err != nil {
 						return err
 					}
 				}
@@ -651,6 +659,9 @@ func (s *SQLiteStore) SweepExpiredDeletedFacts(ctx context.Context, now time.Tim
 		const batchSize = 250
 		for start := 0; start < len(ids); start += batchSize {
 			batch := ids[start:min(start+batchSize, len(ids))]
+			if err := s.bypass(txCtx, batch); err != nil {
+				return err
+			}
 			placeholders := strings.Repeat("?,", len(batch))
 			placeholders = placeholders[:len(placeholders)-1]
 			args := make([]any, len(batch))
@@ -724,7 +735,8 @@ func (s *SQLiteStore) ListOrphanedEntityIDs(ctx context.Context, ownerID string,
 				FROM profile_fact_entity pfe
 				JOIN profile_fact pf ON pf.id = pfe.fact_id
 				WHERE pf.owner_id = ?
-				  AND pf.status IN ('active', 'scheduled')
+				  AND (pf.status IN ('active', 'scheduled')
+				    OR pf.id IN (SELECT resumes_id FROM profile_fact WHERE status = 'active' AND resumes_id IS NOT NULL))
 				  AND pfe.entity_id IN (`+placeholders+`)
 			`, args...)
 			if err != nil {
@@ -827,7 +839,8 @@ func (s *SQLiteStore) DeleteSingleSourceSessionFacts(ctx context.Context, ownerI
 	}
 	deleted := 0
 	err := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
-		if err := s.ActivateDue(txCtx, time.Now()); err != nil {
+		now := time.Now().UTC()
+		if err := s.ActivateDue(txCtx, now); err != nil {
 			return err
 		}
 		conn := sqlite.Conn(txCtx, s.db)
@@ -884,6 +897,19 @@ func (s *SQLiteStore) DeleteSingleSourceSessionFacts(ctx context.Context, ownerI
 		if len(factIDs) == 0 {
 			return nil
 		}
+		withdrawn, err := s.withdrawn(txCtx, factIDs)
+		if err != nil {
+			return err
+		}
+		if err := s.bypass(txCtx, factIDs); err != nil {
+			return err
+		}
+		next := make([]resumption, len(withdrawn))
+		for i := range withdrawn {
+			if next[i], err = s.resumptionOf(txCtx, withdrawn[i].ID); err != nil {
+				return err
+			}
+		}
 		placeholders := strings.Repeat("?,", len(factIDs))
 		placeholders = placeholders[:len(placeholders)-1]
 		args := make([]any, len(factIDs))
@@ -906,6 +932,11 @@ func (s *SQLiteStore) DeleteSingleSourceSessionFacts(ctx context.Context, ownerI
 		}
 		if n, nErr := res.RowsAffected(); nErr == nil {
 			deleted = int(n)
+		}
+		for i := range withdrawn {
+			if _, err := s.continueAfter(txCtx, &withdrawn[i], next[i], now, now); err != nil {
+				return err
+			}
 		}
 		return nil
 	})

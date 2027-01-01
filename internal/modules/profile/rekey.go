@@ -80,6 +80,13 @@ func (r *Rekeyer) RekeyOwner(ctx context.Context, state *principal.RekeyState, m
 			return sqlite.Classify(err)
 		}
 		if _, err := conn.ExecContext(txCtx,
+			`UPDATE profile_fact SET resumes_id = NULL, resumes_until = NULL
+			 WHERE owner_id = ?1 AND resumes_id IN (SELECT id FROM profile_fact WHERE owner_id = ?2)`,
+			move.To, move.From,
+		); err != nil {
+			return sqlite.Classify(err)
+		}
+		if _, err := conn.ExecContext(txCtx,
 			`UPDATE profile_fact SET conflicts_with_id = NULL
 			 WHERE owner_id = ?1 AND conflicts_with_id IN (SELECT id FROM profile_fact WHERE owner_id = ?2)`,
 			move.From, move.To,
@@ -89,6 +96,13 @@ func (r *Rekeyer) RekeyOwner(ctx context.Context, state *principal.RekeyState, m
 		if _, err := conn.ExecContext(txCtx,
 			`UPDATE profile_fact SET superseded_by_id = NULL
 			 WHERE owner_id = ?1 AND superseded_by_id IN (SELECT id FROM profile_fact WHERE owner_id = ?2)`,
+			move.From, move.To,
+		); err != nil {
+			return sqlite.Classify(err)
+		}
+		if _, err := conn.ExecContext(txCtx,
+			`UPDATE profile_fact SET resumes_id = NULL, resumes_until = NULL
+			 WHERE owner_id = ?1 AND resumes_id IN (SELECT id FROM profile_fact WHERE owner_id = ?2)`,
 			move.From, move.To,
 		); err != nil {
 			return sqlite.Classify(err)

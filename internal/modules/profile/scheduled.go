@@ -1,7 +1,6 @@
 package profile
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -111,12 +110,6 @@ func (s *SQLiteStore) NextPlan(ctx context.Context, fact *Fact) (plan Fact, foun
 	return Fact{}, false, nil
 }
 
-func (s *SQLiteStore) duePlans(ctx context.Context, now time.Time) ([]Fact, error) {
-	return s.selectFacts(ctx, `status = 'scheduled'
-		AND strftime('%Y-%m-%dT%H:%M:%fZ', valid_from) <= strftime('%Y-%m-%dT%H:%M:%fZ', ?)
-		ORDER BY strftime('%Y-%m-%dT%H:%M:%fZ', valid_from), created_at, id`, sqlite.FormatTime(now.UTC()))
-}
-
 func (s *SQLiteStore) selectFacts(ctx context.Context, where string, args ...any) ([]Fact, error) {
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, `SELECT `+selectProfileFactColumns+` FROM profile_fact WHERE `+where, args...)
 	if err != nil {
@@ -137,9 +130,9 @@ func (s *SQLiteStore) selectFacts(ctx context.Context, where string, args ...any
 	return out, nil
 }
 
-// ActivateDue puts every plan whose start has come into force and closes the
-// value it replaces at that start. Every path that reads or changes facts
-// calls it first, so nobody has to wait for a background pass.
+// ActivateDue puts every plan whose start has come into force and closes every
+// temporary value whose end has come. Every path that reads or changes facts calls it
+// first, so nobody has to wait for a background pass.
 func (s *SQLiteStore) ActivateDue(ctx context.Context, now time.Time) error {
 	if s == nil || s.db == nil {
 		return fault.New(ErrorCodeInvalidArgument, "database must not be nil")
@@ -147,29 +140,17 @@ func (s *SQLiteStore) ActivateDue(ctx context.Context, now time.Time) error {
 	if now.IsZero() {
 		return fault.New(ErrorCodeInvalidArgument, "timestamp must not be zero")
 	}
-	due, err := s.duePlans(ctx, now)
+	due, err := s.dueChanges(ctx, now)
 	if err != nil || len(due) == 0 {
 		return err
 	}
+	// settle reads again: another caller may have been here in the meantime.
 	apply := func(ctx context.Context) error {
-		// Read again: another caller may have been here in the meantime.
-		due, err := s.duePlans(ctx, now)
-		if err != nil {
-			return err
+		ended, err := s.settle(ctx, now)
+		if err == nil && len(ended) > 0 && s.onEnded != nil {
+			s.onEnded(ctx, ended, now)
 		}
-		for i := range due {
-			// One plan that cannot be stored must not hold up everything else.
-			err := sqlite.RunInSavepoint(ctx, s.db, func(ctx context.Context) error {
-				return s.activate(ctx, &due[i], now)
-			})
-			if err != nil {
-				if ctx.Err() != nil {
-					return err
-				}
-				s.logActivation(ctx, due[i].ID, err)
-			}
-		}
-		return nil
+		return err
 	}
 	if sqlite.InTx(ctx, s.db) {
 		return sqlite.RunInSavepoint(ctx, s.db, apply)
@@ -187,7 +168,7 @@ func (s *SQLiteStore) activateBeforeRead(ctx context.Context, now time.Time) {
 
 func (s *SQLiteStore) logActivation(ctx context.Context, factID string, err error) {
 	if s.logger != nil {
-		s.logger.WarnContext(ctx, "planned profile fact not put into force", "component", "profile", "fact_id", factID, "error", err)
+		s.logger.WarnContext(ctx, "change of a profile fact not put into force", "component", "profile", "fact_id", factID, "error", err)
 	}
 }
 
@@ -224,11 +205,16 @@ func (s *SQLiteStore) activate(ctx context.Context, plan *Fact, now time.Time) e
 		if actives[i].ValidUntil != nil && actives[i].ValidUntil.Before(end) {
 			end = *actives[i].ValidUntil
 		}
-		if err := s.SupersedeFact(ctx, actives[i].ID, plan.ID, end, now); err != nil {
+		if actives[i].ValidFrom != nil && actives[i].ValidFrom.After(end) {
+			end = *actives[i].ValidFrom
+		}
+		if err := s.takeOver(ctx, &actives[i], plan.ID, plan.ValidUntil, end, now); err != nil {
 			return err
 		}
 	}
-	plan.Status = statusFor(plan.ValidFrom, plan.ValidUntil, now)
+	// A plan that is over by now ends in its turn, so that what it interrupts
+	// continues from the right day.
+	plan.Status = StatusActive
 	return s.UpdateFact(ctx, plan)
 }
 
@@ -381,37 +367,6 @@ func (s *SQLiteStore) findScheduled(ctx context.Context, ownerID, agentID, categ
 		}
 	}
 	return Fact{}, false, nil
-}
-
-// replacedAt works out which of the active and scheduled facts will have given
-// way by a later time, the way ActivateDue will decide it.
-func replacedAt(actives, plans []Fact, at time.Time) map[string]bool {
-	type subject struct{ agent, category, key string }
-	subjectOf := func(f *Fact) subject {
-		return subject{f.NormalizedAgentID(), f.Category, cmp.Or(normalizeFactKey(f.Key), f.Key)}
-	}
-	current := make(map[subject][]*Fact)
-	for i := range actives {
-		current[subjectOf(&actives[i])] = append(current[subjectOf(&actives[i])], &actives[i])
-	}
-	gone := make(map[string]bool)
-	slices.SortStableFunc(plans, func(a, b Fact) int { return a.ValidFrom.Compare(*b.ValidFrom) })
-	for i := range plans {
-		plan := &plans[i]
-		if plan.ValidFrom.After(at) {
-			break
-		}
-		of := subjectOf(plan)
-		if !plan.OwnerVerified && slices.ContainsFunc(current[of], func(f *Fact) bool { return f.OwnerVerified && f.ValidAt(*plan.ValidFrom) }) {
-			gone[plan.ID] = true
-			continue
-		}
-		for _, holder := range current[of] {
-			gone[holder.ID] = true
-		}
-		current[of] = []*Fact{plan}
-	}
-	return gone
 }
 
 // reopenBehind gives the values that were closed early for a plan their place

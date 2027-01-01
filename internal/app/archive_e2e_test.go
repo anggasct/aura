@@ -134,8 +134,12 @@ func TestArchiveE2EAntiResurrectionAndModelIndependentIndexRebuild(t *testing.T)
 	}); err != nil {
 		t.Fatalf("seed fact-older: %v", err)
 	}
-	if err := profStoreA.UpdateArchiveFactLinks(ctx, principal.OwnerID, "fact-older", nil, &supersededTarget); err != nil {
+	if err := profStoreA.UpdateArchiveFactLinks(ctx, principal.OwnerID, "fact-older", nil, &supersededTarget, nil, nil); err != nil {
 		t.Fatalf("link fact-older -> fact-keep: %v", err)
+	}
+	interrupted, interruptedUntil := "fact-older", "2099-01-01T00:00:00Z"
+	if err := profStoreA.UpdateArchiveFactLinks(ctx, principal.OwnerID, "fact-keep", nil, nil, &interrupted, &interruptedUntil); err != nil {
+		t.Fatalf("link fact-keep -> fact-older: %v", err)
 	}
 	if _, err := profStoreA.ImportArchiveFact(ctx, &profile.ArchiveFact{
 		ID: "fact-forget", OwnerID: principal.OwnerID, AgentID: "main",
@@ -317,6 +321,11 @@ func TestArchiveE2EAntiResurrectionAndModelIndependentIndexRebuild(t *testing.T)
 	var restoredSuperseded string
 	if err := dbB.QueryRowContext(ctx, `SELECT COALESCE(superseded_by_id, '') FROM profile_fact WHERE id = 'fact-older'`).Scan(&restoredSuperseded); err != nil || restoredSuperseded != "fact-keep" {
 		t.Fatalf("two-pass profile_fact self-FK lost: got %q err=%v", restoredSuperseded, err)
+	}
+	var resumes, resumesUntil string
+	if err := dbB.QueryRowContext(ctx, `SELECT COALESCE(resumes_id, ''), COALESCE(resumes_until, '') FROM profile_fact WHERE id = 'fact-keep'`).Scan(&resumes, &resumesUntil); err != nil ||
+		resumes != interrupted || resumesUntil != interruptedUntil {
+		t.Fatalf("what a temporary fact interrupts is lost: got %q until %q err=%v", resumes, resumesUntil, err)
 	}
 	if err := dbB.QueryRowContext(ctx, `SELECT COUNT(*) FROM goal_envelope WHERE id = 'genv-1'`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("goal_envelope not restored: count=%d err=%v", count, err)

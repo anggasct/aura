@@ -636,6 +636,7 @@ func acceptDigest(fact *Fact, actives, plans []Fact, entities []EntityLink, supe
 		writeDigestPart(h, ordered[i].ID)
 		writeDigestPart(h, ordered[i].ValueDigest)
 		writeDigestPart(h, strconv.FormatBool(ordered[i].OwnerVerified))
+		writeDigestPart(h, formatExpiryUTC(ordered[i].ValidUntil))
 	}
 	writePlanDigest(h, plans)
 	return hex.EncodeToString(h.Sum(nil))
@@ -656,16 +657,34 @@ func factLine(fact *Fact) string {
 	return fact.ID + ": " + turn.NeutralizeUntrustedMarkers(fact.Key) + " = " + turn.NeutralizeUntrustedMarkers(fact.Value)
 }
 
+// returnsAfter reports whether a value holds again once a new one has ended.
+func returnsAfter(active *Fact, until *time.Time) bool {
+	return until != nil && (active.ValidUntil == nil || active.ValidUntil.After(*until))
+}
+
+// closingLine says whether a new value replaces the current one for good or
+// only until it ends itself.
+func closingLine(active *Fact, until *time.Time) string {
+	if returnsAfter(active, until) {
+		return "Holds again after " + formatExpiryUTC(until) + ": " + factLine(active)
+	}
+	return "Supersedes active fact " + factLine(active)
+}
+
 // planLines says what storing a value does to the dates around it: what stays
 // until it starts, which plans it replaces and which remain.
-func planLines(id, valueDigest string, validFrom *time.Time, actives, plans []Fact, now time.Time) []string {
+func planLines(id, valueDigest string, validFrom, validUntil *time.Time, actives, plans []Fact, now time.Time) []string {
 	var lines []string
 	later := startsLater(validFrom, now)
 	if later {
 		lines = append(lines, "Takes effect on "+formatExpiryUTC(validFrom)+".")
 		ordered := sortedSlotActives(actives)
 		for i := range ordered {
-			lines = append(lines, "Stays in force until then: "+factLine(&ordered[i]))
+			label := "Stays in force until then: "
+			if returnsAfter(&ordered[i], validUntil) {
+				label = "Stays in force until then and holds again after " + formatExpiryUTC(validUntil) + ": "
+			}
+			lines = append(lines, label+factLine(&ordered[i]))
 		}
 	}
 	first := true
@@ -709,11 +728,11 @@ func acceptPreviewLines(fact *Fact, actives, plans []Fact, supersede bool, now t
 			ordered := sortedSlotActives(actives)
 			for i := range ordered {
 				if ordered[i].ID != fact.ID {
-					lines = append(lines, "Supersedes active fact "+factLine(&ordered[i]))
+					lines = append(lines, closingLine(&ordered[i], fact.ValidUntil))
 				}
 			}
 		}
-		lines = append(lines, planLines(fact.ID, fact.ValueDigest, fact.ValidFrom, actives, plans, now)...)
+		lines = append(lines, planLines(fact.ID, fact.ValueDigest, fact.ValidFrom, fact.ValidUntil, actives, plans, now)...)
 	}
 	lines = append(lines, "Accepting marks this fact owner-verified for every owner turn and clears its taint source.")
 	return lines
@@ -1259,6 +1278,7 @@ func setPreviewDigest(req *setRequest, valueDigest string, target *Fact, actives
 		writeDigestPart(h, ordered[i].ID)
 		writeDigestPart(h, ordered[i].ValueDigest)
 		writeDigestPart(h, strconv.FormatBool(ordered[i].OwnerVerified))
+		writeDigestPart(h, formatExpiryUTC(ordered[i].ValidUntil))
 	}
 	writePlanDigest(h, plans)
 	return hex.EncodeToString(h.Sum(nil))
@@ -1287,7 +1307,7 @@ func setPreviewLines(req *setRequest, target *Fact, targetID string, actives, pl
 		if historical && !shouldHistoricalFactSupersede(active, req.validFrom, req.validUntil) {
 			continue
 		}
-		lines = append(lines, "Supersedes active fact "+factLine(active))
+		lines = append(lines, closingLine(active, req.validUntil))
 	}
 	if !historical {
 		digest := ValueDigest(req.value)
@@ -1295,7 +1315,7 @@ func setPreviewLines(req *setRequest, target *Fact, targetID string, actives, pl
 			// Repeating what already holds leaves every plan as it is.
 			digest = ""
 		}
-		lines = append(lines, planLines("", digest, req.validFrom, actives, plans, now)...)
+		lines = append(lines, planLines("", digest, req.validFrom, req.validUntil, actives, plans, now)...)
 	}
 	lines = append(lines, "Approving stores this fact as owner-verified for every owner turn.")
 	return lines
