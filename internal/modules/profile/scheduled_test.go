@@ -542,6 +542,11 @@ func TestPlansAgainstAModel(t *testing.T) {
 				}
 				return pile
 			}
+			// without is the pile once its top value is forgotten or rejected.
+			without := func(pile []entry) []entry {
+				value := pile[len(pile)-1].value
+				return slices.DeleteFunc(slices.Clone(pile), func(e entry) bool { return e.value == value })
+			}
 			drop := func(gone func(*entry) bool) {
 				plans = slices.DeleteFunc(plans, func(e entry) bool { return gone(&e) })
 			}
@@ -588,7 +593,7 @@ func TestPlansAgainstAModel(t *testing.T) {
 				if rng.IntN(2) == 0 {
 					until = day.AddDate(0, 0, 1+rng.IntN(15))
 				}
-				action := rng.IntN(13)
+				action := rng.IntN(14)
 				trail = append(trail, fmt.Sprintf("%s action=%d value=%s day=%s until=%s", plan.now.Format(time.DateOnly), action, value, day.Format(time.DateOnly), until.Format(time.DateOnly)))
 				switch action {
 				case 0, 1:
@@ -616,16 +621,31 @@ func TestPlansAgainstAModel(t *testing.T) {
 				case 5:
 					if fact := active(); fact != nil {
 						plan.forget(fact.ID)
-						// A forgotten value does not come back from below either.
-						gone := covers[len(covers)-1].value
-						covers = slices.DeleteFunc(slices.Clone(covers[:len(covers)-1]), func(e entry) bool { return e.value == gone })
+						covers = without(covers)
 					}
 				case 10:
 					if fact := active(); fact != nil {
 						if err := plan.svc.RejectFact(t.Context(), "owner", fact.ID, plan.now); err != nil {
 							t.Fatal(err)
 						}
-						covers = covers[:len(covers)-1]
+						covers = without(covers)
+					}
+				case 13:
+					// So does forgetting everything and undoing it row by row.
+					result, err := plan.svc.Forget(t.Context(), &profile.ForgetRequest{OwnerID: "owner", Category: "identity", Key: "city"}, plan.now)
+					if err != nil {
+						t.Fatal(err)
+					}
+					ids := slices.Clone(result.FactIDs)
+					rng.Shuffle(len(ids), func(i, j int) { ids[i], ids[j] = ids[j], ids[i] })
+					for _, id := range ids {
+						plan.now = plan.now.Add(time.Second)
+						if plan.fact(id).Status != profile.StatusDeleted {
+							continue // Came back together with another row.
+						}
+						if _, err := store.RestoreDeletedFact(t.Context(), "owner", id, plan.now); err != nil {
+							t.Fatalf("undo: %v after:\n%s", err, strings.Join(trail, "\n"))
+						}
 					}
 				case 11, 12:
 					// Forgetting something and undoing it changes nothing.
@@ -663,9 +683,6 @@ func TestPlansAgainstAModel(t *testing.T) {
 					case 6:
 						plan.forget(waiting[i].ID)
 						plans = slices.Delete(slices.Clone(plans), i, i+1)
-						covers = slices.DeleteFunc(slices.Clone(covers), func(e entry) bool {
-							return e.value == chosen.value && e != covers[len(covers)-1]
-						})
 					case 7:
 						if !chosen.until.IsZero() && !day.Before(chosen.until) {
 							break

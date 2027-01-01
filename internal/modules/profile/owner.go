@@ -127,6 +127,11 @@ func (s *Service) AcceptFactWithOptions(ctx stdcontext.Context, ownerID string, 
 		if err != nil {
 			return err
 		}
+		if s.store != nil {
+			if actives, err = s.store.closeEnded(txCtx, actives, now); err != nil {
+				return err
+			}
+		}
 		for i := range actives {
 			if actives[i].ID != factID && actives[i].OwnerVerified && !supersede {
 				return fault.New(ErrorCodeProfileConflict, "an owner-verified fact already holds this slot")
@@ -217,31 +222,33 @@ func (s *Service) RejectFactScoped(ctx stdcontext.Context, ownerID string, allow
 		if fact.Status == StatusDeleted || fact.Status == StatusRejected {
 			return nil
 		}
-		if s.store != nil && fact.Status == StatusSuperseded {
-			// An old page may still show a value that has continued since.
-			rows, err := s.store.statement(ctx, factID)
+		ids := []string{factID}
+		if s.store != nil {
+			// The same value in other rows is rejected with it.
+			if ids, err = s.store.valueIDs(ctx, ids); err != nil {
+				return err
+			}
+		}
+		var withdrawn []Fact
+		if s.store != nil {
+			if withdrawn, err = s.store.withdrawn(ctx, ids); err != nil {
+				return err
+			}
+		}
+		for _, id := range ids {
+			row, found, err := s.registry.Get(ctx, id)
 			if err != nil {
 				return err
 			}
-			for i := range rows {
-				if rows[i].ID != factID && rows[i].Status == StatusActive {
-					if err := s.RejectFactScoped(ctx, ownerID, allowedAgents, rows[i].ID, now); err != nil {
-						return err
-					}
-				}
+			if !found {
+				continue
 			}
-		}
-		var next resumption
-		if s.store != nil && fact.Status == StatusActive {
-			if next, err = s.store.resumptionOf(ctx, factID); err != nil {
+			if err := s.registry.SetState(ctx, id, StatusRejected, row.ConflictsWithID, row.Confidence, row.OwnerVerified, now); err != nil {
 				return err
 			}
 		}
-		if err := s.registry.SetState(ctx, factID, StatusRejected, fact.ConflictsWithID, fact.Confidence, fact.OwnerVerified, now); err != nil {
-			return err
-		}
 		if s.store != nil {
-			if _, err := s.store.continueAfter(ctx, &fact, next, now, now); err != nil {
+			if err := s.store.continueWithdrawn(ctx, withdrawn, now); err != nil {
 				return err
 			}
 		}
@@ -405,6 +412,11 @@ func (s *Service) SetTemporalFact(ctx stdcontext.Context, input *SetFactInput, n
 		actives, err := s.matchingSlotActivesScoped(txCtx, ownerID, agentID, category, key)
 		if err != nil {
 			return err
+		}
+		if s.store != nil {
+			if actives, err = s.store.closeEnded(txCtx, actives, now); err != nil {
+				return err
+			}
 		}
 		if !historical {
 			for i := range actives {

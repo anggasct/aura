@@ -179,9 +179,13 @@ func (s *SQLiteStore) activate(ctx context.Context, plan *Fact, now time.Time) e
 	}
 	start := *plan.ValidFrom
 	for i := range actives {
-		// Only a restored or imported plan can meet a value that was stated
-		// after its start. The later statement stands.
-		if actives[i].CreatedAt.After(start) {
+		// Only a restored or imported plan can meet a value that was stated,
+		// or planned to start, after its own start. The later one stands.
+		later, err := s.beganAfter(ctx, &actives[i], start)
+		if err != nil {
+			return err
+		}
+		if later {
 			return s.SupersedeFact(ctx, plan.ID, actives[i].ID, start, now)
 		}
 	}
@@ -216,6 +220,19 @@ func (s *SQLiteStore) activate(ctx context.Context, plan *Fact, now time.Time) e
 	// continues from the right day.
 	plan.Status = StatusActive
 	return s.UpdateFact(ctx, plan)
+}
+
+// beganAfter reports whether a value first came into force after the given time.
+// One that only holds again counts from its first stretch.
+func (s *SQLiteStore) beganAfter(ctx context.Context, fact *Fact, at time.Time) (bool, error) {
+	if fact.CreatedAt.After(at) {
+		return true, nil
+	}
+	rows, err := s.statement(ctx, fact.ID)
+	if err != nil {
+		return false, err
+	}
+	return !slices.ContainsFunc(rows, func(f Fact) bool { return f.ValidFrom == nil || !f.ValidFrom.After(at) }), nil
 }
 
 // retireTwin drops a suggestion of exactly the value that is about to hold.

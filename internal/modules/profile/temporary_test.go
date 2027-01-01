@@ -459,6 +459,128 @@ func TestAStayThatIsCalledOff(t *testing.T) {
 			plan.wantHeld(end, "Bandung")
 		}
 	})
+	forgetAll := func(t *testing.T, plan *planRig) {
+		t.Helper()
+		plan.now = plan.now.Add(time.Minute)
+		if _, err := plan.svc.Forget(t.Context(), &profile.ForgetRequest{OwnerID: "owner", Category: "identity", Key: "city"}, plan.now); err != nil {
+			t.Fatal(err)
+		}
+		plan.now = plan.now.Add(time.Minute)
+	}
+	t.Run("everything forgotten, and the replaced value undone first", func(t *testing.T) {
+		plan := emptyPlanRig(t)
+		home := plan.set("Bandung", nil, nil)
+		plan.stay("Jakarta", plan.days(10))
+		plan.now = plan.now.Add(time.Minute)
+		moved := plan.set("Medan", nil, nil)
+		forgetAll(t, plan)
+		if err := undo(plan, home.ID); err != nil {
+			t.Fatal(err)
+		}
+		plan.wantHeld(plan.now)
+		if err := undo(plan, moved.ID); err != nil {
+			t.Fatal(err)
+		}
+		plan.wantHeld(plan.now, "Medan")
+	})
+	t.Run("an old row undone against a newer value", func(t *testing.T) {
+		plan := emptyPlanRig(t)
+		home := plan.set("Bandung", nil, nil)
+		end := plan.days(3)
+		plan.stay("Jakarta", end)
+		plan.now = end.Add(time.Hour)
+		plan.set("Bandung", nil, nil)
+		forgetAll(t, plan)
+		plan.set("Medan", nil, nil)
+		if err := undo(plan, home.ID); err == nil {
+			t.Fatal("undo brought a second value into force")
+		}
+		plan.wantHeld(plan.now, "Medan")
+	})
+	t.Run("everything forgotten after a stay was", func(t *testing.T) {
+		plan := emptyPlanRig(t)
+		home := plan.set("Bandung", nil, nil)
+		trip := plan.stay("Jakarta", plan.days(10))
+		plan.now = plan.now.Add(time.Minute)
+		plan.forget(trip.ID)
+		plan.now = plan.now.Add(time.Minute)
+		facts, err := plan.store.ListActive(t.Context(), "owner", "identity", "city")
+		if err != nil || len(facts) != 1 {
+			t.Fatalf("active = %+v (%v)", facts, err)
+		}
+		over := plan.now
+		if _, err := plan.svc.DateFact(t.Context(), &profile.DateFactInput{OwnerID: "owner", FactID: facts[0].ID, ValidUntil: &over, ClearValidFrom: true}, plan.now); err != nil {
+			t.Fatal(err)
+		}
+		plan.wantHeld(plan.now)
+		forgetAll(t, plan)
+		if err := undo(plan, home.ID); err != nil {
+			t.Fatal(err)
+		}
+		plan.wantHeld(plan.now)
+	})
+	t.Run("everything forgotten, with the same value stated twice", func(t *testing.T) {
+		plan := emptyPlanRig(t)
+		home := plan.set("Bandung", nil, nil)
+		plan.stay("Jakarta", plan.days(20))
+		again := plan.stay("Bandung", plan.days(5))
+		forgetAll(t, plan)
+		for _, id := range []string{home.ID, again.ID} {
+			plan.now = plan.now.Add(time.Minute)
+			if err := undo(plan, id); err != nil {
+				t.Fatal(err)
+			}
+			plan.wantHeld(plan.now, "Bandung")
+		}
+		if got := plan.fact(again.ID); got.Status != profile.StatusActive {
+			t.Fatalf("the later statement came back as %s", got.Status)
+		}
+	})
+	t.Run("a rejected value stays rejected", func(t *testing.T) {
+		plan := emptyPlanRig(t)
+		home := plan.set("Bandung", nil, nil)
+		if err := plan.svc.RejectFact(t.Context(), "owner", home.ID, plan.now); err != nil {
+			t.Fatal(err)
+		}
+		forgetAll(t, plan)
+		if err := undo(plan, home.ID); err != nil {
+			t.Fatal(err)
+		}
+		plan.wantHeld(plan.now)
+		if got := plan.fact(home.ID); got.Status != profile.StatusRejected {
+			t.Fatalf("status = %s", got.Status)
+		}
+	})
+	t.Run("the earlier value undone after the stay has ended", func(t *testing.T) {
+		for _, replaced := range []bool{false, true} {
+			plan := emptyPlanRig(t)
+			home := plan.set("Bandung", nil, nil)
+			end := plan.days(3)
+			plan.stay("Jakarta", end)
+			plan.now = plan.now.Add(time.Minute)
+			plan.forget(home.ID)
+			plan.now = end.Add(time.Hour)
+			plan.wantHeld(plan.now)
+			if replaced {
+				moved := plan.set("Medan", nil, nil)
+				plan.now = plan.now.Add(time.Minute)
+				plan.set("Kupang", nil, nil)
+				plan.forget(moved.ID)
+			}
+			plan.now = plan.now.AddDate(0, 0, 2)
+			if err := undo(plan, home.ID); err != nil {
+				t.Fatal(err)
+			}
+			if replaced {
+				plan.wantHeld(plan.now, "Kupang")
+				continue
+			}
+			plan.wantHeld(plan.now, "Bandung")
+			if got := plan.history(); got[len(got)-1] != "Bandung active from 2026-07-04" {
+				t.Fatalf("history = %q", got)
+			}
+		}
+	})
 	t.Run("everything about it forgotten", func(t *testing.T) {
 		plan, _, end := rig(t)
 		if _, err := plan.svc.Forget(t.Context(), &profile.ForgetRequest{OwnerID: "owner", Category: "identity", Key: "city"}, plan.now); err != nil {
@@ -530,6 +652,134 @@ func TestForgettingAValueThatHasComeBackForgetsAllOfIt(t *testing.T) {
 		}
 		plan.wantHeld(plan.now)
 	})
+}
+
+func TestUndoOfAnEarlierPlanKeepsALaterOne(t *testing.T) {
+	plan := emptyPlanRig(t)
+	plan.set("Bandung", nil, nil)
+	august, september := plan.days(31), plan.days(62)
+	early := plan.set("Surabaya", &august, nil)
+	plan.set("Medan", &september, nil)
+	plan.now = plan.days(20)
+	plan.forget(early.ID)
+	plan.now = september.Add(time.Hour)
+	plan.wantHeld(plan.now, "Medan")
+	if _, err := plan.store.RestoreDeletedFact(t.Context(), "owner", early.ID, plan.now); err == nil {
+		t.Fatal("an earlier plan took over from a later one")
+	}
+	plan.wantHeld(plan.now, "Medan")
+}
+
+func TestUndoOfAPlanWinsOverAValueThatOnlyCameBack(t *testing.T) {
+	plan := emptyPlanRig(t)
+	plan.set("Bandung", nil, nil)
+	start := plan.days(5)
+	moved := plan.set("Surabaya", &start, nil)
+	plan.stay("Jakarta", plan.days(8))
+	plan.now = plan.days(4)
+	plan.forget(moved.ID)
+	plan.now = plan.days(5)
+	plan.wantHeld(plan.now, "Bandung")
+	if _, err := plan.store.RestoreDeletedFact(t.Context(), "owner", moved.ID, plan.now); err != nil {
+		t.Fatal(err)
+	}
+	plan.wantHeld(plan.now, "Surabaya")
+}
+
+func TestACleanupRemovesOnlyWhatItPicked(t *testing.T) {
+	plan := emptyPlanRig(t)
+	home := plan.set("Bandung", nil, nil)
+	end := plan.days(3)
+	plan.stay("Jakarta", end)
+	plan.now = end.Add(time.Hour)
+	plan.wantHeld(plan.now, "Bandung")
+	if _, err := plan.store.SoftDeleteFacts(t.Context(), []string{home.ID}, nil, nil, plan.now); err != nil {
+		t.Fatal(err)
+	}
+	plan.wantHeld(plan.now, "Bandung")
+}
+
+func TestTheSameValueBelowIsForgottenWithTheOneThatHolds(t *testing.T) {
+	rig := func(t *testing.T) (*planRig, profile.Fact, time.Time) {
+		t.Helper()
+		plan := emptyPlanRig(t)
+		plan.set("Bandung", nil, nil)
+		end := plan.days(20)
+		plan.stay("Jakarta", end)
+		again := plan.stay("Bandung", plan.days(5))
+		plan.now = plan.now.Add(time.Minute)
+		return plan, again, end
+	}
+	t.Run("forgotten, and undone", func(t *testing.T) {
+		plan, again, end := rig(t)
+		plan.forget(again.ID)
+		plan.wantHeld(plan.now, "Jakarta")
+		plan.now = plan.now.Add(time.Minute)
+		if _, err := plan.store.RestoreDeletedFact(t.Context(), "owner", again.ID, plan.now); err != nil {
+			t.Fatal(err)
+		}
+		plan.wantHeld(plan.now, "Bandung")
+		plan.wantHeld(plan.days(6), "Jakarta")
+		plan.wantHeld(end, "Bandung")
+	})
+	t.Run("forgotten", func(t *testing.T) {
+		plan, again, end := rig(t)
+		plan.forget(again.ID)
+		plan.wantHeld(end)
+	})
+	t.Run("rejected", func(t *testing.T) {
+		plan, again, end := rig(t)
+		if err := plan.svc.RejectFact(t.Context(), "owner", again.ID, plan.now); err != nil {
+			t.Fatal(err)
+		}
+		plan.wantHeld(plan.now, "Jakarta")
+		plan.wantHeld(end)
+	})
+	t.Run("an undo leaves what was forgotten before", func(t *testing.T) {
+		plan := emptyPlanRig(t)
+		home := plan.set("Bandung", nil, nil)
+		end := plan.days(20)
+		plan.stay("Jakarta", end)
+		again := plan.stay("Bandung", plan.days(5))
+		for _, id := range []string{home.ID, again.ID} {
+			plan.now = plan.now.Add(time.Minute)
+			plan.forget(id)
+		}
+		plan.now = plan.now.Add(time.Minute)
+		if _, err := plan.store.RestoreDeletedFact(t.Context(), "owner", again.ID, plan.now); err != nil {
+			t.Fatal(err)
+		}
+		plan.wantHeld(plan.now, "Bandung")
+		plan.wantHeld(end)
+	})
+	t.Run("but not with a plan", func(t *testing.T) {
+		plan := emptyPlanRig(t)
+		plan.set("Bandung", nil, nil)
+		end := plan.days(5)
+		plan.stay("Jakarta", end)
+		back := plan.set("Bandung", &end, nil)
+		plan.now = plan.now.Add(time.Minute)
+		plan.forget(back.ID)
+		plan.wantHeld(end, "Bandung")
+	})
+}
+
+func TestAnEndedValueDoesNotStandInForItsSuccessor(t *testing.T) {
+	plan := emptyPlanRig(t)
+	end, later := plan.days(3), plan.days(20)
+	plan.set("Bandung", nil, &end)
+	plan.set("Bandung", &later, nil)
+	plan.now = plan.days(5)
+	plan.wantHeld(plan.now)
+	plan.set("Bandung", nil, nil)
+	plan.wantPlanned()
+	want := []string{"Bandung expired until 2026-07-04", "Bandung active"}
+	got := slices.DeleteFunc(plan.history(), func(line string) bool { return strings.Contains(line, "superseded") })
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("history = %q, want %q", got, want)
+	}
 }
 
 func TestAPastStayOnlyCoversItsOwnDays(t *testing.T) {

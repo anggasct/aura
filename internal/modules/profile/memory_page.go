@@ -538,7 +538,11 @@ func (s *SQLiteStore) RestoreDeletedFact(ctx context.Context, ownerID, factID st
 		if nowUTC.Sub(fact.UpdatedAt.UTC()) > ForgetUndoWindow {
 			return fault.New(ErrorCodeProfileConflict, "undo window has expired")
 		}
-		if err := s.undoStatement(txCtx, &fact, nowUTC); err != nil {
+		before, err := s.statusBeforeRemoval(txCtx, &fact)
+		if err != nil {
+			return err
+		}
+		if err := s.undoRemoval(txCtx, &fact, nowUTC); err != nil {
 			return err
 		}
 		conn := sqlite.Conn(txCtx, s.db)
@@ -562,13 +566,14 @@ func (s *SQLiteStore) RestoreDeletedFact(ctx context.Context, ownerID, factID st
 			return err
 		}
 		for i := range rows {
-			if rows[i].ID == factID || rows[i].Status == StatusActive || rows[i].Status == StatusScheduled {
+			if rows[i].ID == factID {
 				restored = rows[i]
 			}
 		}
-		before, err := s.statusBeforeRemoval(txCtx, &fact)
-		if err != nil {
-			return err
+		for i := range rows {
+			if rows[i].Status == StatusActive || rows[i].Status == StatusScheduled {
+				restored = rows[i]
+			}
 		}
 		taken := restored.Status == StatusSuperseded && before != StatusSuperseded
 		if restored.Status == StatusActive {
@@ -581,19 +586,13 @@ func (s *SQLiteStore) RestoreDeletedFact(ctx context.Context, ownerID, factID st
 				if holder.ID == restored.ID {
 					continue
 				}
-				gone, err := s.giveWay(txCtx, holder, &restored, nowUTC)
-				if err != nil {
-					return err
-				}
-				switch {
-				case gone:
-				case holder.OwnerVerified:
+				if holder.OwnerVerified {
 					taken = true
-				default:
-					// So does what Aura guessed in the meantime.
-					if err := s.takeOver(txCtx, holder, restored.ID, restored.ValidUntil, nowUTC, nowUTC); err != nil {
-						return err
-					}
+					continue
+				}
+				// What Aura guessed in the meantime gives way.
+				if err := s.takeOver(txCtx, holder, restored.ID, restored.ValidUntil, nowUTC, nowUTC); err != nil {
+					return err
 				}
 			}
 		}

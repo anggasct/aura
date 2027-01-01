@@ -1043,9 +1043,13 @@ func (s *SQLiteStore) SoftDeleteFacts(ctx context.Context, factIDs, entityIDs []
 		if err := s.ActivateDue(txCtx, now); err != nil {
 			return err
 		}
-		factIDs, err := s.statementIDs(txCtx, factIDs)
-		if err != nil {
-			return err
+		if len(tombstones) > 0 {
+			// The owner means the value, not one stretch of it. A cleanup
+			// without a request of its own removes only what it picked.
+			var err error
+			if factIDs, err = s.valueIDs(txCtx, factIDs); err != nil {
+				return err
+			}
 		}
 		withdrawn, err := s.withdrawn(txCtx, factIDs)
 		if err != nil {
@@ -1064,7 +1068,8 @@ func (s *SQLiteStore) SoftDeleteFacts(ctx context.Context, factIDs, entityIDs []
 				idArgs = append(idArgs, id)
 			}
 			if _, err := conn.ExecContext(txCtx,
-				`UPDATE profile_fact SET status = ?, updated_at = ? WHERE id IN (`+placeholders+`)`,
+				`UPDATE profile_fact SET forgotten_status = CASE WHEN status = 'deleted' THEN forgotten_status ELSE status END,
+					status = ?, updated_at = ? WHERE id IN (`+placeholders+`)`,
 				updateArgs...,
 			); err != nil {
 				return sqlite.Classify(fmt.Errorf("soft delete profile facts: %w", err))

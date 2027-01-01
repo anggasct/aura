@@ -119,51 +119,59 @@ const sameStatement = `FROM profile_fact f JOIN profile_fact o
 		AND o.fact_key = f.fact_key AND o.value_digest = f.value_digest AND o.created_at = f.created_at
 	WHERE f.id = ?`
 
-// statementIDs widens a list of rows to everything stated together with them.
-func (s *SQLiteStore) statementIDs(ctx context.Context, factIDs []string) ([]string, error) {
+// valueIDs widens a list of rows to all that the owner means by them: every
+// row of the same statement and, unless a row is only a plan, the same value
+// where it waits below to hold again.
+func (s *SQLiteStore) valueIDs(ctx context.Context, factIDs []string) ([]string, error) {
 	out := slices.Clone(factIDs)
 	seen := make(map[string]bool, len(factIDs))
 	for _, id := range factIDs {
 		seen[id] = true
 	}
 	for _, id := range factIDs {
-		more, err := s.statement(ctx, id)
+		rows, err := s.valueRows(ctx, id)
 		if err != nil {
 			return nil, err
 		}
-		for i := range more {
-			if more[i].Status != StatusDeleted && !seen[more[i].ID] {
-				seen[more[i].ID] = true
-				out = append(out, more[i].ID)
+		for i := range rows {
+			if rows[i].Status != StatusDeleted && !seen[rows[i].ID] {
+				seen[rows[i].ID] = true
+				out = append(out, rows[i].ID)
 			}
 		}
 	}
 	return out, nil
 }
 
-func (s *SQLiteStore) statement(ctx context.Context, factID string) ([]Fact, error) {
-	return s.selectFacts(ctx, `id IN (SELECT o.id `+sameStatement+`) ORDER BY valid_from, id`, factID)
+func (s *SQLiteStore) valueRows(ctx context.Context, factID string) ([]Fact, error) {
+	rows, err := s.statement(ctx, factID)
+	if err != nil || len(rows) == 0 {
+		return rows, err
+	}
+	// A plan has no link yet, so nothing waits below it.
+	digest, seen := rows[0].ValueDigest, make(map[string]bool)
+	for i := range rows {
+		next, err := s.resumptionOf(ctx, rows[i].ID)
+		for err == nil && next.factID != "" && !seen[next.factID] {
+			seen[next.factID] = true
+			var below []Fact
+			if below, err = s.statement(ctx, next.factID); err != nil {
+				return nil, err
+			}
+			if len(below) > 0 && below[0].ValueDigest == digest {
+				rows = append(rows, below...)
+			}
+			next, err = s.resumptionOf(ctx, next.factID)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return rows, nil
 }
 
-// forgottenSince reports whether the owner has forgotten a value after it was
-// interrupted, or has rejected it in the time it held again.
-func (s *SQLiteStore) forgottenSince(ctx context.Context, fact *Fact) (bool, error) {
-	rows, err := s.statement(ctx, fact.ID)
-	if err != nil {
-		return false, err
-	}
-	if slices.ContainsFunc(rows, func(f Fact) bool { return f.Status == StatusRejected }) {
-		return true, nil
-	}
-	links, err := s.ListFactEntities(ctx, fact.ID)
-	if err != nil {
-		return false, err
-	}
-	names := make([]string, 0, len(links))
-	for i := range links {
-		names = append(names, links[i].CanonicalName)
-	}
-	return s.IsTombstoned(ctx, fact.OwnerID, fact.AgentID, fact.Category, fact.Key, fact.Value, fact.ValueDigest, names, fact.UpdatedAt)
+func (s *SQLiteStore) statement(ctx context.Context, factID string) ([]Fact, error) {
+	return s.selectFacts(ctx, `id IN (SELECT o.id `+sameStatement+`) ORDER BY valid_from, id`, factID)
 }
 
 // continueAfter lets the value that ended had interrupted hold again. It
@@ -195,13 +203,7 @@ func (s *SQLiteStore) findContinuation(ctx context.Context, next resumption, at 
 			return Fact{}, nil, false, err
 		}
 		if fact.Status == StatusSuperseded && !isHistoricalInterval(next.until, at) && !slices.Contains(removed, fact.ID) {
-			forgotten, err := s.forgottenSince(ctx, &fact)
-			if err != nil {
-				return Fact{}, nil, false, err
-			}
-			if !forgotten {
-				return fact, next.until, true, nil
-			}
+			return fact, next.until, true, nil
 		}
 		if next, err = s.resumptionOf(ctx, fact.ID); err != nil {
 			return Fact{}, nil, false, err
@@ -217,7 +219,7 @@ func (s *SQLiteStore) returning(ctx context.Context, facts []Fact, at time.Time)
 	for i := range facts {
 		ids = append(ids, facts[i].ID)
 	}
-	removed, err := s.statementIDs(ctx, ids)
+	removed, err := s.valueIDs(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -283,19 +285,39 @@ func (s *SQLiteStore) continueFact(ctx context.Context, fact *Fact, until *time.
 	return id, nil
 }
 
-// finish closes a value whose end has come.
+// finish closes a value whose end has come. If nothing can continue, because
+// the earlier value is forgotten for now, it keeps its link for an undo.
 func (s *SQLiteStore) finish(ctx context.Context, fact *Fact, now time.Time) (string, error) {
 	next, err := s.resumptionOf(ctx, fact.ID)
 	if err != nil {
 		return "", err
 	}
 	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
-		`UPDATE profile_fact SET status = 'expired', updated_at = ?, resumes_id = NULL, resumes_until = NULL WHERE id = ?`,
-		sqlite.FormatTime(now.UTC()), fact.ID,
+		`UPDATE profile_fact SET status = 'expired', updated_at = ? WHERE id = ?`, sqlite.FormatTime(now.UTC()), fact.ID,
 	); err != nil {
 		return "", sqlite.Classify(fmt.Errorf("expire profile fact: %w", err))
 	}
-	return s.continueAfter(ctx, fact, next, *fact.ValidUntil, now)
+	id, err := s.continueAfter(ctx, fact, next, *fact.ValidUntil, now)
+	if err != nil || id == "" {
+		return "", err
+	}
+	return id, s.setResumption(ctx, fact.ID, resumption{})
+}
+
+// closeEnded expires the values among the given ones that are over, and returns
+// the others. Until the sweep comes, reads skip them by date alone.
+func (s *SQLiteStore) closeEnded(ctx context.Context, actives []Fact, now time.Time) ([]Fact, error) {
+	holding := make([]Fact, 0, len(actives))
+	for i := range actives {
+		if !isHistoricalInterval(actives[i].ValidUntil, now) {
+			holding = append(holding, actives[i])
+			continue
+		}
+		if _, err := s.finish(ctx, &actives[i], now); err != nil {
+			return nil, err
+		}
+	}
+	return holding, nil
 }
 
 // withdrawn lists the values among the given ones that hold now and interrupt
@@ -330,28 +352,28 @@ func (s *SQLiteStore) continueWithdrawn(ctx context.Context, facts []Fact, now t
 }
 
 // giveWay closes a value that held again only because a stay was forgotten,
-// now that the stay is back. It reports whether the holder was such a value.
-func (s *SQLiteStore) giveWay(ctx context.Context, holder, stay *Fact, now time.Time) (bool, error) {
+// now that the stay is back.
+func (s *SQLiteStore) giveWay(ctx context.Context, holder, stay *Fact, now time.Time) error {
 	seen := make(map[string]bool)
 	next, err := s.resumptionOf(ctx, stay.ID)
 	for err == nil && next.factID != "" && !seen[next.factID] {
 		seen[next.factID] = true
 		rows, err := s.statement(ctx, next.factID)
 		if err != nil {
-			return false, err
+			return err
 		}
 		if slices.ContainsFunc(rows, func(f Fact) bool { return f.ID == holder.ID }) {
 			// The owner may have given it another end in the meantime.
 			if _, err := s.redateInterrupted(ctx, next.factID, holder.ValidUntil); err != nil {
-				return false, err
+				return err
 			}
-			return true, s.SupersedeFact(ctx, holder.ID, stay.ID, now, now)
+			return s.SupersedeFact(ctx, holder.ID, stay.ID, now, now)
 		}
 		if next, err = s.resumptionOf(ctx, next.factID); err != nil {
-			return false, err
+			return err
 		}
 	}
-	return false, err
+	return err
 }
 
 // bypass prepares rows for removal: whoever would continue one of them
@@ -376,7 +398,7 @@ func (s *SQLiteStore) bypass(ctx context.Context, factIDs []string) error {
 // end, and reports whether anything still waits to continue it.
 func (s *SQLiteStore) redateInterrupted(ctx context.Context, factID string, until *time.Time) (bool, error) {
 	result, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
-		`UPDATE profile_fact SET resumes_until = ? WHERE resumes_id = ?`, nullProfileTime(until), factID)
+		`UPDATE profile_fact SET resumes_until = ? WHERE resumes_id IN (SELECT o.id `+sameStatement+`)`, nullProfileTime(until), factID)
 	if err != nil {
 		return false, sqlite.Classify(fmt.Errorf("record the end of an interrupted profile fact: %w", err))
 	}
@@ -384,15 +406,20 @@ func (s *SQLiteStore) redateInterrupted(ctx context.Context, factID string, unti
 	return n > 0, err
 }
 
-// undoStatement brings back the rows that were forgotten together with one.
+// undoRemoval brings back the rows that were forgotten together with one.
 // What held then holds again, and the rest returns to history.
-func (s *SQLiteStore) undoStatement(ctx context.Context, fact *Fact, now time.Time) error {
-	rows, err := s.statement(ctx, fact.ID)
+func (s *SQLiteStore) undoRemoval(ctx context.Context, fact *Fact, now time.Time) error {
+	rows, err := s.valueRows(ctx, fact.ID)
 	if err != nil {
 		return err
 	}
+	seen := make(map[string]bool, len(rows))
 	for i := range rows {
 		row := &rows[i]
+		if seen[row.ID] {
+			continue
+		}
+		seen[row.ID] = true
 		if row.ID == fact.ID || row.Status != StatusDeleted || !row.UpdatedAt.Equal(fact.UpdatedAt) {
 			continue
 		}
@@ -403,27 +430,46 @@ func (s *SQLiteStore) undoStatement(ctx context.Context, fact *Fact, now time.Ti
 	return s.restoreRow(ctx, fact, now)
 }
 
-// statusBeforeRemoval works out what a forgotten row was. Closed rows end
-// before they are forgotten, and plans start afterwards.
+func (s *SQLiteStore) forgottenStatus(ctx context.Context, factID string) (string, error) {
+	var status sql.NullString
+	err := sqlite.Conn(ctx, s.db).QueryRowContext(ctx, `SELECT forgotten_status FROM profile_fact WHERE id = ?`, factID).Scan(&status)
+	if err != nil {
+		return "", sqlite.Classify(fmt.Errorf("read what a forgotten profile fact was: %w", err))
+	}
+	return status.String, nil
+}
+
+// statusBeforeRemoval tells what a forgotten row becomes again. A guess comes
+// back as a question.
 func (s *SQLiteStore) statusBeforeRemoval(ctx context.Context, fact *Fact) (string, error) {
+	status, err := s.forgottenStatus(ctx, fact.ID)
+	if err != nil {
+		return "", err
+	}
+	if status == "" {
+		status = likelyStatus(fact)
+	}
+	if !fact.OwnerVerified && (status == StatusActive || status == StatusScheduled) {
+		status = StatusCandidate
+	}
+	return status, nil
+}
+
+// likelyStatus works it out for rows that were forgotten before the status was
+// kept. Closed rows end before they are forgotten, and plans start afterwards.
+func likelyStatus(fact *Fact) string {
 	switch {
 	case fact.ValidFrom != nil && fact.ValidUntil != nil && !fact.ValidFrom.Before(*fact.ValidUntil):
-		return StatusSuperseded, nil // A plan that was replaced before it started.
+		return StatusSuperseded // A plan that was replaced before it started.
 	case isHistoricalInterval(fact.ValidUntil, fact.UpdatedAt):
 		if fact.SupersededByID != "" {
-			return StatusSuperseded, nil
+			return StatusSuperseded
 		}
-		waiting, err := s.selectFacts(ctx, `resumes_id = ?`, fact.ID)
-		if err != nil || len(waiting) > 0 {
-			return StatusSuperseded, err
-		}
-		return StatusExpired, nil
-	case !fact.OwnerVerified:
-		return StatusCandidate, nil
+		return StatusExpired
 	case startsLater(fact.ValidFrom, fact.UpdatedAt):
-		return StatusScheduled, nil
+		return StatusScheduled
 	default:
-		return StatusActive, nil
+		return StatusActive
 	}
 }
 
@@ -432,8 +478,19 @@ func (s *SQLiteStore) restoreRow(ctx context.Context, fact *Fact, now time.Time)
 	if err != nil {
 		return err
 	}
+	if status == StatusActive {
+		holders, err := s.slotFacts(ctx, fact.OwnerID, fact.AgentID, fact.Category, fact.Key, StatusActive)
+		if err != nil {
+			return err
+		}
+		for i := range holders {
+			if err := s.giveWay(ctx, &holders[i], fact, now); err != nil {
+				return err
+			}
+		}
+	}
 	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx,
-		`UPDATE profile_fact SET status = ?, updated_at = ? WHERE id = ?`, status, sqlite.FormatTime(now.UTC()), fact.ID,
+		`UPDATE profile_fact SET status = ?, forgotten_status = NULL, updated_at = ? WHERE id = ?`, status, sqlite.FormatTime(now.UTC()), fact.ID,
 	); err != nil {
 		if isUniqueConstraint(err) {
 			return fault.New(ErrorCodeProfileConflict, "a live fact with the same value already exists")
@@ -444,13 +501,44 @@ func (s *SQLiteStore) restoreRow(ctx context.Context, fact *Fact, now time.Time)
 }
 
 // continueRestored lets a value that came back as history hold again if the
-// stay that interrupted it is still forgotten.
+// stay that interrupted it was forgotten while it ran, or has ended since. The
+// fact is as it was while forgotten: a stay that went before it did was settled
+// at the time.
 func (s *SQLiteStore) continueRestored(ctx context.Context, fact *Fact, now time.Time) error {
-	stays, err := s.selectFacts(ctx, `status = 'deleted' AND resumes_id IN (SELECT o.id `+sameStatement+`)`, fact.ID)
-	if err != nil {
-		return err
+	var stays []Fact
+	for _, status := range []string{StatusDeleted, StatusExpired} {
+		rows, err := s.slotFacts(ctx, fact.OwnerID, fact.AgentID, fact.Category, fact.Key, status)
+		if err != nil {
+			return err
+		}
+		stays = append(stays, rows...)
 	}
-	return s.continueWithdrawn(ctx, stays, now)
+	for i := range stays {
+		if stays[i].UpdatedAt.Before(fact.UpdatedAt) {
+			continue
+		}
+		if stays[i].Status == StatusDeleted {
+			was, err := s.forgottenStatus(ctx, stays[i].ID)
+			if err != nil {
+				return err
+			}
+			if was != StatusActive {
+				continue
+			}
+		}
+		at := now
+		if isHistoricalInterval(stays[i].ValidUntil, now) {
+			at = *stays[i].ValidUntil
+		}
+		next, err := s.resumptionOf(ctx, stays[i].ID)
+		if err != nil {
+			return err
+		}
+		if _, err := s.continueAfter(ctx, &stays[i], next, at, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // change is a moment at which something else comes into force.
@@ -692,15 +780,8 @@ func (s *SQLiteStore) holderAfter(ctx context.Context, over *holder, at time.Tim
 		}
 		// A value closed before the outlook began may have been rejected or
 		// forgotten since. One that it closes itself cannot have been.
-		may := !isHistoricalInterval(until, at)
-		if may && next.stored && next.fact.Status != StatusActive {
-			forgotten, err := s.forgottenSince(ctx, &next.fact)
-			if err != nil {
-				return holder{}, false, err
-			}
-			may = next.fact.Status == StatusSuperseded && !forgotten
-		}
-		if may {
+		closed := next.stored && next.fact.Status != StatusActive
+		if !isHistoricalInterval(until, at) && (!closed || next.fact.Status == StatusSuperseded) {
 			again = *next
 			again.fact.Status, again.fact.SupersededByID = StatusActive, ""
 			again.fact.ValidFrom, again.fact.ValidUntil = &at, until
