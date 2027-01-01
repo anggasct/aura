@@ -112,6 +112,28 @@ func (s *SQLiteStore) replaceForGood(ctx context.Context, fact *Fact) error {
 	return nil
 }
 
+// saidAgain keeps a stay that is forgotten for now from overriding a value that
+// the owner has said again since. What lies below that value stays as it is.
+func (s *SQLiteStore) saidAgain(ctx context.Context, fact *Fact) error {
+	forgotten, err := s.slotFacts(ctx, fact.OwnerID, fact.AgentID, fact.Category, fact.Key, StatusDeleted)
+	if err != nil {
+		return err
+	}
+	for i := range forgotten {
+		_, above, err := s.waitsBelow(ctx, &forgotten[i], fact)
+		if err != nil {
+			return err
+		}
+		if !above {
+			continue
+		}
+		if err := s.setResumption(ctx, forgotten[i].ID, resumption{}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // sameStatement selects, as o, every row that came from one statement of the
 // owner: the value as first stated and its continuations.
 const sameStatement = `FROM profile_fact f JOIN profile_fact o

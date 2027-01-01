@@ -588,7 +588,7 @@ func TestPlansAgainstAModel(t *testing.T) {
 				if rng.IntN(2) == 0 {
 					until = day.AddDate(0, 0, 1+rng.IntN(15))
 				}
-				action := rng.IntN(15)
+				action := rng.IntN(17)
 				trail = append(trail, fmt.Sprintf("%s action=%d value=%s day=%s until=%s", plan.now.Format(time.DateOnly), action, value, day.Format(time.DateOnly), until.Format(time.DateOnly)))
 				switch action {
 				case 0, 1:
@@ -642,6 +642,23 @@ func TestPlansAgainstAModel(t *testing.T) {
 							t.Fatalf("undo: %v after:\n%s", err, strings.Join(trail, "\n"))
 						}
 					}
+				case 15, 16:
+					// Forgetting a value that waits leaves the others in place.
+					if len(covers) < 2 {
+						break
+					}
+					i := rng.IntN(len(covers) - 1)
+					waiting := covers[i].value
+					if slices.ContainsFunc(append(slices.Clone(covers[:i]), covers[i+1:]...), func(e entry) bool { return e.value == waiting }) {
+						break
+					}
+					var id string
+					if err := plan.db.QueryRowContext(t.Context(), `SELECT id FROM profile_fact WHERE status = 'superseded' AND fact_value = ?
+						AND (valid_from IS NULL OR valid_from <> valid_until) ORDER BY updated_at DESC LIMIT 1`, waiting).Scan(&id); err != nil {
+						t.Fatal(err)
+					}
+					plan.forget(id)
+					covers = slices.Delete(slices.Clone(covers), i, i+1)
 				case 14:
 					// And forgetting one value after another.
 					var ids []string

@@ -731,6 +731,25 @@ func TestTheSameValueBelowIsAStatementOfItsOwn(t *testing.T) {
 	})
 }
 
+func TestExtendingAStayKeepsTheWayHomePastAForgottenOne(t *testing.T) {
+	for _, forgotten := range []bool{true, false} {
+		plan := emptyPlanRig(t)
+		plan.set("Bandung", nil, nil)
+		middle := plan.stay("Jakarta", plan.days(10))
+		plan.stay("Medan", plan.days(3))
+		plan.now = plan.now.Add(time.Minute)
+		if forgotten {
+			plan.forget(middle.ID)
+		} else if err := plan.svc.RejectFact(t.Context(), "owner", middle.ID, plan.now); err != nil {
+			t.Fatal(err)
+		}
+		longer := plan.days(5)
+		plan.stay("Medan", longer)
+		plan.wantHeld(longer.Add(-time.Hour), "Medan")
+		plan.wantHeld(longer, "Bandung")
+	}
+}
+
 func TestUndoPutsAValueBackBelowItsStay(t *testing.T) {
 	undo := func(p *planRig, id string) {
 		p.t.Helper()

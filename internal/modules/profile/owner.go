@@ -433,7 +433,7 @@ func (s *Service) SetTemporalFact(ctx stdcontext.Context, input *SetFactInput, n
 				if s.store != nil {
 					// Said again, it stands on its own: undoing what was
 					// forgotten before does not override it.
-					if err := s.store.replaceForGood(txCtx, &actives[i]); err != nil {
+					if err := s.store.saidAgain(txCtx, &actives[i]); err != nil {
 						return err
 					}
 					if err := s.store.PromoteTemporal(txCtx, actives[i].ID, actives[i].Origin, input.ValidFrom, true, input.ValidUntil, true, now); err != nil {
