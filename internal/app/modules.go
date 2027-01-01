@@ -20490,6 +20490,13 @@ type appArchiveProfileAdapter struct {
 }
 
 func (a *appArchiveProfileAdapter) ListOwnerFacts(ctx context.Context, ownerID string) ([]archive.ProfileFactRecord, error) {
+	now := time.Now().UTC()
+	if err := a.store.ActivateDue(ctx, now); err != nil {
+		return nil, err
+	}
+	if _, err := a.store.Expire(ctx, now); err != nil {
+		return nil, err
+	}
 	rows, err := a.store.ListOwnerFactsForArchive(ctx, ownerID)
 	if err != nil {
 		return nil, err
@@ -38458,16 +38465,22 @@ func (a *appMemoryPageAdapter) buildFactItem(ctx context.Context, ownerID string
 	}
 }
 
-// factDates says when a value that is not in force yet starts, or when the
-// current one stops, by the owner's clock.
+// factDates says when a planned value starts, or when the current one stops, by
+// the owner's clock.
 func (a *appMemoryPageAdapter) factDates(ctx context.Context, fact *profile.Fact, now time.Time) string {
 	label, at := "Until", fact.ValidUntil
-	if fact.ValidFrom != nil && fact.ValidFrom.After(now) {
+	switch fact.Status {
+	case profile.StatusScheduled:
 		label, at = "Starts", fact.ValidFrom
-	} else if a.profileStore != nil {
-		if next, err := a.profileStore.NextPlannedStart(ctx, fact.ID, now); err == nil && next != nil {
-			at = next
+	case profile.StatusActive:
+		if a.profileStore == nil {
+			break
 		}
+		if plan, found, err := a.profileStore.NextPlan(ctx, fact); err == nil && found && (at == nil || plan.ValidFrom.Before(*at)) {
+			at = plan.ValidFrom
+		}
+	default:
+		return ""
 	}
 	if at == nil || !at.After(now) {
 		return ""
@@ -45087,15 +45100,7 @@ func (d *appEstateData) Export(ctx context.Context, ownerID string, keep []const
 // being erased, the same things an export of the kept chats leaves out.
 func (d *appEstateData) forgetLearnedFrom(ctx context.Context, ownerID string, gone []string) error {
 	ids := estateIDList(estateSet(gone))
-	facts, err := profile.NewSQLiteStore(d.db)
-	if err != nil {
-		return err
-	}
 	return sqlite.RunInTx(ctx, d.db, func(txCtx context.Context) error {
-		// Erasing a newer value must not bring the one it replaced back.
-		if err := facts.SettleStartedPlans(txCtx, time.Now().UTC()); err != nil {
-			return err
-		}
 		conn := sqlite.Conn(txCtx, d.db)
 		for _, query := range []string{
 			`DELETE FROM profile_fact WHERE owner_id = ?1 AND NOT (owner_verified = 1 AND origin <> 'derived')

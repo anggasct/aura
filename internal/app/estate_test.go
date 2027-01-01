@@ -391,6 +391,12 @@ func TestEstateHandsOverAndKeepsWhatTheOwnerAskedAuraToRemember(t *testing.T) {
 	if _, err := profMod.Service().SetApprovedAgentFact(ctx, principal.OwnerID, "preference", "editor", "Helix editor", nil, now); err != nil {
 		t.Fatalf("SetApprovedAgentFact: %v", err)
 	}
+	move := time.Date(2099, 3, 2, 0, 0, 0, 0, time.UTC)
+	if _, err := profMod.Service().SetTemporalFact(ctx, &profile.SetFactInput{
+		OwnerID: principal.OwnerID, Category: "preference", Key: "editor", Value: "Kakoune editor", ValidFrom: &move,
+	}, now); err != nil {
+		t.Fatalf("SetTemporalFact: %v", err)
+	}
 	// The background learner later hears both again in a chat nobody gets.
 	stamp := now.Format(time.RFC3339)
 	estateExec(t, db, `INSERT INTO session (id, owner_id, created_at, updated_at) VALUES ('private-chat', ?, ?, ?)`,
@@ -426,10 +432,15 @@ func TestEstateHandsOverAndKeepsWhatTheOwnerAskedAuraToRemember(t *testing.T) {
 			t.Errorf("the handover is missing %q", want)
 		}
 	}
+	for _, leak := range []string{"Kakoune", "2099-03-02"} {
+		if bytes.Contains(bundle.Bytes(), []byte(leak)) {
+			t.Errorf("the handover tells of a plan: %q", leak)
+		}
+	}
 	if err := data.forgetLearnedFrom(ctx, principal.OwnerID, []string{"private-chat"}); err != nil {
 		t.Fatalf("forgetLearnedFrom: %v", err)
 	}
-	if got := estateCount(t, db, `SELECT COUNT(*) FROM profile_fact`); got != 2 {
-		t.Fatalf("facts left = %d, want 2", got)
+	if got := estateCount(t, db, `SELECT COUNT(*) FROM profile_fact`); got != 3 {
+		t.Fatalf("facts left = %d, want 3", got)
 	}
 }

@@ -297,8 +297,8 @@ func TestTemporalSupersessionAsOfTimelineAndRecurrence(t *testing.T) {
 		t.Fatalf("set earlier stack: %v", err)
 	}
 	gotLater, err := svc.GetFact(ctx, principal.OwnerID, fLater.ID)
-	if err != nil || gotLater.Status != profile.StatusSuperseded || gotLater.ValidUntil == nil || !gotLater.ValidUntil.Equal(laterStart) {
-		t.Fatalf("zero-overlap closure = %+v (%v), want valid_until=%s", gotLater, err, laterStart)
+	if err != nil || gotLater.Status != profile.StatusScheduled || gotLater.ValidUntil != nil {
+		t.Fatalf("a plan for an earlier date changed the later one: %+v (%v)", gotLater, err)
 	}
 }
 

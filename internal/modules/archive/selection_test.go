@@ -114,7 +114,6 @@ func TestExportSelectionKeepsOnlyFactsTaughtByChosenChats(t *testing.T) {
 		t.Fatal(err)
 	}
 	house, private := "house-event", "private-doc"
-	ahead, gone := "2999-01-01T00:00:00Z", "2000-01-01T00:00:00Z"
 	svc, err := archive.NewService(&archive.ServiceDeps{
 		Config: archive.Default(), Store: store, Keys: keys,
 		Sessions: &stubSessionPort{
@@ -129,11 +128,6 @@ func TestExportSelectionKeepsOnlyFactsTaughtByChosenChats(t *testing.T) {
 				{ID: "f3", OwnerID: "owner", Status: "active", Origin: "owner", FactValue: "written down by hand"},
 				{ID: "f4", OwnerID: "owner", Status: "active", Origin: "derived", FactValue: "left over from a deleted chat"},
 				{ID: "f5", OwnerID: "owner", Status: "deleted", Origin: "owner", OwnerVerified: true, FactValue: "removed by the owner"},
-				{ID: "f6", OwnerID: "owner", Status: "active", Origin: "owner", FactValue: "true until the move", ValidUntil: &ahead},
-				{ID: "f7", OwnerID: "owner", Status: "active", Origin: "owner", FactValue: "only planned so far", ValidFrom: &ahead},
-				{ID: "f8", OwnerID: "owner", Status: "active", Origin: "owner", FactValue: "ended some time ago", ValidUntil: &gone},
-				{ID: "f9", OwnerID: "owner", Status: "active", Origin: "owner", FactKey: "home_city", FactValue: "where they used to live"},
-				{ID: "f10", OwnerID: "owner", Status: "active", Origin: "owner", FactKey: "home city", FactValue: "where they live by now", ValidFrom: &gone},
 			},
 			evidence: []archive.ProfileEvidenceRecord{
 				{ID: "v1", FactID: "f1", SourceEventID: &house},
@@ -152,12 +146,12 @@ func TestExportSelectionKeepsOnlyFactsTaughtByChosenChats(t *testing.T) {
 		t.Fatalf("Export: %v", err)
 	}
 	body := bundleText(t, out)
-	for _, want := range []string{"taught by the house chat", "written down by hand", "true until the move", "where they live by now"} {
+	for _, want := range []string{"taught by the house chat", "written down by hand"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("export is missing %q", want)
 		}
 	}
-	for _, leak := range []string{"taught by the private chat", "left over from a deleted chat", "removed by the owner", "only planned so far", "ended some time ago", "where they used to live", private} {
+	for _, leak := range []string{"taught by the private chat", "left over from a deleted chat", "removed by the owner", private} {
 		if strings.Contains(body, leak) {
 			t.Fatalf("export holds %q", leak)
 		}

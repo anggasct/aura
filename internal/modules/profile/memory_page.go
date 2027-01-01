@@ -356,20 +356,18 @@ func (s *SQLiteStore) ListRememberedPage(ctx context.Context, ownerID, group, cu
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
+	s.activateBeforeRead(ctx, now)
 	formattedNow := sqlite.FormatTime(now.UTC())
 	var conds []string
 	var args []any
 	conds = append(conds,
 		"owner_id = ?",
-		"status = 'active'",
+		"status IN ('active', 'scheduled')",
 		"owner_verified = 1",
 		"faded_at IS NULL",
 		"(valid_until IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', valid_until) > strftime('%Y-%m-%dT%H:%M:%fZ', ?))",
 	)
 	args = append(args, ownerID, formattedNow)
-	holds, holdsArgs := holdsSQL("profile_fact", now)
-	conds = append(conds, holds)
-	args = append(args, holdsArgs...)
 	if len(categories) > 0 {
 		placeholders := strings.Repeat("?,", len(categories))
 		placeholders = placeholders[:len(placeholders)-1]
@@ -489,6 +487,7 @@ func (s *SQLiteStore) ListEarlierVersions(ctx context.Context, fact *Fact, limit
 		 WHERE owner_id = ? AND agent_id = ? AND category = ? AND fact_key = ?
 		   AND id <> ?
 		   AND (status IN ('superseded', 'expired') OR faded_at IS NOT NULL)
+		   AND (valid_from IS NULL OR valid_until IS NULL OR valid_from <> valid_until)
 		 ORDER BY updated_at DESC, id DESC
 		 LIMIT ?`,
 		fact.OwnerID, fact.NormalizedAgentID(), fact.Category, fact.Key, fact.ID, limit,
@@ -543,6 +542,10 @@ func (s *SQLiteStore) RestoreDeletedFact(ctx context.Context, ownerID, factID st
 		if fact.OwnerVerified {
 			nextStatus = StatusActive
 		}
+		// A plan that was forgotten before its start comes back as one.
+		if nextStatus == StatusActive && startsLater(fact.ValidFrom, fact.UpdatedAt) {
+			nextStatus = StatusScheduled
+		}
 		conn := sqlite.Conn(txCtx, s.db)
 		if _, err := conn.ExecContext(txCtx,
 			`UPDATE profile_fact SET status = ?, updated_at = ? WHERE id = ? AND owner_id = ?`,
@@ -560,6 +563,9 @@ func (s *SQLiteStore) RestoreDeletedFact(ctx context.Context, ownerID, factID st
 		); err != nil {
 			return sqlite.Classify(fmt.Errorf("remove restored fact tombstone: %w", err))
 		}
+		if err := s.ActivateDue(txCtx, nowUTC); err != nil {
+			return err
+		}
 		var rFound bool
 		restored, rFound, err = s.GetFact(txCtx, factID)
 		if err != nil {
@@ -567,6 +573,9 @@ func (s *SQLiteStore) RestoreDeletedFact(ctx context.Context, ownerID, factID st
 		}
 		if !rFound {
 			return fault.New(ErrorCodeProfileNotFound, "fact does not exist")
+		}
+		if restored.Status == StatusSuperseded {
+			return fault.New(ErrorCodeProfileConflict, "a newer value has taken its place")
 		}
 		return nil
 	})
@@ -794,6 +803,9 @@ func (s *SQLiteStore) DeleteSingleSourceSessionFacts(ctx context.Context, ownerI
 	}
 	deleted := 0
 	err := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		if err := s.ActivateDue(txCtx, time.Now()); err != nil {
+			return err
+		}
 		conn := sqlite.Conn(txCtx, s.db)
 		var factIDs []string
 		if err := func() error {
@@ -894,9 +906,9 @@ func (s *SQLiteStore) SearchOwnerFactsSafe(ctx context.Context, ownerID, rawQuer
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
+	s.activateBeforeRead(ctx, now)
 	formattedNow := sqlite.FormatTime(now.UTC())
 	conn := sqlite.Conn(ctx, s.db)
-	holds, holdsArgs := holdsSQL("f", now)
 	rows, err := conn.QueryContext(ctx, `
 		SELECT f.id, f.owner_id, f.agent_id, f.category, f.fact_key, f.fact_value, f.value_digest, f.status, f.origin,
 		       f.owner_verified, f.confidence, f.confidence_policy_version, f.conflicts_with_id,
@@ -906,14 +918,13 @@ func (s *SQLiteStore) SearchOwnerFactsSafe(ctx context.Context, ownerID, rawQuer
 		JOIN profile_fact f ON f.rowid = profile_fact_fts.rowid
 		WHERE profile_fact_fts MATCH ?
 		  AND f.owner_id = ?
-		  AND f.status = 'active'
+		  AND f.status IN ('active', 'scheduled')
 		  AND f.owner_verified = 1
 		  AND f.faded_at IS NULL
 		  AND (f.valid_until IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_until) > strftime('%Y-%m-%dT%H:%M:%fZ', ?))
-		  AND `+holds+`
 		ORDER BY bm25(profile_fact_fts), COALESCE(f.last_used_at, '') DESC, f.id ASC
 		LIMIT ?
-	`, append(append([]any{parsed.MatchExpr, ownerID, formattedNow}, holdsArgs...), limit)...)
+	`, parsed.MatchExpr, ownerID, formattedNow, limit)
 	if err != nil {
 		return nil, sqlite.Classify(fmt.Errorf("search owner facts: %w", err))
 	}
@@ -933,20 +944,18 @@ func (s *SQLiteStore) SearchOwnerFactsSafe(ctx context.Context, ownerID, rawQuer
 	}
 	if len(out) < limit {
 		likePattern := "%" + strings.ToLower(parsed.Raw) + "%"
-		holds, holdsArgs := holdsSQL("profile_fact", now)
 		sRows, err := conn.QueryContext(ctx, `
 			SELECT `+selectProfileFactColumns+`
 			FROM profile_fact
 			WHERE owner_id = ?
-			  AND status = 'active'
+			  AND status IN ('active', 'scheduled')
 			  AND owner_verified = 1
 			  AND faded_at IS NULL
 			  AND lower(sentence) LIKE ?
 			  AND (valid_until IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', valid_until) > strftime('%Y-%m-%dT%H:%M:%fZ', ?))
-			  AND `+holds+`
 			ORDER BY COALESCE(last_used_at, '') DESC, updated_at DESC, id DESC
 			LIMIT ?
-		`, append(append([]any{ownerID, likePattern, formattedNow}, holdsArgs...), limit-len(out))...)
+		`, ownerID, likePattern, formattedNow, limit-len(out))
 		if err != nil {
 			return nil, sqlite.Classify(fmt.Errorf("search owner fact sentences: %w", err))
 		}
@@ -1036,10 +1045,9 @@ func (s *Service) ChangeFactBySentence(ctx context.Context, ownerID, factID, sen
 	if key == "" {
 		key = "owner_note"
 	}
-	// Rewording keeps the dates that are still ahead, and leaves a plan for
-	// the same subject in place.
+	// Rewording keeps the dates that are still ahead.
 	var validFrom, validUntil *time.Time
-	if startsLater(&existing, now) {
+	if startsLater(existing.ValidFrom, now) {
 		validFrom = existing.ValidFrom
 	}
 	if existing.ValidUntil != nil && existing.ValidUntil.After(now) {
@@ -1048,7 +1056,6 @@ func (s *Service) ChangeFactBySentence(ctx context.Context, ownerID, factID, sen
 	updated, err := s.SetTemporalFact(ctx, &SetFactInput{
 		ValidFrom:    validFrom,
 		ValidUntil:   validUntil,
-		keepPlans:    validFrom == nil,
 		OwnerID:      ownerID,
 		AgentID:      existing.NormalizedAgentID(),
 		Category:     category,

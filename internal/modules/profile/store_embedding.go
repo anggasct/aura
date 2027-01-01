@@ -311,9 +311,6 @@ func (s *SQLiteStore) hasFactEmbeddings(ctx stdcontext.Context, ownerID string, 
 		WHERE e.fingerprint = ? AND f.owner_id = ? AND f.status = 'active' AND f.owner_verified = 1 AND f.faded_at IS NULL
 		AND (f.valid_until IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_until) >= strftime('%Y-%m-%dT%H:%M:%fZ', ?))`
 	args := []any{fingerprint, ownerID, formattedNow}
-	holds, holdsArgs := holdsSQL("f", nowUTC)
-	sqlQuery += ` AND ` + holds
-	args = append(args, holdsArgs...)
 	if clause, agentArgs := agentInClause("f.agent_id", normalizeAgentFilter(allowedAgents)); clause != "" {
 		sqlQuery += ` AND ` + clause
 		args = append(args, agentArgs...)

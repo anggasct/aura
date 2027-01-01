@@ -687,17 +687,10 @@ func (c *Consolidator) distillScopeEpisodes(ctx context.Context, caller Consolid
 	return distilled, blocked, lastDocAt, lastDocID, nil
 }
 
-// keepAsPlan stores a newer value that only starts later beside the older one,
-// which holds until then.
-func (c *Consolidator) keepAsPlan(ctx context.Context, older, newer *Fact, now time.Time) error {
-	if newer.ConflictsWithID == older.ID {
-		newer.ConflictsWithID = ""
-	}
-	if newer.Status == StatusCandidate && newer.Origin != OriginAgent && newer.ConflictsWithID == "" && newer.TaintSource == "" && c.cfg.CandidateMinConfidence > 0 && newer.Confidence >= c.cfg.CandidateMinConfidence {
-		newer.Status = StatusActive
-	}
-	newer.UpdatedAt = now.UTC()
-	return c.store.UpdateFact(ctx, newer)
+// promotable reports whether a guess is sure enough to stand without the owner.
+func (c *Consolidator) promotable(fact *Fact) bool {
+	return fact.Origin != OriginAgent && fact.TaintSource == "" &&
+		c.cfg.CandidateMinConfidence > 0 && fact.Confidence >= c.cfg.CandidateMinConfidence
 }
 
 func (c *Consolidator) resolveScopeContradictions(ctx context.Context, caller ConsolidationCaller, ownerID, agentID string, now time.Time) (superseded, merged, conflicts int, err error) {
@@ -735,10 +728,6 @@ func (c *Consolidator) resolveScopeContradictions(ctx context.Context, caller Co
 			if NormalizeKey(a.Key) != NormalizeKey(b.Key) {
 				continue
 			}
-			// A plan already stored beside what holds now is not a contradiction.
-			if a.Status == StatusActive && b.Status == StatusActive && (startsLater(&a, now) || startsLater(&b, now)) {
-				continue
-			}
 			older, newer := a, b
 			olderAt, newerAt := obsTime[a.ID], obsTime[b.ID]
 			if olderAt.After(newerAt) || (olderAt.Equal(newerAt) && a.ID > b.ID) {
@@ -746,6 +735,9 @@ func (c *Consolidator) resolveScopeContradictions(ctx context.Context, caller Co
 				olderAt, newerAt = newerAt, olderAt
 			}
 			if (older.ConflictsWithID == newer.ID || newer.ConflictsWithID == older.ID) && (!newerAt.After(olderAt) || older.Status != StatusActive) {
+				continue
+			}
+			if startsLater(newer.ValidFrom, now) && !c.promotable(&newer) {
 				continue
 			}
 			pairs = append(pairs, ContradictionPair{
@@ -789,8 +781,15 @@ func (c *Consolidator) resolveScopeContradictions(ctx context.Context, caller Co
 				if err != nil || !okNew || (curNew.Status != StatusActive && curNew.Status != StatusCandidate) {
 					return err
 				}
-				if startsLater(&curNew, now) {
-					return c.keepAsPlan(txCtx, &curOld, &curNew, now)
+				if startsLater(curNew.ValidFrom, now) {
+					// It does not contradict what holds until then.
+					if curNew.Status == StatusCandidate && c.promotable(&curNew) {
+						curNew.Status = StatusScheduled
+						curNew.ConflictsWithID = ""
+						curNew.UpdatedAt = now.UTC()
+						return c.store.UpdateFact(txCtx, &curNew)
+					}
+					return nil
 				}
 				transitionAt := computeSupersessionTransition(curOld.ValidFrom, curNew.ValidFrom, pair.NewerObserved)
 				if err := c.store.SupersedeFact(txCtx, curOld.ID, curNew.ID, transitionAt, now); err != nil {
@@ -801,7 +800,7 @@ func (c *Consolidator) resolveScopeContradictions(ctx context.Context, caller Co
 					curNew.ConflictsWithID = ""
 					needsNewUpdate = true
 				}
-				if curNew.Status == StatusCandidate && curNew.Origin != OriginAgent && curNew.ConflictsWithID == "" && curNew.TaintSource == "" && c.cfg.CandidateMinConfidence > 0 && curNew.Confidence >= c.cfg.CandidateMinConfidence {
+				if curNew.Status == StatusCandidate && curNew.ConflictsWithID == "" && c.promotable(&curNew) {
 					actives, actErr := c.service.matchingSlotActivesScoped(txCtx, ownerID, curNew.NormalizedAgentID(), curNew.Category, curNew.Key)
 					if actErr != nil {
 						return actErr

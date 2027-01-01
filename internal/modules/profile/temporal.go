@@ -144,9 +144,6 @@ type TimelineQuery struct {
 }
 
 type SetFactInput struct {
-	// keepPlans leaves values planned for later in place.
-	keepPlans bool
-
 	OwnerID      string
 	AgentID      string
 	Category     string
@@ -1042,7 +1039,7 @@ func (s *SQLiteStore) SoftDeleteFacts(ctx context.Context, factIDs, entityIDs []
 	}
 	written := 0
 	err := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
-		if err := s.SettleStartedPlans(txCtx, now); err != nil {
+		if err := s.ActivateDue(txCtx, now); err != nil {
 			return err
 		}
 		conn := sqlite.Conn(txCtx, s.db)
@@ -1125,12 +1122,21 @@ func (s *SQLiteStore) QueryTemporalFacts(ctx context.Context, query *TemporalQue
 	if query.Status != "" && !profileStatuses[query.Status] {
 		return nil, fault.New(ErrorCodeProfileInvalid, "profile fact status is not valid")
 	}
+	s.activateBeforeRead(ctx, now)
 	asOf := now.UTC()
 	hasExplicitAsOf := query.AsOf != nil && !query.AsOf.IsZero()
 	if hasExplicitAsOf {
 		asOf = query.AsOf.UTC()
 	}
 	agents := normalizeAgentFilter(query.AllowedAgents)
+	var plans []Fact
+	if hasExplicitAsOf && asOf.After(now) {
+		planned, err := s.ListFactsScoped(ctx, query.OwnerID, agents, StatusScheduled, query.Category, dedupeScanLimit)
+		if err != nil {
+			return nil, err
+		}
+		plans = planned
+	}
 	var entityIDs []string
 	if strings.TrimSpace(query.Entity) != "" {
 		entities, err := s.FindMatchingEntities(ctx, query.OwnerID, agents, query.Entity)
@@ -1196,7 +1202,7 @@ func (s *SQLiteStore) QueryTemporalFacts(ctx context.Context, query *TemporalQue
 		sqlQuery.WriteString(" AND f.status = ?")
 		args = append(args, query.Status)
 	case hasExplicitAsOf:
-		sqlQuery.WriteString(" AND f.status IN ('active','superseded','expired')")
+		sqlQuery.WriteString(" AND f.status IN ('active','scheduled','superseded','expired')")
 	case query.IncludeHistory:
 		sqlQuery.WriteString(" AND f.status != 'deleted'")
 	default:
@@ -1213,9 +1219,6 @@ func (s *SQLiteStore) QueryTemporalFacts(ctx context.Context, query *TemporalQue
 		sqlQuery.WriteString(` AND (f.valid_from IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_from) <= strftime('%Y-%m-%dT%H:%M:%fZ', ?))`)
 		sqlQuery.WriteString(` AND (f.valid_until IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_until) >= strftime('%Y-%m-%dT%H:%M:%fZ', ?))`)
 		args = append(args, formatted, formatted)
-		holds, holdsArgs := holdsSQL("f", asOf)
-		sqlQuery.WriteString(" AND (f.status <> 'active' OR " + holds + ")")
-		args = append(args, holdsArgs...)
 	}
 	sqlQuery.WriteString(" ORDER BY f.confidence DESC, f.updated_at DESC, f.id ASC")
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx, sqlQuery.String(), args...)
@@ -1232,6 +1235,9 @@ func (s *SQLiteStore) QueryTemporalFacts(ctx context.Context, query *TemporalQue
 		if (hasExplicitAsOf || !query.IncludeHistory) && !fact.ValidAt(asOf) {
 			continue
 		}
+		if replacedAt(&fact, plans, asOf) {
+			continue
+		}
 		out = append(out, fact)
 		if len(out) >= query.Limit {
 			break
@@ -1241,6 +1247,21 @@ func (s *SQLiteStore) QueryTemporalFacts(ctx context.Context, query *TemporalQue
 		return nil, sqlite.Classify(fmt.Errorf("query temporal profile facts: %w", err))
 	}
 	return out, nil
+}
+
+// replacedAt reports whether a plan will have taken over from a fact by then.
+func replacedAt(fact *Fact, plans []Fact, at time.Time) bool {
+	for i := range plans {
+		plan := &plans[i]
+		if plan.ID == fact.ID || plan.Category != fact.Category || plan.NormalizedAgentID() != fact.NormalizedAgentID() ||
+			!sameSubject(plan.Key, fact.Key) || plan.ValidFrom.After(at) {
+			continue
+		}
+		if fact.Status != StatusScheduled || plan.ValidFrom.After(*fact.ValidFrom) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *SQLiteStore) TimelineFacts(ctx context.Context, query *TimelineQuery) ([]Fact, error) {
@@ -1372,21 +1393,13 @@ func (s *SQLiteStore) FindRecentVerifiedPredecessors(ctx context.Context, ownerI
 	}
 	clause, idArgs := agentInClause("superseded_by_id", activeIDs)
 	args := append([]any{ownerID, StatusSuperseded}, idArgs...)
-	nextClause, nextArgs := agentInClause("n.id", activeIDs)
-	args = append(append(args, ownerID), nextArgs...)
 	rows, err := sqlite.Conn(ctx, s.db).QueryContext(ctx,
 		`SELECT superseded_by_id, fact_value, valid_until, updated_at
 		FROM profile_fact
 		WHERE owner_id = ? AND status = ? AND owner_verified = 1
 			AND (taint_source IS NULL OR taint_source = '')
 			AND `+clause+`
-		UNION ALL
-		SELECT n.id, f.fact_value, n.valid_from, n.valid_from
-		FROM profile_fact n JOIN profile_fact f ON f.status = 'active' AND `+sameSlotSQL("f", "n")+`
-		WHERE `+laterSQL+` AND n.valid_until IS NULL AND n.owner_id = ? AND f.owner_verified = 1
-			AND (f.taint_source IS NULL OR f.taint_source = '')
-			AND `+nextClause+`
-		ORDER BY 4 DESC, 1, 2`,
+		ORDER BY updated_at DESC, id ASC`,
 		args...,
 	)
 	if err != nil {

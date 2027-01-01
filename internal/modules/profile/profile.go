@@ -15,6 +15,7 @@ import (
 const (
 	StatusCandidate  = "candidate"
 	StatusActive     = "active"
+	StatusScheduled  = "scheduled"
 	StatusSuperseded = "superseded"
 	StatusRejected   = "rejected"
 	StatusExpired    = "expired"
@@ -304,11 +305,9 @@ func (s *Service) ProposeTemporalFact(ctx stdcontext.Context, input *TemporalPro
 	var result Fact
 	apply := func(txCtx stdcontext.Context) error {
 		if s.store != nil {
-			if err := s.store.SettleStartedPlans(txCtx, now); err != nil {
+			if err := s.store.ActivateDue(txCtx, now); err != nil {
 				return err
 			}
-		}
-		if s.store != nil {
 			blocked, err := s.store.IsTombstoned(txCtx, ownerID, agentID, category, key, value, digest, entityNames, observedAt)
 			if err != nil {
 				return err
@@ -330,6 +329,19 @@ func (s *Service) ProposeTemporalFact(ctx stdcontext.Context, input *TemporalPro
 				}
 				result = reinforced
 				return nil
+			}
+			if startsLater(input.ValidFrom, now) {
+				plan, planned, err := s.store.findScheduled(txCtx, ownerID, agentID, category, key, digest)
+				if err != nil {
+					return err
+				}
+				if planned {
+					if _, err := s.store.AddEvidence(txCtx, plan.ID, evidence); err != nil {
+						return err
+					}
+					result = plan
+					return nil
+				}
 			}
 			latest, latestFound, err := s.store.FindLatestByTuple(txCtx, ownerID, agentID, category, key, digest)
 			if err != nil {

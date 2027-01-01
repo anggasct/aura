@@ -5,8 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
-	"strings"
-	"time"
 
 	"github.com/anggasct/aura/internal/platform/secret"
 )
@@ -61,7 +59,7 @@ func (s *Service) applySelection(ctx context.Context, sel *Selection, r *exportR
 	r.memoryDocs = slices.DeleteFunc(r.memoryDocs, func(v MemoryDocumentRecord) bool {
 		return v.SessionID != "" && dropped(v.SessionID)
 	})
-	r.selectProfile(s.now().UTC())
+	r.selectProfile()
 	// What the owner asked to forget is nobody else's to read.
 	r.profileForgets, r.tombstones = nil, nil
 
@@ -107,7 +105,7 @@ func (s *Service) applySelection(ctx context.Context, sel *Selection, r *exportR
 // owner rejected or removed. What the owner told it to remember always goes.
 // Anything else goes if a chosen chat taught it. It runs after events and
 // documents are narrowed.
-func (r *exportRecords) selectProfile(now time.Time) {
+func (r *exportRecords) selectProfile() {
 	chosen := make(map[string]bool, len(r.events)+len(r.memoryDocs))
 	for i := range r.events {
 		chosen[r.events[i].ID] = true
@@ -126,70 +124,17 @@ func (r *exportRecords) selectProfile(now time.Time) {
 			kept[e.FactID] = true
 		}
 	}
-	replaced := overtaken(r.profileFacts, now)
 	listed := map[string]bool{}
 	r.profileFacts = slices.DeleteFunc(r.profileFacts, func(f ProfileFactRecord) bool {
 		told := f.OwnerVerified && f.Origin != "derived"
 		unsourced := !sourced[f.ID] && (f.Origin == "owner" || f.OwnerVerified)
-		drop := f.Status != "active" || !inForce(&f, now) || replaced[f.ID] || (!told && !unsourced && !kept[f.ID])
+		drop := f.Status != "active" || (!told && !unsourced && !kept[f.ID])
 		listed[f.ID] = !drop
 		return drop
 	})
 	r.profileEvidence = slices.DeleteFunc(r.profileEvidence, func(e ProfileEvidenceRecord) bool {
 		return !listed[e.FactID] || !fromChosen(&e)
 	})
-}
-
-// inForce reports whether a fact holds at the given time: not ended, and not
-// one that is only planned.
-func inForce(f *ProfileFactRecord, now time.Time) bool {
-	if f.ValidFrom != nil {
-		if from, err := time.Parse(time.RFC3339Nano, *f.ValidFrom); err == nil && from.After(now) {
-			return false
-		}
-	}
-	if f.ValidUntil != nil {
-		if until, err := time.Parse(time.RFC3339Nano, *f.ValidUntil); err == nil && !until.After(now) {
-			return false
-		}
-	}
-	return true
-}
-
-// overtaken lists facts whose place a newer value of the same subject has taken
-// by the given time.
-func overtaken(facts []ProfileFactRecord, now time.Time) map[string]bool {
-	slot := func(f *ProfileFactRecord) string {
-		key := strings.NewReplacer("_", " ", "-", " ").Replace(strings.ToLower(f.FactKey))
-		return f.OwnerID + "\x00" + f.AgentID + "\x00" + f.Category + "\x00" + key
-	}
-	start := func(f *ProfileFactRecord) time.Time {
-		if f.ValidFrom == nil {
-			return time.Time{}
-		}
-		at, err := time.Parse(time.RFC3339Nano, *f.ValidFrom)
-		if err != nil {
-			return time.Time{}
-		}
-		return at
-	}
-	newest := map[string][]*ProfileFactRecord{}
-	for i := range facts {
-		f := &facts[i]
-		if f.Status == "active" && f.FadedAt == nil && f.ValidFrom != nil && inForce(f, now) {
-			newest[slot(f)] = append(newest[slot(f)], f)
-		}
-	}
-	out := map[string]bool{}
-	for i := range facts {
-		f := &facts[i]
-		for _, n := range newest[slot(f)] {
-			if n.ID != f.ID && (n.OwnerVerified || !f.OwnerVerified) && start(n).After(start(f)) {
-				out[f.ID] = true
-			}
-		}
-	}
-	return out
 }
 
 func redactText(text string, vault secret.Screen) string {

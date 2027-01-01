@@ -63,7 +63,7 @@ func categoryEnum() []operation.EnumValue {
 }
 
 func statusEnum() []operation.EnumValue {
-	statuses := []string{StatusCandidate, StatusActive, StatusSuperseded, StatusRejected, StatusExpired, StatusDeleted}
+	statuses := []string{StatusCandidate, StatusActive, StatusScheduled, StatusSuperseded, StatusRejected, StatusExpired, StatusDeleted}
 	values := make([]operation.EnumValue, 0, len(statuses))
 	for _, status := range statuses {
 		values = append(values, operation.EnumValue{Value: status})
@@ -143,7 +143,7 @@ func Catalog() operation.Catalog {
 			{
 				ID: operationDate, Summary: "Set or clear validity dates on a profile fact", Exposure: operation.ExposureAgent,
 				Risk: operation.RiskTrustGrant, Commit: operation.CommitTransactional, Preview: true, Confirmation: operation.ConfirmRunDirectly, TaintedGrant: operation.TaintedGrantInert, Needs: needs,
-				Description: "Updates valid_from and valid_until on an active, expired, or superseded profile fact and marks it owner-verified. Candidates, rejected, and deleted facts are refused.",
+				Description: "Updates valid_from and valid_until on an active, scheduled, expired, or superseded profile fact and marks it owner-verified. A start that is still ahead schedules the fact. Candidates, rejected, and deleted facts are refused.",
 				Params: []operation.Param{
 					factIDParam(),
 					{Name: "valid_from", Kind: operation.KindString, Summary: "RFC3339 validity start timestamp", MinLength: 1, MaxLength: maxTimestampBytes},
@@ -198,7 +198,7 @@ func Catalog() operation.Catalog {
 			{
 				ID: operationQuery, Summary: "Search temporal profile facts by time, topic, or entity", Exposure: operation.ExposureAgent,
 				Risk: operation.RiskRead, Commit: operation.CommitNone, ResultTaint: profileListResultTaints, Needs: needs,
-				Description: "Searches profile facts valid at now or at a specific historical as_of timestamp, optionally filtered by query terms, entity, or category.",
+				Description: "Searches profile facts valid at now or at a specific as_of timestamp, past or ahead, optionally filtered by query terms, entity, or category.",
 				Params: []operation.Param{
 					{Name: "query", Kind: operation.KindString, Summary: "search terms to match in facts", Position: 1, MinLength: 1, MaxLength: maxTopicFilterBytes},
 					{Name: "entity", Kind: operation.KindString, Summary: "filter by linked entity name or alias", MinLength: 1, MaxLength: maxEntityFilterBytes},
@@ -219,7 +219,7 @@ func Catalog() operation.Catalog {
 			{
 				ID: operationReview, Summary: "List facts that need review, conflicts first", Exposure: operation.ExposureOwner,
 				Risk: operation.RiskRead, Commit: operation.CommitNone, UntrustedOutput: true, Needs: needs,
-				Description: "Lists candidates and unverified active facts that wait for the owner, the ones that conflict with a verified fact first, with origin and the whole value. The values come from conversations, not from the owner alone.",
+				Description: "Lists candidates and unverified active or scheduled facts that wait for the owner, the ones that conflict with a verified fact first, with origin and the whole value. The values come from conversations, not from the owner alone.",
 				Params: []operation.Param{
 					{Name: "agent", Kind: operation.KindString, Summary: "filter by persona agent id", MinLength: 1, MaxLength: maxAgentIDBytes},
 				},
@@ -228,9 +228,9 @@ func Catalog() operation.Catalog {
 			{
 				ID: operationSet, Summary: "Set a profile fact", Exposure: operation.ExposureAgent,
 				Risk: operation.RiskTrustGrant, Commit: operation.CommitTransactional, Preview: true, Confirmation: operation.ConfirmRunDirectly, TaintedGrant: operation.TaintedGrantInert, Needs: needs,
-				Description: "Stores an owner-verified fact with optional validity dates and linked entities, superseding any prior open active fact in the same slot while preserving history.",
+				Description: "Stores an owner-verified fact with optional validity dates and linked entities, superseding any prior open active fact in the same slot while preserving history. With a valid_from that is still ahead the fact is scheduled: what holds now stays in force until then. Earlier plans for other dates remain until they are forgotten or rejected.",
 				Texts: []operation.SurfaceText{
-					{Surface: operation.SurfaceAgent, Text: "Asks the owner for an exact approval card; approving stores the fact as owner-verified (origin agent), supersedes prior open active facts in the slot, links any named entities, and retires redundant candidates. Write key and value in concise English regardless of conversation language, preserving proper nouns, product names, and quoted terms as-is."},
+					{Surface: operation.SurfaceAgent, Text: "Asks the owner for an exact approval card; approving stores the fact as owner-verified (origin agent), supersedes prior open active facts in the slot, links any named entities, and retires redundant candidates. Set valid_from for a change that starts later: what holds now stays in force until then. The result names plans that still stand; reject one the owner has called off. Write key and value in concise English regardless of conversation language, preserving proper nouns, product names, and quoted terms as-is."},
 				},
 				Params: setParams(), Output: textOutput(),
 			},
@@ -245,7 +245,7 @@ func Catalog() operation.Catalog {
 			{
 				ID: operationTimeline, Summary: "Show chronological fact history for a slot or entity", Exposure: operation.ExposureAgent,
 				Risk: operation.RiskRead, Commit: operation.CommitNone, ResultTaint: profileListResultTaints, Needs: needs,
-				Description: "Returns active, superseded, and expired facts in chronological order for either a category+key slot or a named entity.",
+				Description: "Returns active, scheduled, superseded, and expired facts in chronological order for either a category+key slot or a named entity.",
 				Params: []operation.Param{
 					{Name: "category", Kind: operation.KindEnum, Summary: "fact category (used with key)", Enum: categoryEnum()},
 					{Name: "key", Kind: operation.KindString, Summary: "fact key (used with category)", MinLength: 1, MaxLength: maxKeyChars},

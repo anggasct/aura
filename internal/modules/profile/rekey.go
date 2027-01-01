@@ -33,7 +33,7 @@ func (r *Rekeyer) RekeyOwner(ctx context.Context, state *principal.RekeyState, m
 		conn := sqlite.Conn(txCtx, r.db)
 		histResult, err := conn.ExecContext(txCtx,
 			`UPDATE profile_fact SET owner_id = ?1
-			 WHERE owner_id = ?2 AND status NOT IN ('candidate','active')`,
+			 WHERE owner_id = ?2 AND status NOT IN ('candidate','active','scheduled')`,
 			move.To, move.From,
 		)
 		if err != nil {
@@ -45,7 +45,7 @@ func (r *Rekeyer) RekeyOwner(ctx context.Context, state *principal.RekeyState, m
 		}
 		liveResult, err := conn.ExecContext(txCtx,
 			`UPDATE profile_fact SET owner_id = ?1
-			 WHERE owner_id = ?2 AND status IN ('candidate','active')
+			 WHERE owner_id = ?2 AND status IN ('candidate','active','scheduled')
 			 AND NOT EXISTS (
 				SELECT 1 FROM profile_fact AS target
 				WHERE target.owner_id = ?1
@@ -53,7 +53,8 @@ func (r *Rekeyer) RekeyOwner(ctx context.Context, state *principal.RekeyState, m
 					AND target.category = profile_fact.category
 					AND target.fact_key = profile_fact.fact_key
 					AND target.value_digest = profile_fact.value_digest
-					AND target.status IN ('candidate','active')
+					AND target.status IN ('candidate','active','scheduled')
+					AND (target.status = 'scheduled') = (profile_fact.status = 'scheduled')
 			 )`,
 			move.To, move.From,
 		)
