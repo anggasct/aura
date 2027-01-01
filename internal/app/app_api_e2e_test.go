@@ -1006,7 +1006,12 @@ func TestAppAPIE2ECanvasFlow(t *testing.T) {
 	if err := wsConn.Write(ctx, websocket.MessageText, wsActionBytes); err != nil {
 		t.Fatalf("ws write prompt action: %v", err)
 	}
-	submittedReq := <-canvasSubmitter.submitted
+	var submittedReq canvas.PromptTurnRequest
+	select {
+	case submittedReq = <-canvasSubmitter.submitted:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the prompt action was not submitted")
+	}
 	if submittedReq.Prompt != "Ship the release now." || submittedReq.SessionID != sessionID {
 		t.Fatalf("submittedReq = %+v", submittedReq)
 	}
