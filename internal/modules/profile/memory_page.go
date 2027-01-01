@@ -546,6 +546,11 @@ func (s *SQLiteStore) RestoreDeletedFact(ctx context.Context, ownerID, factID st
 		if nextStatus == StatusActive && startsLater(fact.ValidFrom, fact.UpdatedAt) {
 			nextStatus = StatusScheduled
 		}
+		// One that had been replaced before it started goes back to history.
+		replaced := fact.ValidFrom != nil && fact.ValidUntil != nil && !fact.ValidFrom.Before(*fact.ValidUntil)
+		if replaced {
+			nextStatus = StatusSuperseded
+		}
 		conn := sqlite.Conn(txCtx, s.db)
 		if _, err := conn.ExecContext(txCtx,
 			`UPDATE profile_fact SET status = ?, updated_at = ? WHERE id = ? AND owner_id = ?`,
@@ -574,7 +579,7 @@ func (s *SQLiteStore) RestoreDeletedFact(ctx context.Context, ownerID, factID st
 		if !rFound {
 			return fault.New(ErrorCodeProfileNotFound, "fact does not exist")
 		}
-		taken := restored.Status == StatusSuperseded
+		taken := restored.Status == StatusSuperseded && !replaced
 		if restored.Status == StatusActive {
 			holders, err := s.slotFacts(txCtx, ownerID, restored.AgentID, restored.Category, restored.Key, StatusActive)
 			if err != nil {

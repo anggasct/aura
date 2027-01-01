@@ -776,6 +776,10 @@ FROM profile_fact;
 DROP TABLE profile_fact;
 ALTER TABLE profile_fact_new RENAME TO profile_fact;
 
+UPDATE profile_fact SET status = 'superseded'
+WHERE status = 'active' AND strftime('%Y-%m-%dT%H:%M:%fZ', valid_from) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    AND strftime('%Y-%m-%dT%H:%M:%fZ', valid_until) <= strftime('%Y-%m-%dT%H:%M:%fZ', valid_from);
+
 UPDATE profile_fact SET status = 'scheduled'
 WHERE status = 'active' AND strftime('%Y-%m-%dT%H:%M:%fZ', valid_from) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now');
 

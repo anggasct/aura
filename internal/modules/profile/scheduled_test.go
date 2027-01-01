@@ -230,6 +230,19 @@ func TestForgettingAPlanAndUndo(t *testing.T) {
 		}
 		plan.wantHeld(plan.now, "Surabaya")
 	})
+	t.Run("a plan that was replaced before", func(t *testing.T) {
+		plan, _, planned := newPlanRig(t)
+		plan.set("Medan", &plan.start, nil)
+		plan.forget(planned.ID)
+		if err := restore(plan, planned.ID); err != nil {
+			t.Fatal(err)
+		}
+		if got := plan.fact(planned.ID); got.Status != profile.StatusSuperseded {
+			t.Fatalf("replaced plan came back as %s", got.Status)
+		}
+		plan.wantPlanned("2026-08-01 Medan")
+		plan.wantHeld(plan.start, "Medan")
+	})
 	t.Run("both, in any order", func(t *testing.T) {
 		plan, current, planned := newPlanRig(t)
 		plan.forget(current.ID)
@@ -689,6 +702,8 @@ func TestMigrationGivesPlansTheirOwnStatusAndCurrentValuesBack(t *testing.T) {
 	insert("h3", "home.city", "Medan", "superseded", nil, at(30), "h4", -1)
 	insert("h2", "home_city", "Jakarta", "superseded", at(20), at(20), "h3", -2)
 	insert("h1", "home_city", "Bandung", "superseded", nil, at(20), "h2", -3)
+	// A replaced plan that an undo had made active again.
+	insert("u1", "mug", "tin", "active", at(10), at(10), nil, -1)
 	// Forgotten by the owner, with the plan still standing.
 	insert("x2", "pet", "cat", "active", at(9), nil, nil, -1)
 	insert("x1", "pet", "dog", "deleted", nil, at(9), "x2", -1)
@@ -711,7 +726,7 @@ func TestMigrationGivesPlansTheirOwnStatusAndCurrentValuesBack(t *testing.T) {
 	for id, want := range map[string]string{
 		"c0": "superseded", "c1": "active", "c2": "scheduled", "c3": "scheduled", "s1": "superseded", "s2": "superseded", "s2b": "scheduled",
 		"s3": "scheduled", "e1": "superseded", "e2": "active", "t1": "superseded",
-		"v1": "active", "v2": "superseded", "v3": "scheduled", "w1": "superseded", "w2": "active", "w3": "scheduled", "w4": "scheduled",
+		"v1": "active", "v2": "superseded", "v3": "scheduled", "w1": "superseded", "w2": "active", "w3": "scheduled", "w4": "scheduled", "u1": "superseded",
 		"h1": "superseded", "h2": "superseded", "h3": "active", "h4": "scheduled",
 		"x1": "deleted", "x2": "scheduled", "o1": "superseded", "o2": "superseded", "o3": "expired", "d0": "active", "d1": "superseded", "d2": "scheduled", "d3": "scheduled",
 	} {
@@ -826,6 +841,10 @@ func TestMigrationAcceptsAnyHistory(t *testing.T) {
 			var rows int
 			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM profile_fact`).Scan(&rows); err != nil || rows != len(ids) {
 				t.Fatalf("rows = %d (%v), want %d", rows, err, len(ids))
+			}
+			var stuck int
+			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM profile_fact WHERE status = 'scheduled' AND valid_until <= valid_from`).Scan(&stuck); err != nil || stuck != 0 {
+				t.Fatalf("%d plans can never start (%v)", stuck, err)
 			}
 			// The fixture may hold several active values of a key, which stay.
 			// A key that has one gets none back, and no key gets two.
