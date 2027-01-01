@@ -332,19 +332,19 @@ func TestAppProjectsFullLifecycleBiometricAndMultiRootWorkbench(t *testing.T) {
 	}
 
 	projectChangedCount := 0
-drainLoop:
-	for {
+	deadline := time.After(10 * time.Second)
+	for projectChangedCount < 4 {
 		select {
-		case frame := <-sub.Frames():
+		case frame, open := <-sub.Frames():
+			if !open {
+				t.Fatalf("the subscription ended after %d project.changed frames, want 4", projectChangedCount)
+			}
 			if frame.Stream == turn.HubStreamSystem && frame.Type == "project.changed" {
 				projectChangedCount++
 			}
-		default:
-			break drainLoop
+		case <-deadline:
+			t.Fatalf("got %d project.changed frames, want 4", projectChangedCount)
 		}
-	}
-	if projectChangedCount < 4 {
-		t.Fatalf("expected project.changed WS broadcasts, got %d", projectChangedCount)
 	}
 }
 

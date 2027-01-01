@@ -770,6 +770,22 @@ func (s *e2eCanvasTurnSubmitter) SubmitPrompt(_ context.Context, req *canvas.Pro
 	return "app/main/canvas_e2e", nil
 }
 
+// readHubFrame reads one frame and fails instead of waiting for ever.
+func readHubFrame(t *testing.T, conn *websocket.Conn) turn.HubFrame {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	_, raw, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("ws read frame: %v", err)
+	}
+	var frame turn.HubFrame
+	if err := json.Unmarshal(raw, &frame); err != nil {
+		t.Fatalf("unmarshal frame: %v", err)
+	}
+	return frame
+}
+
 func TestAppAPIE2ECanvasFlow(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -891,6 +907,10 @@ func TestAppAPIE2ECanvasFlow(t *testing.T) {
 		t.Fatalf("websocket.Dial: %v", err)
 	}
 	t.Cleanup(func() { _ = wsConn.Close(websocket.StatusNormalClosure, "done") })
+	// The dial returns before the server has subscribed the socket, and a
+	// frame published in between does not reach it.
+	for readHubFrame(t, wsConn).Type != turn.HubTypeResumed {
+	}
 
 	sessionID := "app/main/canvas_session_1"
 	presented, err := canvasMod.Service().Present(ctx, &canvas.PresentInput{
@@ -926,14 +946,7 @@ func TestAppAPIE2ECanvasFlow(t *testing.T) {
 	readCanvasFrame := func() turn.HubFrame {
 		t.Helper()
 		for {
-			_, raw, readErr := wsConn.Read(ctx)
-			if readErr != nil {
-				t.Fatalf("ws read frame: %v", readErr)
-			}
-			var fr turn.HubFrame
-			if unmarshalErr := json.Unmarshal(raw, &fr); unmarshalErr != nil {
-				t.Fatalf("unmarshal frame: %v", unmarshalErr)
-			}
+			fr := readHubFrame(t, wsConn)
 			if fr.Stream == turn.HubStreamSystem {
 				continue
 			}
