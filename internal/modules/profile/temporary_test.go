@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -788,6 +789,64 @@ func TestUndoPutsAValueBackBelowItsStay(t *testing.T) {
 		undo(plan, moved.ID)
 		plan.wantHeld(plan.now, "Medan")
 	})
+	t.Run("but not with something else", func(t *testing.T) {
+		plan := emptyPlanRig(t)
+		plan.set("Bandung", nil, nil)
+		end, later := plan.days(3), plan.days(20)
+		plan.stay("Jakarta", end)
+		planned := plan.set("Surabaya", &later, nil)
+		forget(plan, planned.ID)
+		plan.now = end.Add(time.Hour)
+		moved := plan.set("Medan", nil, nil)
+		forget(plan, moved.ID)
+		undo(plan, planned.ID)
+		plan.wantHeld(plan.now)
+		plan.wantHeld(later, "Surabaya")
+	})
+	t.Run("but not against what was said since", func(t *testing.T) {
+		for _, short := range []bool{false, true} {
+			for _, interrupted := range []bool{false, true} {
+				plan := emptyPlanRig(t)
+				plan.set("Bandung", nil, nil)
+				trip := plan.stay("Jakarta", plan.days(10))
+				if interrupted {
+					plan.stay("Bali", plan.days(3))
+				}
+				forget(plan, trip.ID)
+				plan.now = plan.days(5)
+				plan.wantHeld(plan.now, "Bandung")
+				var until *time.Time
+				if short {
+					friday := plan.days(2)
+					until = &friday
+				}
+				plan.set("Bandung", nil, until)
+				plan.now = plan.now.Add(time.Minute)
+				// Refused or not, it must not take over.
+				_, _ = plan.store.RestoreDeletedFact(t.Context(), "owner", trip.ID, plan.now)
+				plan.wantHeld(plan.now, "Bandung")
+			}
+		}
+	})
+	t.Run("but not a value the owner has ended", func(t *testing.T) {
+		plan := emptyPlanRig(t)
+		home := plan.set("Bandung", nil, nil)
+		end := plan.days(10)
+		trip := plan.stay("Jakarta", end)
+		forget(plan, trip.ID)
+		facts, err := plan.store.ListActive(t.Context(), "owner", "identity", "city")
+		if err != nil || len(facts) != 1 || facts[0].ID == home.ID {
+			t.Fatalf("active = %+v (%v)", facts, err)
+		}
+		plan.now = plan.now.Add(time.Hour)
+		today := plan.now
+		if _, err := plan.svc.DateFact(t.Context(), &profile.DateFactInput{OwnerID: "owner", FactID: facts[0].ID, ValidUntil: &today}, plan.now); err != nil {
+			t.Fatal(err)
+		}
+		plan.now = end.Add(time.Hour)
+		undo(plan, trip.ID)
+		plan.wantHeld(plan.now)
+	})
 	t.Run("but not once it is over itself", func(t *testing.T) {
 		plan := emptyPlanRig(t)
 		plan.set("Bandung", nil, nil)
@@ -798,6 +857,28 @@ func TestUndoPutsAValueBackBelowItsStay(t *testing.T) {
 		undo(plan, trip.ID)
 		plan.wantHeld(plan.now, "Bandung")
 	})
+}
+
+func TestUndoOfWhatIsOverMovesNothing(t *testing.T) {
+	plan := emptyPlanRig(t)
+	past := plan.stay("Bandung", plan.days(3))
+	plan.now = plan.now.Add(time.Minute)
+	plan.forget(past.ID)
+	var guess profile.Fact
+	for i := range 3 {
+		guess = plan.propose("Medan", "ev-over"+strconv.Itoa(i), nil)
+	}
+	plan.now = plan.days(5)
+	if guess.Status != profile.StatusActive {
+		t.Fatalf("guess = %+v", guess)
+	}
+	if _, err := plan.store.RestoreDeletedFact(t.Context(), "owner", past.ID, plan.now); err != nil {
+		t.Fatal(err)
+	}
+	plan.wantHeld(plan.now, "Medan")
+	if got := plan.fact(past.ID); got.Status != profile.StatusExpired {
+		t.Fatalf("status = %s", got.Status)
+	}
 }
 
 func TestExtendingAStayLateReturnsToWhatHeldMeanwhile(t *testing.T) {

@@ -466,6 +466,9 @@ func (s *SQLiteStore) restoreRow(ctx context.Context, fact *Fact, now time.Time)
 	if err != nil {
 		return err
 	}
+	if status == StatusActive && isHistoricalInterval(fact.ValidUntil, now) {
+		status = StatusExpired // It would be over by now, and moves nothing.
+	}
 	if status == StatusActive {
 		holders, err := s.slotFacts(ctx, fact.OwnerID, fact.AgentID, fact.Category, fact.Key, StatusActive)
 		if err != nil {
@@ -518,6 +521,11 @@ func (s *SQLiteStore) continueRestored(ctx context.Context, fact *Fact, now time
 			settled = *stays[i].ValidUntil
 		}
 		if settled.Before(fact.UpdatedAt) {
+			continue
+		}
+		if _, waits, err := s.waitsBelow(ctx, &stays[i], fact); err != nil {
+			return err
+		} else if !waits {
 			continue
 		}
 		if stays[i].Status == StatusDeleted {

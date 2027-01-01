@@ -431,6 +431,11 @@ func (s *Service) SetTemporalFact(ctx stdcontext.Context, input *SetFactInput, n
 					!equalTimePtrUTC(actives[i].ValidUntil, input.ValidUntil) ||
 					(strings.TrimSpace(input.Sentence) != "" && actives[i].Sentence != input.Sentence)
 				if s.store != nil {
+					// Said again, it stands on its own: undoing what was
+					// forgotten before does not override it.
+					if err := s.store.replaceForGood(txCtx, &actives[i]); err != nil {
+						return err
+					}
 					if err := s.store.PromoteTemporal(txCtx, actives[i].ID, actives[i].Origin, input.ValidFrom, true, input.ValidUntil, true, now); err != nil {
 						return err
 					}
@@ -763,6 +768,12 @@ func (s *Service) DateFact(ctx stdcontext.Context, input *DateFactInput, now tim
 			}
 		}
 		held := fact.Status == StatusActive
+		if held && (input.ClearValidUntil || input.ValidUntil != nil) {
+			// The end counts as well if a forgotten stay comes back above it.
+			if _, err := s.store.redateInterrupted(txCtx, fact.ID, nextUntil); err != nil {
+				return err
+			}
+		}
 		next, err := s.store.resumptionOf(txCtx, fact.ID)
 		if err != nil {
 			return err

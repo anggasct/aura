@@ -1196,6 +1196,68 @@ func TestOldArchivesGetTheirCurrentValueBack(t *testing.T) {
 	}
 }
 
+// wantOnlyItsOwnUndo undoes a forget. However late it comes, it brings back the
+// value it names or nothing, never another one.
+func (p *planRig) wantOnlyItsOwnUndo(id string) {
+	p.t.Helper()
+	value, before := p.fact(id).Value, p.held(p.now)
+	_, err := p.store.RestoreDeletedFact(p.t.Context(), "owner", id, p.now)
+	after := p.held(p.now)
+	came := slices.DeleteFunc(slices.Clone(after), func(v string) bool { return v == value || slices.Contains(before, v) })
+	if len(came) > 0 || (err != nil && !slices.Equal(before, after)) || len(after) < len(before) {
+		p.t.Fatalf("undoing %s (%v) turned %v into %v", value, err, before, after)
+	}
+}
+
+// TestALateUndoMovesNothingElse walks one subject through short stays, plans
+// and lasting changes, and undoes what was forgotten long before.
+func TestALateUndoMovesNothingElse(t *testing.T) {
+	values := []string{"Bandung", "Jakarta", "Medan", "Surabaya"}
+	for seed := range uint64(40) {
+		t.Run(strconv.FormatUint(seed, 10), func(t *testing.T) {
+			t.Parallel()
+			rng := rand.New(rand.NewPCG(seed, 17))
+			plan := emptyPlanRig(t)
+			var forgotten []string
+			for range 40 {
+				plan.now = plan.now.Add(time.Second)
+				value := values[rng.IntN(len(values))]
+				switch rng.IntN(8) {
+				case 0:
+					plan.now = plan.days(1 + rng.IntN(4))
+				case 1:
+					plan.set(value, nil, nil)
+				case 2, 3:
+					end := plan.days(1 + rng.IntN(5))
+					plan.set(value, nil, &end)
+				case 4:
+					from := plan.days(3 + rng.IntN(10))
+					plan.set(value, &from, nil)
+				case 5, 6:
+					facts, err := plan.svc.ListFacts(t.Context(), "owner", []string{profile.StatusActive, profile.StatusScheduled}[rng.IntN(2)], "", 10)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(facts) > 0 {
+						id := facts[rng.IntN(len(facts))].ID
+						plan.forget(id)
+						forgotten = append(forgotten, id)
+					}
+				case 7:
+					if len(forgotten) > 0 {
+						i := rng.IntN(len(forgotten))
+						plan.wantOnlyItsOwnUndo(forgotten[i])
+						forgotten = slices.Delete(forgotten, i, i+1)
+					}
+				}
+				if got := plan.held(plan.now); len(got) > 1 {
+					t.Fatalf("held %v", got)
+				}
+			}
+		})
+	}
+}
+
 // TestNoSequenceLeavesTwoValuesOrAnOverduePlan mixes what the owner does with
 // what Aura learns by itself. It checks what must always hold, not the values.
 func TestNoSequenceLeavesTwoValuesOrAnOverduePlan(t *testing.T) {
@@ -1256,7 +1318,7 @@ func TestNoSequenceLeavesTwoValuesOrAnOverduePlan(t *testing.T) {
 					}
 				case 7:
 					if id := pick(`status = 'deleted'`); id != "" {
-						_, _ = plan.store.RestoreDeletedFact(ctx, "owner", id, plan.now)
+						plan.wantOnlyItsOwnUndo(id)
 					}
 				case 8:
 					if id := pick(`status IN ('active', 'scheduled', 'expired', 'superseded')`); id != "" {
