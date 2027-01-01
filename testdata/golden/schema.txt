@@ -548,7 +548,7 @@ table profile_evidence on profile_evidence
 CREATE TABLE profile_evidence (id TEXT PRIMARY KEY, fact_id TEXT NOT NULL REFERENCES profile_fact(id) ON DELETE CASCADE, source_event_id TEXT REFERENCES runtime_event(id) ON DELETE RESTRICT, source_doc_id TEXT, source_digest TEXT NOT NULL, extractor_provider TEXT, extractor_model TEXT, extractor_model_version TEXT, prompt_version TEXT, prompt_digest TEXT, observed_at TEXT NOT NULL, CHECK ((source_event_id IS NOT NULL AND length(trim(source_event_id)) > 0) OR (source_doc_id IS NOT NULL AND length(trim(source_doc_id)) > 0)))
 
 table profile_fact on profile_fact
-CREATE TABLE profile_fact (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT 'main' CHECK (length(trim(agent_id)) > 0), category TEXT NOT NULL CHECK (length(trim(category)) > 0), fact_key TEXT NOT NULL, fact_value TEXT NOT NULL, value_digest TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('candidate','active','scheduled','superseded','rejected','expired','deleted')), origin TEXT NOT NULL CHECK (origin IN ('derived','owner','agent')), owner_verified INTEGER NOT NULL DEFAULT 0 CHECK (owner_verified IN (0,1)), confidence REAL NOT NULL CHECK (confidence >= 0.0 AND confidence <= 1.0), confidence_policy_version TEXT NOT NULL, conflicts_with_id TEXT REFERENCES profile_fact(id) ON DELETE SET NULL, superseded_by_id TEXT REFERENCES profile_fact(id) ON DELETE SET NULL, valid_from TEXT CHECK (valid_from IS NULL OR length(trim(valid_from)) > 0), valid_until TEXT CHECK (valid_until IS NULL OR length(trim(valid_until)) > 0), faded_at TEXT CHECK (faded_at IS NULL OR length(trim(faded_at)) > 0), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, taint_source TEXT, sentence TEXT NOT NULL DEFAULT '', sentence_lang TEXT NOT NULL DEFAULT '', last_used_at TEXT, CHECK (status <> 'scheduled' OR valid_from IS NOT NULL))
+CREATE TABLE profile_fact (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT 'main' CHECK (length(trim(agent_id)) > 0), category TEXT NOT NULL CHECK (length(trim(category)) > 0), fact_key TEXT NOT NULL, fact_value TEXT NOT NULL, value_digest TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('candidate','active','scheduled','superseded','rejected','expired','deleted')), origin TEXT NOT NULL CHECK (origin IN ('derived','owner','agent')), owner_verified INTEGER NOT NULL DEFAULT 0 CHECK (owner_verified IN (0,1)), confidence REAL NOT NULL CHECK (confidence >= 0.0 AND confidence <= 1.0), confidence_policy_version TEXT NOT NULL, conflicts_with_id TEXT REFERENCES profile_fact(id) ON DELETE SET NULL, superseded_by_id TEXT REFERENCES profile_fact(id) ON DELETE SET NULL, valid_from TEXT CHECK (valid_from IS NULL OR length(trim(valid_from)) > 0), valid_until TEXT CHECK (valid_until IS NULL OR length(trim(valid_until)) > 0), faded_at TEXT CHECK (faded_at IS NULL OR length(trim(faded_at)) > 0), created_at TEXT NOT NULL, updated_at TEXT NOT NULL, taint_source TEXT, sentence TEXT NOT NULL DEFAULT '', sentence_lang TEXT NOT NULL DEFAULT '', last_used_at TEXT, resumes_id TEXT REFERENCES profile_fact(id) ON DELETE SET NULL, resumes_until TEXT, forgotten_status TEXT, CHECK (status <> 'scheduled' OR valid_from IS NOT NULL))
 
 table profile_fact_entity on profile_fact_entity
 CREATE TABLE profile_fact_entity (fact_id TEXT NOT NULL REFERENCES profile_fact(id) ON DELETE CASCADE, entity_id TEXT NOT NULL REFERENCES profile_entity(id) ON DELETE CASCADE, role TEXT NOT NULL DEFAULT 'related' CHECK (role IN ('subject','object','mentioned','related')), created_at TEXT NOT NULL, PRIMARY KEY (fact_id, entity_id, role))
@@ -1378,8 +1378,14 @@ CREATE UNIQUE INDEX profile_fact_live_uidx ON profile_fact(owner_id, agent_id, c
 index profile_fact_lookup_idx on profile_fact
 CREATE INDEX profile_fact_lookup_idx ON profile_fact(owner_id, agent_id, status, category, fact_key, valid_until, confidence DESC, id)
 
+index profile_fact_resumes_idx on profile_fact
+CREATE INDEX profile_fact_resumes_idx ON profile_fact(resumes_id) WHERE resumes_id IS NOT NULL
+
 index profile_fact_scheduled_uidx on profile_fact
 CREATE UNIQUE INDEX profile_fact_scheduled_uidx ON profile_fact(owner_id, agent_id, category, fact_key, value_digest) WHERE status = 'scheduled'
+
+index profile_fact_statement_idx on profile_fact
+CREATE INDEX profile_fact_statement_idx ON profile_fact(owner_id, agent_id, category, fact_key, value_digest)
 
 index profile_fact_superseded_idx on profile_fact
 CREATE INDEX profile_fact_superseded_idx ON profile_fact(superseded_by_id) WHERE superseded_by_id IS NOT NULL

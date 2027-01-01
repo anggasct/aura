@@ -10335,7 +10335,7 @@
       "version": "v1",
       "server": "",
       "plugin": false,
-      "description": "Set a profile fact\n\nAsks the owner for an exact approval card; approving stores the fact as owner-verified (origin agent), supersedes prior open active facts in the slot, links any named entities, and retires redundant candidates. Set valid_from for a change that starts later: what holds now stays in force until then. The result names plans that still stand; reject one the owner has called off. Write key and value in concise English regardless of conversation language, preserving proper nouns, product names, and quoted terms as-is.",
+      "description": "Set a profile fact\n\nAsks the owner for an exact approval card; approving stores the fact as owner-verified (origin agent), supersedes prior open active facts in the slot, links any named entities, and retires redundant candidates. Set valid_from for a change that starts later: what holds now stays in force until then. Set valid_until for something temporary, such as a trip: what holds now returns afterwards. The result names plans that still stand; reject one the owner has called off. Write key and value in concise English regardless of conversation language, preserving proper nouns, product names, and quoted terms as-is.",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "aura://operations/profile.set/v1",

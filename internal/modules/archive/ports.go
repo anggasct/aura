@@ -76,6 +76,9 @@ type ProfileFactRecord struct {
 	ConfidencePolicyVersion string  `json:"confidence_policy_version"`
 	ConflictsWithID         *string `json:"conflicts_with_id,omitempty"`
 	SupersededByID          *string `json:"superseded_by_id,omitempty"`
+	ResumesID               *string `json:"resumes_id,omitempty"`
+	ResumesUntil            *string `json:"resumes_until,omitempty"`
+	ForgottenStatus         *string `json:"forgotten_status,omitempty"`
 	ValidFrom               *string `json:"valid_from,omitempty"`
 	ValidUntil              *string `json:"valid_until,omitempty"`
 	FadedAt                 *string `json:"faded_at,omitempty"`
@@ -227,7 +230,7 @@ type ProfilePort interface {
 	ListOwnerEvidence(ctx context.Context, ownerID string) ([]ProfileEvidenceRecord, error)
 	ListOwnerForgetTombstones(ctx context.Context, ownerID string) ([]ProfileForgetTombstoneRecord, error)
 	ImportFactWithoutLinks(ctx context.Context, record *ProfileFactRecord) (bool, error)
-	UpdateFactLinks(ctx context.Context, ownerID, factID string, conflictsWithID, supersededByID *string) error
+	UpdateFactLinks(ctx context.Context, ownerID, factID string, conflictsWithID, supersededByID, resumesID, resumesUntil *string) error
 	ImportEvidence(ctx context.Context, record *ProfileEvidenceRecord) (bool, error)
 	ImportForgetTombstone(ctx context.Context, record *ProfileForgetTombstoneRecord) (bool, error)
 	DeleteOwnerFact(ctx context.Context, ownerID, factID string) (bool, error)

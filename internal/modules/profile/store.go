@@ -29,6 +29,7 @@ type SQLiteStore struct {
 	embedding *EmbeddingOptions
 	logger    *slog.Logger
 	backfill  embedding.BackfillCursor
+	onEnded   func(ctx context.Context, ended []Fact, now time.Time)
 }
 
 func NewSQLiteStore(db *sql.DB) (*SQLiteStore, error) {
@@ -88,7 +89,8 @@ func checkStoredFact(fact *Fact) error {
 		return fault.New(ErrorCodeProfileInvalid, "a scheduled fact needs a start")
 	}
 	if fact.ValidFrom != nil && fact.ValidUntil != nil {
-		if fact.Status == StatusSuperseded {
+		// A plan that was replaced before it started has no length.
+		if fact.Status == StatusSuperseded || fact.Status == StatusRejected {
 			if fact.ValidFrom.After(*fact.ValidUntil) {
 				return fault.New(ErrorCodeProfileInvalid, "valid_from must not be after valid_until")
 			}
@@ -290,6 +292,9 @@ func (s *SQLiteStore) UpdateFact(ctx context.Context, fact *Fact) error {
 		return err
 	}
 	confidence := normalizeVerifiedConfidence(fact.OwnerVerified, fact.Confidence)
+	// A value without an end replaces the earlier one for good, and a
+	// suggestion interrupts nothing.
+	interrupts := profileBool(fact.ValidUntil != nil && fact.Status != StatusCandidate)
 	conn := sqlite.Conn(ctx, s.db)
 	result, err := conn.ExecContext(ctx,
 		`UPDATE profile_fact SET
@@ -297,14 +302,17 @@ func (s *SQLiteStore) UpdateFact(ctx context.Context, fact *Fact) error {
 			owner_verified = ?, confidence = ?, confidence_policy_version = ?,
 			conflicts_with_id = ?, superseded_by_id = ?, valid_from = ?, valid_until = ?,
 			faded_at = ?, updated_at = ?, taint_source = ?,
-			sentence = ?, sentence_lang = ?, last_used_at = ?
+			sentence = ?, sentence_lang = ?, last_used_at = ?,
+			resumes_id = CASE WHEN ? THEN resumes_id END,
+			resumes_until = CASE WHEN ? THEN resumes_until END
 		WHERE id = ?`,
 		fact.Value, fact.ValueDigest, fact.Status, fact.Origin,
 		profileBool(fact.OwnerVerified), confidence, fact.ConfidencePolicy,
 		nullProfileText(fact.ConflictsWithID), nullProfileText(fact.SupersededByID),
 		nullProfileTime(fact.ValidFrom), nullProfileTime(fact.ValidUntil),
 		nullProfileTime(fact.FadedAt), sqlite.FormatTime(fact.UpdatedAt.UTC()),
-		nullProfileText(fact.TaintSource), fact.Sentence, fact.SentenceLang, nullProfileTime(fact.LastUsedAt), fact.ID,
+		nullProfileText(fact.TaintSource), fact.Sentence, fact.SentenceLang, nullProfileTime(fact.LastUsedAt),
+		interrupts, interrupts, fact.ID,
 	)
 	if err != nil {
 		if isUniqueConstraint(err) {
@@ -1081,7 +1089,8 @@ func (s *SQLiteStore) Expire(ctx context.Context, now time.Time) ([]Fact, error)
 	}
 	var expired []Fact
 	err := sqlite.RunInTx(ctx, s.db, func(ctx context.Context) error {
-		if err := s.ActivateDue(ctx, now); err != nil {
+		ended, err := s.settle(ctx, now)
+		if err != nil {
 			return err
 		}
 		conn := sqlite.Conn(ctx, s.db)
@@ -1089,7 +1098,7 @@ func (s *SQLiteStore) Expire(ctx context.Context, now time.Time) ([]Fact, error)
 		if err != nil {
 			return err
 		}
-		expired = make([]Fact, 0, len(ids))
+		expired = ended
 		updateIDs := make([]string, 0, len(ids))
 		for _, id := range ids {
 			stored, ok, err := s.GetFact(ctx, id)

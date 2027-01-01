@@ -208,9 +208,13 @@ func (s *SQLiteStore) ExpireScoped(ctx context.Context, ownerID string, agents [
 	}
 	var expired []Fact
 	err := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
-		if err := s.ActivateDue(txCtx, now); err != nil {
+		ended, err := s.settle(txCtx, now)
+		if err != nil {
 			return err
 		}
+		expired = slices.DeleteFunc(ended, func(f Fact) bool {
+			return f.OwnerID != ownerID || !agentInScope(f.NormalizedAgentID(), agents)
+		})
 		ids, err := s.expireScopedCandidateIDs(txCtx, ownerID, agents, now)
 		if err != nil {
 			return err
@@ -219,7 +223,6 @@ func (s *SQLiteStore) ExpireScoped(ctx context.Context, ownerID string, agents [
 			return nil
 		}
 		nowUTC := now.UTC()
-		expired = make([]Fact, 0, len(ids))
 		conn := sqlite.Conn(txCtx, s.db)
 		for _, id := range ids {
 			f, ok, err := s.GetFact(txCtx, id)

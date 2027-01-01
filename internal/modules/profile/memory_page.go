@@ -538,29 +538,14 @@ func (s *SQLiteStore) RestoreDeletedFact(ctx context.Context, ownerID, factID st
 		if nowUTC.Sub(fact.UpdatedAt.UTC()) > ForgetUndoWindow {
 			return fault.New(ErrorCodeProfileConflict, "undo window has expired")
 		}
-		nextStatus := StatusCandidate
-		if fact.OwnerVerified {
-			nextStatus = StatusActive
+		before, err := s.statusBeforeRemoval(txCtx, &fact)
+		if err != nil {
+			return err
 		}
-		// A plan that was forgotten before its start comes back as one.
-		if nextStatus == StatusActive && startsLater(fact.ValidFrom, fact.UpdatedAt) {
-			nextStatus = StatusScheduled
-		}
-		// One that had been replaced before it started goes back to history.
-		replaced := fact.ValidFrom != nil && fact.ValidUntil != nil && !fact.ValidFrom.Before(*fact.ValidUntil)
-		if replaced {
-			nextStatus = StatusSuperseded
+		if err := s.undoRemoval(txCtx, &fact, nowUTC); err != nil {
+			return err
 		}
 		conn := sqlite.Conn(txCtx, s.db)
-		if _, err := conn.ExecContext(txCtx,
-			`UPDATE profile_fact SET status = ?, updated_at = ? WHERE id = ? AND owner_id = ?`,
-			nextStatus, sqlite.FormatTime(nowUTC), factID, ownerID,
-		); err != nil {
-			if isUniqueConstraint(err) {
-				return fault.New(ErrorCodeProfileConflict, "a live fact with the same value already exists")
-			}
-			return sqlite.Classify(fmt.Errorf("restore deleted fact: %w", err))
-		}
 		if _, err := conn.ExecContext(txCtx,
 			`DELETE FROM profile_forget_tombstone
 			 WHERE owner_id = ? AND scope_kind = 'fact' AND category = ? AND fact_key = ? AND value_digest = ?`,
@@ -571,30 +556,43 @@ func (s *SQLiteStore) RestoreDeletedFact(ctx context.Context, ownerID, factID st
 		if err := s.ActivateDue(txCtx, nowUTC); err != nil {
 			return err
 		}
-		var rFound bool
-		restored, rFound, err = s.GetFact(txCtx, factID)
+		if err := s.continueRestored(txCtx, &fact, nowUTC); err != nil {
+			return err
+		}
+		// The page may have offered any row of the statement. What counts is
+		// the one that holds or waits.
+		rows, err := s.statement(txCtx, factID)
 		if err != nil {
 			return err
 		}
-		if !rFound {
-			return fault.New(ErrorCodeProfileNotFound, "fact does not exist")
+		for i := range rows {
+			if rows[i].ID == factID {
+				restored = rows[i]
+			}
 		}
-		taken := restored.Status == StatusSuperseded && !replaced
+		for i := range rows {
+			if rows[i].Status == StatusActive || rows[i].Status == StatusScheduled {
+				restored = rows[i]
+			}
+		}
+		taken := restored.Status == StatusSuperseded && before == StatusScheduled
 		if restored.Status == StatusActive {
 			holders, err := s.slotFacts(txCtx, ownerID, restored.AgentID, restored.Category, restored.Key, StatusActive)
 			if err != nil {
 				return err
 			}
 			for i := range holders {
-				switch {
-				case holders[i].ID == restored.ID:
-				case holders[i].OwnerVerified:
+				holder := &holders[i]
+				if holder.ID == restored.ID {
+					continue
+				}
+				if holder.OwnerVerified {
 					taken = true
-				default:
-					// What Aura guessed in the meantime gives way.
-					if err := s.SupersedeFact(txCtx, holders[i].ID, restored.ID, nowUTC, nowUTC); err != nil {
-						return err
-					}
+					continue
+				}
+				// What Aura guessed in the meantime gives way.
+				if err := s.takeOver(txCtx, holder, restored.ID, restored.ValidUntil, nowUTC, nowUTC); err != nil {
+					return err
 				}
 			}
 		}
@@ -651,6 +649,9 @@ func (s *SQLiteStore) SweepExpiredDeletedFacts(ctx context.Context, now time.Tim
 		const batchSize = 250
 		for start := 0; start < len(ids); start += batchSize {
 			batch := ids[start:min(start+batchSize, len(ids))]
+			if err := s.bypass(txCtx, batch); err != nil {
+				return err
+			}
 			placeholders := strings.Repeat("?,", len(batch))
 			placeholders = placeholders[:len(placeholders)-1]
 			args := make([]any, len(batch))
@@ -724,7 +725,13 @@ func (s *SQLiteStore) ListOrphanedEntityIDs(ctx context.Context, ownerID string,
 				FROM profile_fact_entity pfe
 				JOIN profile_fact pf ON pf.id = pfe.fact_id
 				WHERE pf.owner_id = ?
-				  AND pf.status IN ('active', 'scheduled')
+				  AND (pf.status IN ('active', 'scheduled')
+				    OR pf.id IN (
+					WITH RECURSIVE waiting(id) AS (
+						SELECT resumes_id FROM profile_fact WHERE status = 'active' AND resumes_id IS NOT NULL
+						UNION
+						SELECT f.resumes_id FROM profile_fact f JOIN waiting w ON w.id = f.id WHERE f.resumes_id IS NOT NULL
+					) SELECT id FROM waiting))
 				  AND pfe.entity_id IN (`+placeholders+`)
 			`, args...)
 			if err != nil {
@@ -827,7 +834,8 @@ func (s *SQLiteStore) DeleteSingleSourceSessionFacts(ctx context.Context, ownerI
 	}
 	deleted := 0
 	err := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
-		if err := s.ActivateDue(txCtx, time.Now()); err != nil {
+		now := time.Now().UTC()
+		if err := s.ActivateDue(txCtx, now); err != nil {
 			return err
 		}
 		conn := sqlite.Conn(txCtx, s.db)
@@ -884,6 +892,19 @@ func (s *SQLiteStore) DeleteSingleSourceSessionFacts(ctx context.Context, ownerI
 		if len(factIDs) == 0 {
 			return nil
 		}
+		withdrawn, err := s.withdrawn(txCtx, factIDs)
+		if err != nil {
+			return err
+		}
+		if err := s.bypass(txCtx, factIDs); err != nil {
+			return err
+		}
+		next := make([]resumption, len(withdrawn))
+		for i := range withdrawn {
+			if next[i], err = s.resumptionOf(txCtx, withdrawn[i].ID); err != nil {
+				return err
+			}
+		}
 		placeholders := strings.Repeat("?,", len(factIDs))
 		placeholders = placeholders[:len(placeholders)-1]
 		args := make([]any, len(factIDs))
@@ -906,6 +927,11 @@ func (s *SQLiteStore) DeleteSingleSourceSessionFacts(ctx context.Context, ownerI
 		}
 		if n, nErr := res.RowsAffected(); nErr == nil {
 			deleted = int(n)
+		}
+		for i := range withdrawn {
+			if _, err := s.continueAfter(txCtx, &withdrawn[i], next[i], now, now); err != nil {
+				return err
+			}
 		}
 		return nil
 	})

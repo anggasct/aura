@@ -25,6 +25,9 @@ type ArchiveFact struct {
 	ConfidencePolicyVersion string
 	ConflictsWithID         *string
 	SupersededByID          *string
+	ResumesID               *string
+	ResumesUntil            *string
+	ForgottenStatus         *string
 	ValidFrom               *string
 	ValidUntil              *string
 	FadedAt                 *string
@@ -72,7 +75,7 @@ func (s *SQLiteStore) ListOwnerFactsForArchive(ctx context.Context, ownerID stri
 		SELECT id, owner_id, agent_id, category, fact_key, fact_value, value_digest,
 		       status, origin, owner_verified, confidence, confidence_policy_version,
 		       conflicts_with_id, superseded_by_id, valid_from, valid_until, faded_at,
-		       taint_source, created_at, updated_at
+		       taint_source, created_at, updated_at, resumes_id, resumes_until, forgotten_status
 		FROM profile_fact
 		WHERE owner_id = ?
 		ORDER BY created_at ASC, id ASC
@@ -86,12 +89,12 @@ func (s *SQLiteStore) ListOwnerFactsForArchive(ctx context.Context, ownerID stri
 	for rows.Next() {
 		var rec ArchiveFact
 		var ownerVerified int64
-		var conflictsWith, supersededBy, validFrom, validUntil, fadedAt, taintSource sql.NullString
+		var conflictsWith, supersededBy, validFrom, validUntil, fadedAt, taintSource, resumes, resumesUntil, forgotten sql.NullString
 		if err := rows.Scan(
 			&rec.ID, &rec.OwnerID, &rec.AgentID, &rec.Category, &rec.FactKey, &rec.FactValue, &rec.ValueDigest,
 			&rec.Status, &rec.Origin, &ownerVerified, &rec.Confidence, &rec.ConfidencePolicyVersion,
 			&conflictsWith, &supersededBy, &validFrom, &validUntil, &fadedAt,
-			&taintSource, &rec.CreatedAt, &rec.UpdatedAt,
+			&taintSource, &rec.CreatedAt, &rec.UpdatedAt, &resumes, &resumesUntil, &forgotten,
 		); err != nil {
 			return nil, sqlite.Classify(err)
 		}
@@ -103,6 +106,15 @@ func (s *SQLiteStore) ListOwnerFactsForArchive(ctx context.Context, ownerID stri
 		if supersededBy.Valid {
 			v := supersededBy.String
 			rec.SupersededByID = &v
+		}
+		if forgotten.Valid {
+			rec.ForgottenStatus = &forgotten.String
+		}
+		if resumes.Valid {
+			rec.ResumesID = &resumes.String
+			if resumesUntil.Valid {
+				rec.ResumesUntil = &resumesUntil.String
+			}
 		}
 		if validFrom.Valid {
 			v := validFrom.String
@@ -149,11 +161,21 @@ func (s *SQLiteStore) ImportArchiveFact(ctx context.Context, rec *ArchiveFact) (
 	if rec.TaintSource != nil {
 		taintSource = *rec.TaintSource
 	}
+	var forgotten any
+	if rec.ForgottenStatus != nil && profileStatuses[*rec.ForgottenStatus] {
+		forgotten = *rec.ForgottenStatus
+	}
 	status := rec.Status
 	if status == StatusActive && rec.ValidFrom != nil {
 		// Archives from before plans had a status of their own.
 		if start, err := sqlite.ParseTime(*rec.ValidFrom); err == nil {
 			status = statusFor(&start, nil, time.Now())
+			if status == StatusScheduled && rec.ValidUntil != nil {
+				// A plan that was replaced before it started is history.
+				if end, err := sqlite.ParseTime(*rec.ValidUntil); err == nil && !start.Before(end) {
+					status = StatusSuperseded
+				}
+			}
 		}
 	}
 	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
@@ -161,11 +183,11 @@ func (s *SQLiteStore) ImportArchiveFact(ctx context.Context, rec *ArchiveFact) (
 			id, owner_id, agent_id, category, fact_key, fact_value, value_digest,
 			status, origin, owner_verified, confidence, confidence_policy_version,
 			conflicts_with_id, superseded_by_id, valid_from, valid_until, faded_at,
-			taint_source, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)
+			taint_source, created_at, updated_at, forgotten_status
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)
 	`, rec.ID, rec.OwnerID, rec.AgentID, rec.Category, rec.FactKey, rec.FactValue, rec.ValueDigest,
 		status, rec.Origin, ownerVerified, rec.Confidence, rec.ConfidencePolicyVersion,
-		validFrom, validUntil, fadedAt, taintSource, rec.CreatedAt, rec.UpdatedAt)
+		validFrom, validUntil, fadedAt, taintSource, rec.CreatedAt, rec.UpdatedAt, forgotten)
 	if err != nil {
 		return false, sqlite.Classify(err)
 	}
@@ -176,23 +198,31 @@ func (s *SQLiteStore) ImportArchiveFact(ctx context.Context, rec *ArchiveFact) (
 	return n > 0, nil
 }
 
-func (s *SQLiteStore) UpdateArchiveFactLinks(ctx context.Context, ownerID, factID string, conflictsWithID, supersededByID *string) error {
+func (s *SQLiteStore) UpdateArchiveFactLinks(ctx context.Context, ownerID, factID string, conflictsWithID, supersededByID, resumesID, resumesUntil *string) error {
 	if s == nil || s.db == nil {
 		return fault.New(ErrorCodeInvalidArgument, "profile store must not be nil")
 	}
-	var cw, sb any
+	var cw, sb, resumes, until any
 	if conflictsWithID != nil {
 		cw = *conflictsWithID
 	}
 	if supersededByID != nil {
 		sb = *supersededByID
 	}
+	if resumesID != nil {
+		resumes = *resumesID
+		if resumesUntil != nil {
+			until = *resumesUntil
+		}
+	}
 	if _, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		UPDATE profile_fact
 		SET conflicts_with_id = COALESCE(?, conflicts_with_id),
-		    superseded_by_id = COALESCE(?, superseded_by_id)
+		    superseded_by_id = COALESCE(?, superseded_by_id),
+		    resumes_id = COALESCE(?, resumes_id),
+		    resumes_until = COALESCE(?, resumes_until)
 		WHERE owner_id = ? AND id = ?
-	`, cw, sb, ownerID, factID); err != nil {
+	`, cw, sb, resumes, until, ownerID, factID); err != nil {
 		return sqlite.Classify(err)
 	}
 	if supersededByID != nil {

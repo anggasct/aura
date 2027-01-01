@@ -507,12 +507,15 @@ func TestApprovalCoversThePlansItWasShown(t *testing.T) {
 }
 
 // TestPlansAgainstAModel walks random sequences of what an owner can do and
-// compares every step with a plain description of the rules.
+// compares every step with a plain description of the rules: what holds is the
+// value stated last for that day, and a value with an end only covers the ones
+// before it until then.
 func TestPlansAgainstAModel(t *testing.T) {
 	type entry struct {
 		value       string
 		from, until time.Time
 	}
+	over := func(e *entry, at time.Time) bool { return !e.until.IsZero() && !e.until.After(at) }
 	values := []string{"Bandung", "Surabaya", "Jakarta", "Medan", "Kupang"}
 	for seed := range uint64(40) {
 		t.Run(strconv.FormatUint(seed, 10), func(t *testing.T) {
@@ -521,22 +524,40 @@ func TestPlansAgainstAModel(t *testing.T) {
 			now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
 			rig, store := newScopedOpsRig(t, nil, now)
 			plan := &planRig{t: t, svc: rig.module.Service(), store: store, now: now, db: rig.DB}
-			var current *entry
-			var plans []entry
+			// covers is a pile: the last entry holds, the ones below wait.
+			var covers, plans []entry
+			cover := func(pile []entry, e entry) []entry {
+				if e.until.IsZero() {
+					return []entry{e}
+				}
+				// What does not outlast the new value is replaced by it.
+				for len(pile) > 0 && over(&pile[len(pile)-1], e.until) {
+					pile = pile[:len(pile)-1]
+				}
+				return append(slices.Clone(pile), e)
+			}
+			trim := func(pile []entry, at time.Time) []entry {
+				for len(pile) > 0 && over(&pile[len(pile)-1], at) {
+					pile = pile[:len(pile)-1]
+				}
+				return pile
+			}
 			drop := func(gone func(*entry) bool) {
 				plans = slices.DeleteFunc(plans, func(e entry) bool { return gone(&e) })
 			}
-			order := func() {
-				slices.SortFunc(plans, func(a, b entry) int { return a.from.Compare(b.from) })
+			at := func(when time.Time) ([]entry, []entry) {
+				pile, rest := covers, plans
+				for len(rest) > 0 && !rest[0].from.After(when) {
+					pile = cover(trim(pile, rest[0].from), rest[0])
+					rest = rest[1:]
+				}
+				return trim(pile, when), rest
 			}
-			settle := func() {
-				for len(plans) > 0 && !plans[0].from.After(plan.now) {
-					next := plans[0]
-					current, plans = &next, plans[1:]
+			top := func(pile []entry) []string {
+				if len(pile) == 0 {
+					return []string{}
 				}
-				if current != nil && !current.until.IsZero() && !current.until.After(plan.now) {
-					current = nil
-				}
+				return []string{pile[len(pile)-1].value}
 			}
 			ptr := func(at time.Time) *time.Time {
 				if at.IsZero() {
@@ -556,29 +577,38 @@ func TestPlansAgainstAModel(t *testing.T) {
 				}
 				return nil
 			}
-			state := func(at entry) entry {
-				current = &at
-				return at
-			}
 			var trail []string
 			for range 30 {
+				// Two things never happen in the same instant.
+				plan.now = plan.now.Add(time.Second)
+				covers, plans = at(plan.now)
 				value := values[rng.IntN(len(values))]
 				day := plan.now.AddDate(0, 0, 1+rng.IntN(20))
 				var until time.Time
-				if rng.IntN(4) == 0 {
-					until = day.AddDate(0, 0, 1+rng.IntN(10))
+				if rng.IntN(2) == 0 {
+					until = day.AddDate(0, 0, 1+rng.IntN(15))
 				}
-				action := rng.IntN(9)
+				action := rng.IntN(17)
 				trail = append(trail, fmt.Sprintf("%s action=%d value=%s day=%s until=%s", plan.now.Format(time.DateOnly), action, value, day.Format(time.DateOnly), until.Format(time.DateOnly)))
 				switch action {
 				case 0, 1:
 					plan.now = day
-				case 2:
+				case 2, 9:
 					plan.set(value, nil, ptr(until))
-					if (current == nil || current.value != value) && len(plans) > 0 && plans[0].value == value {
+					holds := top(covers)
+					if (len(holds) == 0 || holds[0] != value) && len(plans) > 0 && plans[0].value == value {
 						plans = plans[1:]
 					}
-					state(entry{value: value, until: until})
+					stated := entry{value: value, until: until}
+					switch {
+					case len(holds) == 0 || holds[0] != value:
+						covers = cover(covers, stated)
+					case until.IsZero():
+						covers = []entry{stated}
+					default:
+						// Another end for the same value is a correction.
+						covers = append(slices.Clone(covers[:len(covers)-1]), stated)
+					}
 				case 3, 4:
 					plan.set(value, &day, ptr(until))
 					drop(func(e *entry) bool { return e.value == value || e.from.Equal(day) })
@@ -586,7 +616,87 @@ func TestPlansAgainstAModel(t *testing.T) {
 				case 5:
 					if fact := active(); fact != nil {
 						plan.forget(fact.ID)
-						current = nil
+						covers = covers[:len(covers)-1]
+					}
+				case 10:
+					if fact := active(); fact != nil {
+						if err := plan.svc.RejectFact(t.Context(), "owner", fact.ID, plan.now); err != nil {
+							t.Fatal(err)
+						}
+						covers = covers[:len(covers)-1]
+					}
+				case 13:
+					// So does forgetting everything and undoing it row by row.
+					result, err := plan.svc.Forget(t.Context(), &profile.ForgetRequest{OwnerID: "owner", Category: "identity", Key: "city"}, plan.now)
+					if err != nil {
+						t.Fatal(err)
+					}
+					ids := slices.Clone(result.FactIDs)
+					rng.Shuffle(len(ids), func(i, j int) { ids[i], ids[j] = ids[j], ids[i] })
+					for _, id := range ids {
+						plan.now = plan.now.Add(time.Second)
+						if plan.fact(id).Status != profile.StatusDeleted {
+							continue // Came back together with another row.
+						}
+						if _, err := store.RestoreDeletedFact(t.Context(), "owner", id, plan.now); err != nil {
+							t.Fatalf("undo: %v after:\n%s", err, strings.Join(trail, "\n"))
+						}
+					}
+				case 15, 16:
+					// Forgetting a value that waits leaves the others in place.
+					if len(covers) < 2 {
+						break
+					}
+					i := rng.IntN(len(covers) - 1)
+					waiting := covers[i].value
+					if slices.ContainsFunc(append(slices.Clone(covers[:i]), covers[i+1:]...), func(e entry) bool { return e.value == waiting }) {
+						break
+					}
+					var id string
+					if err := plan.db.QueryRowContext(t.Context(), `SELECT id FROM profile_fact WHERE status = 'superseded' AND fact_value = ?
+						AND (valid_from IS NULL OR valid_from <> valid_until) ORDER BY updated_at DESC LIMIT 1`, waiting).Scan(&id); err != nil {
+						t.Fatal(err)
+					}
+					plan.forget(id)
+					covers = slices.Delete(slices.Clone(covers), i, i+1)
+				case 14:
+					// And forgetting one value after another.
+					var ids []string
+					for range 1 + rng.IntN(3) {
+						if fact := active(); fact != nil {
+							plan.now = plan.now.Add(time.Second)
+							plan.forget(fact.ID)
+							ids = append(ids, fact.ID)
+						}
+					}
+					rng.Shuffle(len(ids), func(i, j int) { ids[i], ids[j] = ids[j], ids[i] })
+					for _, id := range ids {
+						plan.now = plan.now.Add(time.Second)
+						if _, err := store.RestoreDeletedFact(t.Context(), "owner", id, plan.now); err != nil {
+							t.Fatalf("undo: %v after:\n%s", err, strings.Join(trail, "\n"))
+						}
+					}
+				case 11, 12:
+					// Forgetting something and undoing it changes nothing.
+					var ids []string
+					if fact := active(); fact != nil {
+						ids = append(ids, fact.ID)
+					}
+					waiting, err := plan.svc.Plans(t.Context(), "owner", "main", "identity", "city")
+					if err != nil {
+						t.Fatal(err)
+					}
+					for i := range waiting {
+						ids = append(ids, waiting[i].ID)
+					}
+					if len(ids) == 0 {
+						break
+					}
+					id := ids[rng.IntN(len(ids))]
+					plan.forget(id)
+					plan.now = plan.now.Add(time.Second)
+					if _, err := store.RestoreDeletedFact(t.Context(), "owner", id, plan.now); err != nil {
+						t.Fatalf("undo: %v after:\n%s", err, strings.Join(trail, "\n"))
 					}
 				case 6, 7, 8:
 					waiting, err := plan.svc.Plans(t.Context(), "owner", "main", "identity", "city")
@@ -601,7 +711,7 @@ func TestPlansAgainstAModel(t *testing.T) {
 					switch action {
 					case 6:
 						plan.forget(waiting[i].ID)
-						plans = slices.Delete(plans, i, i+1)
+						plans = slices.Delete(slices.Clone(plans), i, i+1)
 					case 7:
 						if !chosen.until.IsZero() && !day.Before(chosen.until) {
 							break
@@ -620,13 +730,9 @@ func TestPlansAgainstAModel(t *testing.T) {
 						}
 					}
 				}
-				order()
-				settle()
-				want := []string{}
-				if current != nil {
-					want = append(want, current.value)
-				}
-				if got := plan.held(plan.now); !slices.Equal(got, want) {
+				slices.SortFunc(plans, func(a, b entry) int { return a.from.Compare(b.from) })
+				covers, plans = at(plan.now)
+				if got, want := plan.held(plan.now), top(covers); !slices.Equal(got, want) {
 					t.Fatalf("held %v, want %v after:\n%s", got, want, strings.Join(trail, "\n"))
 				}
 				waiting := []string{}
@@ -635,6 +741,20 @@ func TestPlansAgainstAModel(t *testing.T) {
 				}
 				if got := plan.planned(); !slices.Equal(got, waiting) {
 					t.Fatalf("planned %v, want %v after:\n%s", got, waiting, strings.Join(trail, "\n"))
+				}
+				// Asking ahead gives what will hold by then.
+				ahead := plan.now.AddDate(0, 0, 1+rng.IntN(40)).Add(time.Minute)
+				later, _ := at(ahead)
+				facts, err := plan.svc.QueryFacts(t.Context(), &profile.TemporalQuery{OwnerID: "owner", AsOf: &ahead, Limit: 10}, plan.now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := []string{}
+				for i := range facts {
+					got = append(got, facts[i].Value)
+				}
+				if !slices.Equal(got, top(later)) {
+					t.Fatalf("as of %s got %v, want %v after:\n%s", ahead.Format(time.DateOnly), got, top(later), strings.Join(trail, "\n"))
 				}
 			}
 		})
@@ -1078,7 +1198,7 @@ func TestOldArchivesGetTheirCurrentValueBack(t *testing.T) {
 	}
 	for i := range rows {
 		if rows[i].SupersededByID != nil {
-			if err := plan.store.UpdateArchiveFactLinks(t.Context(), "owner", rows[i].ID, nil, rows[i].SupersededByID); err != nil {
+			if err := plan.store.UpdateArchiveFactLinks(t.Context(), "owner", rows[i].ID, nil, rows[i].SupersededByID, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -1090,6 +1210,68 @@ func TestOldArchivesGetTheirCurrentValueBack(t *testing.T) {
 		if got := plan.fact(id); got.Status != profile.StatusSuperseded {
 			t.Fatalf("old history %s came back: %s", id, got.Status)
 		}
+	}
+}
+
+// wantOnlyItsOwnUndo undoes a forget. However late it comes, it brings back the
+// value it names or nothing, never another one.
+func (p *planRig) wantOnlyItsOwnUndo(id string) {
+	p.t.Helper()
+	value, before := p.fact(id).Value, p.held(p.now)
+	_, err := p.store.RestoreDeletedFact(p.t.Context(), "owner", id, p.now)
+	after := p.held(p.now)
+	came := slices.DeleteFunc(slices.Clone(after), func(v string) bool { return v == value || slices.Contains(before, v) })
+	if len(came) > 0 || (err != nil && !slices.Equal(before, after)) || len(after) < len(before) {
+		p.t.Fatalf("undoing %s (%v) turned %v into %v", value, err, before, after)
+	}
+}
+
+// TestALateUndoMovesNothingElse walks one subject through short stays, plans
+// and lasting changes, and undoes what was forgotten long before.
+func TestALateUndoMovesNothingElse(t *testing.T) {
+	values := []string{"Bandung", "Jakarta", "Medan", "Surabaya"}
+	for seed := range uint64(40) {
+		t.Run(strconv.FormatUint(seed, 10), func(t *testing.T) {
+			t.Parallel()
+			rng := rand.New(rand.NewPCG(seed, 17))
+			plan := emptyPlanRig(t)
+			var forgotten []string
+			for range 40 {
+				plan.now = plan.now.Add(time.Second)
+				value := values[rng.IntN(len(values))]
+				switch rng.IntN(8) {
+				case 0:
+					plan.now = plan.days(1 + rng.IntN(4))
+				case 1:
+					plan.set(value, nil, nil)
+				case 2, 3:
+					end := plan.days(1 + rng.IntN(5))
+					plan.set(value, nil, &end)
+				case 4:
+					from := plan.days(3 + rng.IntN(10))
+					plan.set(value, &from, nil)
+				case 5, 6:
+					facts, err := plan.svc.ListFacts(t.Context(), "owner", []string{profile.StatusActive, profile.StatusScheduled}[rng.IntN(2)], "", 10)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(facts) > 0 {
+						id := facts[rng.IntN(len(facts))].ID
+						plan.forget(id)
+						forgotten = append(forgotten, id)
+					}
+				case 7:
+					if len(forgotten) > 0 {
+						i := rng.IntN(len(forgotten))
+						plan.wantOnlyItsOwnUndo(forgotten[i])
+						forgotten = slices.Delete(forgotten, i, i+1)
+					}
+				}
+				if got := plan.held(plan.now); len(got) > 1 {
+					t.Fatalf("held %v", got)
+				}
+			}
+		})
 	}
 }
 
@@ -1119,13 +1301,19 @@ func TestNoSequenceLeavesTwoValuesOrAnOverduePlan(t *testing.T) {
 					at := plan.now.AddDate(0, 0, 1+rng.IntN(15))
 					from = &at
 				}
-				action := rng.IntN(10)
+				var until *time.Time
+				if rng.IntN(2) == 0 {
+					at := plan.now.AddDate(0, 0, 16+rng.IntN(15))
+					until = &at
+				}
+				plan.now = plan.now.Add(time.Second)
+				action := rng.IntN(12)
 				var err error
 				switch action {
 				case 0:
 					plan.now = plan.now.AddDate(0, 0, 1+rng.IntN(12))
 				case 1, 2:
-					_, err = plan.svc.SetTemporalFact(ctx, &profile.SetFactInput{OwnerID: "owner", Category: "identity", Key: key, Value: value, ValidFrom: from}, plan.now)
+					_, err = plan.svc.SetTemporalFact(ctx, &profile.SetFactInput{OwnerID: "owner", Category: "identity", Key: key, Value: value, ValidFrom: from, ValidUntil: until}, plan.now)
 				case 3, 4:
 					event := fmt.Sprintf("e%d", step)
 					seedEventForTemporal(t, plan.db, "main/app/"+event, event, plan.now)
@@ -1133,7 +1321,7 @@ func TestNoSequenceLeavesTwoValuesOrAnOverduePlan(t *testing.T) {
 						digest := event + strconv.Itoa(i)
 						// A forgotten value may not be learned again.
 						_, _ = plan.svc.ProposeTemporalFact(ctx, &profile.TemporalProposal{
-							OwnerID: "owner", AgentID: "main", Category: "identity", Key: key, Value: value, ValidFrom: from,
+							OwnerID: "owner", AgentID: "main", Category: "identity", Key: key, Value: value, ValidFrom: from, ValidUntil: until,
 							Evidence: &profile.Evidence{SourceEventID: event, SourceDigest: digest, Provider: "p", Model: "m", ObservedAt: plan.now},
 						}, plan.now)
 					}
@@ -1147,14 +1335,22 @@ func TestNoSequenceLeavesTwoValuesOrAnOverduePlan(t *testing.T) {
 					}
 				case 7:
 					if id := pick(`status = 'deleted'`); id != "" {
-						_, _ = plan.store.RestoreDeletedFact(ctx, "owner", id, plan.now)
+						plan.wantOnlyItsOwnUndo(id)
 					}
 				case 8:
-					if id := pick(`status IN ('active', 'scheduled', 'expired')`); id != "" {
-						_, err = plan.svc.DateFact(ctx, &profile.DateFactInput{OwnerID: "owner", FactID: id, ValidFrom: from, ClearValidFrom: from == nil, Supersede: true}, plan.now)
+					if id := pick(`status IN ('active', 'scheduled', 'expired', 'superseded')`); id != "" {
+						_, err = plan.svc.DateFact(ctx, &profile.DateFactInput{
+							OwnerID: "owner", FactID: id, ValidFrom: from, ClearValidFrom: from == nil, ValidUntil: until, ClearValidUntil: until == nil, Supersede: true,
+						}, plan.now)
 					}
 				case 9:
 					_, err = plan.svc.DeduplicateActiveFacts(ctx, "owner", plan.now)
+				case 10:
+					if id := pick(`status IN ('active', 'scheduled', 'superseded')`); id != "" {
+						err = plan.svc.RejectFact(ctx, "owner", id, plan.now)
+					}
+				case 11:
+					_, err = plan.svc.ExpireFacts(ctx, plan.now)
 				}
 				if err != nil {
 					t.Fatalf("step %d action %d: %v", step, action, err)
@@ -1170,6 +1366,9 @@ func TestNoSequenceLeavesTwoValuesOrAnOverduePlan(t *testing.T) {
 				// business of the startup cleanup.
 				seen := map[string]string{}
 				for i := range active {
+					if !active[i].ValidAt(plan.now) && active[i].ValidUntil != nil && !active[i].ValidUntil.After(plan.now) {
+						continue // Over, and waiting for the sweep.
+					}
 					slot, digest := profile.NormalizeKey(active[i].Key), active[i].ValueDigest
 					if other, taken := seen[slot]; (taken && other != digest) || (active[i].ValidFrom != nil && active[i].ValidFrom.After(plan.now)) {
 						t.Fatalf("step %d action %d: %+v", step, action, active)

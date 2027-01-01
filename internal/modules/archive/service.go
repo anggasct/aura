@@ -864,15 +864,18 @@ func (s *Service) Import(ctx context.Context, ownerID string, req *ImportRequest
 			}
 			for i := range importedFacts {
 				rec := &importedFacts[i]
-				var conflictsWith, supersededBy *string
+				var conflictsWith, supersededBy, resumes *string
 				if rec.ConflictsWithID != nil && !isTombstoned(tombstoned, TargetKindProfileFact, *rec.ConflictsWithID) {
 					conflictsWith = rec.ConflictsWithID
 				}
 				if rec.SupersededByID != nil && !isTombstoned(tombstoned, TargetKindProfileFact, *rec.SupersededByID) {
 					supersededBy = rec.SupersededByID
 				}
-				if conflictsWith != nil || supersededBy != nil {
-					if err := s.profile.UpdateFactLinks(txCtx, ownerID, rec.ID, conflictsWith, supersededBy); err != nil {
+				if rec.ResumesID != nil && !isTombstoned(tombstoned, TargetKindProfileFact, *rec.ResumesID) {
+					resumes = rec.ResumesID
+				}
+				if conflictsWith != nil || supersededBy != nil || resumes != nil {
+					if err := s.profile.UpdateFactLinks(txCtx, ownerID, rec.ID, conflictsWith, supersededBy, resumes, rec.ResumesUntil); err != nil {
 						return err
 					}
 				}
