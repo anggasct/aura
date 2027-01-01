@@ -93,6 +93,11 @@ func (s *Service) AcceptFactWithOptions(ctx stdcontext.Context, ownerID string, 
 	var accepted Fact
 	var shouldEmbed bool
 	apply := func(txCtx stdcontext.Context) error {
+		if s.store != nil {
+			if err := s.store.ActivateDue(txCtx, now); err != nil {
+				return err
+			}
+		}
 		fact, found, err := s.registry.Get(txCtx, factID)
 		if err != nil {
 			return err
@@ -111,6 +116,10 @@ func (s *Service) AcceptFactWithOptions(ctx stdcontext.Context, ownerID string, 
 				return err
 			}
 			accepted, err = s.mustGet(txCtx, factID)
+			return err
+		}
+		if s.store != nil && startsLater(fact.ValidFrom, now) {
+			accepted, err = s.acceptPlan(txCtx, &fact, now)
 			return err
 		}
 		agentID := fact.NormalizedAgentID()
@@ -141,6 +150,9 @@ func (s *Service) AcceptFactWithOptions(ctx stdcontext.Context, ownerID string, 
 		if err := s.registry.SetState(txCtx, factID, StatusActive, "", 1.0, true, now); err != nil {
 			return err
 		}
+		if err := s.consumePlan(txCtx, &fact, now); err != nil {
+			return err
+		}
 		if err := s.retireRedundantCandidatesScoped(txCtx, ownerID, agentID, &fact, now); err != nil {
 			return err
 		}
@@ -169,12 +181,29 @@ func (s *Service) AcceptFactWithOptions(ctx stdcontext.Context, ownerID string, 
 	return accepted, nil
 }
 
+// acceptPlan confirms a value that starts later. What holds until then stays.
+func (s *Service) acceptPlan(ctx stdcontext.Context, fact *Fact, now time.Time) (Fact, error) {
+	if err := s.store.makeRoom(ctx, fact, *fact.ValidFrom, now); err != nil {
+		return Fact{}, err
+	}
+	if err := s.registry.SetState(ctx, fact.ID, StatusScheduled, "", 1.0, true, now); err != nil {
+		return Fact{}, err
+	}
+	if err := s.recordAction(ctx, fact.OwnerID, fact.ID, "accept", fact, now); err != nil {
+		return Fact{}, err
+	}
+	return s.mustGet(ctx, fact.ID)
+}
+
 func (s *Service) RejectFact(ctx stdcontext.Context, ownerID, factID string, now time.Time) error {
 	return s.RejectFactScoped(ctx, ownerID, nil, factID, now)
 }
 
 func (s *Service) RejectFactScoped(ctx stdcontext.Context, ownerID string, allowedAgents []string, factID string, now time.Time) error {
 	if err := s.ownerArgs(ctx, ownerID, factID, now); err != nil {
+		return err
+	}
+	if err := s.ActivateDue(ctx, now); err != nil {
 		return err
 	}
 	fact, found, err := s.registry.Get(ctx, factID)
@@ -333,6 +362,15 @@ func (s *Service) SetTemporalFact(ctx stdcontext.Context, input *SetFactInput, n
 	var out Fact
 	var shouldEmbed bool
 	apply := func(txCtx stdcontext.Context) error {
+		if s.store != nil {
+			if err := s.store.ActivateDue(txCtx, now); err != nil {
+				return err
+			}
+			if startsLater(input.ValidFrom, now) {
+				out, err = s.schedule(txCtx, input, origin, validEntities, now)
+				return err
+			}
+		}
 		actives, err := s.matchingSlotActivesScoped(txCtx, ownerID, agentID, category, key)
 		if err != nil {
 			return err
@@ -402,6 +440,20 @@ func (s *Service) SetTemporalFact(ctx stdcontext.Context, input *SetFactInput, n
 				}
 				if found && live.OwnerID == ownerID {
 					promoted, err := s.promoteExistingTemporal(txCtx, &live, origin, actives, input.ValidFrom, input.ValidUntil, input.Sentence, input.SentenceLang, validEntities, now)
+					if err != nil {
+						return err
+					}
+					out = promoted
+					shouldEmbed = true
+					return s.consumePlan(txCtx, &promoted, now)
+				}
+				// The planned value already holds: the plan starts now.
+				next, planned, err := s.store.NextPlan(txCtx, &Fact{OwnerID: ownerID, AgentID: agentID, Category: category, Key: key})
+				if err != nil {
+					return err
+				}
+				if planned && next.ValueDigest == valueDigest {
+					promoted, err := s.promoteExistingTemporal(txCtx, &next, next.Origin, actives, input.ValidFrom, input.ValidUntil, input.Sentence, input.SentenceLang, validEntities, now)
 					if err != nil {
 						return err
 					}
@@ -522,6 +574,9 @@ func (s *Service) promoteExistingTemporal(ctx stdcontext.Context, existing *Fact
 		}
 	}
 	if s.store != nil {
+		if err := s.store.retireTwin(ctx, existing, now); err != nil {
+			return Fact{}, err
+		}
 		if err := s.store.PromoteTemporal(ctx, existing.ID, origin, validFrom, true, validUntil, true, now); err != nil {
 			return Fact{}, err
 		}
@@ -555,6 +610,12 @@ func (s *Service) promoteExistingTemporal(ctx stdcontext.Context, existing *Fact
 	return promoted, nil
 }
 
+const errNotDatable = "only active, scheduled, expired, or superseded facts can be dated"
+
+func datable(status string) bool {
+	return status == StatusActive || status == StatusScheduled || status == StatusExpired || status == StatusSuperseded
+}
+
 func (s *Service) DateFact(ctx stdcontext.Context, input *DateFactInput, now time.Time) (Fact, error) {
 	if ctx == nil {
 		return Fact{}, fault.New(ErrorCodeInvalidArgument, "context must not be nil")
@@ -573,6 +634,9 @@ func (s *Service) DateFact(ctx stdcontext.Context, input *DateFactInput, now tim
 	}
 	var updated Fact
 	err := sqlite.RunInTx(ctx, s.store.db, func(txCtx stdcontext.Context) error {
+		if err := s.store.ActivateDue(txCtx, now); err != nil {
+			return err
+		}
 		fact, found, err := s.store.GetFact(txCtx, input.FactID)
 		if err != nil {
 			return err
@@ -580,8 +644,8 @@ func (s *Service) DateFact(ctx stdcontext.Context, input *DateFactInput, now tim
 		if !found || fact.OwnerID != input.OwnerID || !agentInScope(fact.NormalizedAgentID(), input.AllowedAgents) {
 			return fault.New(ErrorCodeProfileNotFound, "fact does not exist")
 		}
-		if fact.Status != StatusActive && fact.Status != StatusExpired && fact.Status != StatusSuperseded {
-			return fault.New(ErrorCodeProfileConflict, "only active, expired, or superseded facts can be dated")
+		if !datable(fact.Status) {
+			return fault.New(ErrorCodeProfileConflict, errNotDatable)
 		}
 		nextFrom := fact.ValidFrom
 		if input.ClearValidFrom {
@@ -602,19 +666,23 @@ func (s *Service) DateFact(ctx stdcontext.Context, input *DateFactInput, now tim
 		}
 		nextStatus := fact.Status
 		if fact.Status != StatusSuperseded {
-			if isHistoricalInterval(nextUntil, now) {
-				nextStatus = StatusExpired
-			} else {
-				nextStatus = StatusActive
+			nextStatus = statusFor(nextFrom, nextUntil, now)
+		}
+		if nextStatus == StatusScheduled {
+			if err := s.store.makeRoom(txCtx, &fact, *nextFrom, now); err != nil {
+				return err
 			}
 		}
-		if fact.Status == StatusExpired && nextStatus == StatusActive {
+		if fact.Status != StatusActive && nextStatus == StatusActive {
+			if err := s.store.retireTwin(txCtx, &fact, now); err != nil {
+				return err
+			}
 			actives, err := s.matchingSlotActivesScoped(txCtx, input.OwnerID, fact.NormalizedAgentID(), fact.Category, fact.Key)
 			if err != nil {
 				return err
 			}
 			for i := range actives {
-				if actives[i].ID != fact.ID && actives[i].OwnerVerified && !input.Supersede {
+				if actives[i].ID != fact.ID && actives[i].OwnerVerified && !input.Supersede && fact.Status == StatusExpired {
 					return fault.New(ErrorCodeProfileConflict, "an owner-verified fact already holds this slot")
 				}
 			}
@@ -894,18 +962,7 @@ func (s *Service) matchingSlotActivesScoped(ctx stdcontext.Context, ownerID, age
 	var categoryActives []Fact
 	var err error
 	if s.store != nil {
-		categoryActives, err = s.store.ListFactsScoped(ctx, ownerID, []string{agent}, StatusActive, category, dedupeScanLimit)
-		if err != nil {
-			return nil, err
-		}
-		normKey := normalizeFactKey(key)
-		merged := make([]Fact, 0, len(categoryActives))
-		for i := range categoryActives {
-			if categoryActives[i].Key == key || (normKey != "" && normalizeFactKey(categoryActives[i].Key) == normKey) {
-				merged = append(merged, categoryActives[i])
-			}
-		}
-		return merged, nil
+		return s.store.slotFacts(ctx, ownerID, agent, category, key, StatusActive)
 	}
 	exactActives, err := s.registry.Active(ctx, ownerID, category, key)
 	if err != nil {

@@ -208,6 +208,9 @@ func (s *SQLiteStore) ExpireScoped(ctx context.Context, ownerID string, agents [
 	}
 	var expired []Fact
 	err := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		if err := s.ActivateDue(txCtx, now); err != nil {
+			return err
+		}
 		ids, err := s.expireScopedCandidateIDs(txCtx, ownerID, agents, now)
 		if err != nil {
 			return err

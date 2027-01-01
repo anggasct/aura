@@ -45,6 +45,7 @@ func validProfileCategory(category string) bool {
 var profileStatuses = map[string]bool{
 	StatusCandidate:  true,
 	StatusActive:     true,
+	StatusScheduled:  true,
 	StatusSuperseded: true,
 	StatusRejected:   true,
 	StatusExpired:    true,
@@ -82,6 +83,9 @@ func checkStoredFact(fact *Fact) error {
 	}
 	if strings.TrimSpace(fact.ConfidencePolicy) == "" {
 		return fault.New(ErrorCodeProfileInvalid, "profile confidence policy must not be empty")
+	}
+	if fact.Status == StatusScheduled && fact.ValidFrom == nil {
+		return fault.New(ErrorCodeProfileInvalid, "a scheduled fact needs a start")
 	}
 	if fact.ValidFrom != nil && fact.ValidUntil != nil {
 		if fact.Status == StatusSuperseded {
@@ -633,6 +637,7 @@ func (s *SQLiteStore) SearchFactsScoped(ctx context.Context, ownerID string, all
 	if category != "" && !validProfileCategory(category) {
 		return nil, fault.New(ErrorCodeProfileInvalid, "profile fact category is not valid")
 	}
+	s.activateBeforeRead(ctx, now)
 	nowUTC := now.UTC()
 	formattedNow := sqlite.FormatTime(nowUTC)
 	agents := normalizeAgentFilter(allowedAgents)
@@ -752,7 +757,7 @@ func (s *SQLiteStore) InsertCandidate(ctx context.Context, fact *Fact, evidence 
 			}
 		}
 		if stored.ConflictsWithID == "" && stored.Confidence >= minConfidence && minConfidence > 0 && stored.Status == StatusCandidate {
-			stored.Status = StatusActive
+			stored.Status = statusFor(stored.ValidFrom, nil, stored.UpdatedAt)
 		}
 		if err := s.InsertFact(ctx, &stored); err != nil {
 			return err
@@ -816,7 +821,7 @@ func (s *SQLiteStore) Reinforce(ctx context.Context, factID string, evidence *Ev
 			if conflictID != "" {
 				fact.ConflictsWithID = conflictID
 			} else {
-				fact.Status = StatusActive
+				fact.Status = statusFor(fact.ValidFrom, nil, evidence.ObservedAt)
 			}
 		}
 		if err := s.UpdateFact(ctx, &fact); err != nil {
@@ -883,7 +888,7 @@ func (s *SQLiteStore) SetState(ctx context.Context, factID, status, conflictsWit
 		fact.SupersededByID = ""
 		fact.Confidence = normalizeVerifiedConfidence(verified, confidence)
 		fact.OwnerVerified = verified
-		if verified && (status == StatusActive || status == StatusExpired) {
+		if verified && (status == StatusActive || status == StatusScheduled || status == StatusExpired) {
 			fact.TaintSource = ""
 			fact.FadedAt = nil
 		}
@@ -998,10 +1003,7 @@ func (s *SQLiteStore) PromoteTemporal(ctx context.Context, factID, origin string
 		if err := validateValidityInterval(fact.ValidFrom, fact.ValidUntil); err != nil {
 			return err
 		}
-		fact.Status = StatusActive
-		if isHistoricalInterval(fact.ValidUntil, at) {
-			fact.Status = StatusExpired
-		}
+		fact.Status = statusFor(fact.ValidFrom, fact.ValidUntil, at)
 		fact.ConflictsWithID = ""
 		fact.SupersededByID = ""
 		fact.Confidence = 1.0
@@ -1079,6 +1081,9 @@ func (s *SQLiteStore) Expire(ctx context.Context, now time.Time) ([]Fact, error)
 	}
 	var expired []Fact
 	err := sqlite.RunInTx(ctx, s.db, func(ctx context.Context) error {
+		if err := s.ActivateDue(ctx, now); err != nil {
+			return err
+		}
 		conn := sqlite.Conn(ctx, s.db)
 		ids, err := s.expireCandidateIDs(ctx, now)
 		if err != nil {

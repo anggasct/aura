@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"strings"
+	"time"
 
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/sqlite"
@@ -148,6 +149,13 @@ func (s *SQLiteStore) ImportArchiveFact(ctx context.Context, rec *ArchiveFact) (
 	if rec.TaintSource != nil {
 		taintSource = *rec.TaintSource
 	}
+	status := rec.Status
+	if status == StatusActive && rec.ValidFrom != nil {
+		// Archives from before plans had a status of their own.
+		if start, err := sqlite.ParseTime(*rec.ValidFrom); err == nil {
+			status = statusFor(&start, nil, time.Now())
+		}
+	}
 	res, err := sqlite.Conn(ctx, s.db).ExecContext(ctx, `
 		INSERT OR IGNORE INTO profile_fact (
 			id, owner_id, agent_id, category, fact_key, fact_value, value_digest,
@@ -156,7 +164,7 @@ func (s *SQLiteStore) ImportArchiveFact(ctx context.Context, rec *ArchiveFact) (
 			taint_source, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)
 	`, rec.ID, rec.OwnerID, rec.AgentID, rec.Category, rec.FactKey, rec.FactValue, rec.ValueDigest,
-		rec.Status, rec.Origin, ownerVerified, rec.Confidence, rec.ConfidencePolicyVersion,
+		status, rec.Origin, ownerVerified, rec.Confidence, rec.ConfidencePolicyVersion,
 		validFrom, validUntil, fadedAt, taintSource, rec.CreatedAt, rec.UpdatedAt)
 	if err != nil {
 		return false, sqlite.Classify(err)
@@ -186,6 +194,9 @@ func (s *SQLiteStore) UpdateArchiveFactLinks(ctx context.Context, ownerID, factI
 		WHERE owner_id = ? AND id = ?
 	`, cw, sb, ownerID, factID); err != nil {
 		return sqlite.Classify(err)
+	}
+	if supersededByID != nil {
+		return s.reopenLinked(ctx, ownerID, *supersededByID, time.Now())
 	}
 	return nil
 }

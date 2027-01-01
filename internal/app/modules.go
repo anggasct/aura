@@ -20490,6 +20490,13 @@ type appArchiveProfileAdapter struct {
 }
 
 func (a *appArchiveProfileAdapter) ListOwnerFacts(ctx context.Context, ownerID string) ([]archive.ProfileFactRecord, error) {
+	now := time.Now().UTC()
+	if err := a.store.ActivateDue(ctx, now); err != nil {
+		return nil, err
+	}
+	if _, err := a.store.Expire(ctx, now); err != nil {
+		return nil, err
+	}
 	rows, err := a.store.ListOwnerFactsForArchive(ctx, ownerID)
 	if err != nil {
 		return nil, err
@@ -38423,6 +38430,9 @@ func (a *appMemoryPageAdapter) buildFactItem(ctx context.Context, ownerID string
 		}
 	}
 	originText := formatFactOriginLine(fact, len(sessionIDs), firstOrigin, projectName, latestObserved, outside, now)
+	if dates := a.factDates(ctx, fact, now); dates != "" {
+		originText = dates + " · " + originText
+	}
 	personaLabel := ""
 	agentID := fact.NormalizedAgentID()
 	if agentID != "" && agentID != profile.DefaultAgentID {
@@ -38453,6 +38463,43 @@ func (a *appMemoryPageAdapter) buildFactItem(ctx context.Context, ownerID string
 		UpdatedAt:  fact.UpdatedAt,
 		LastUsedAt: fact.LastUsedAt,
 	}
+}
+
+// factDates says when a planned value starts, or when the current one stops, by
+// the owner's clock.
+func (a *appMemoryPageAdapter) factDates(ctx context.Context, fact *profile.Fact, now time.Time) string {
+	label, at := "Until", fact.ValidUntil
+	switch fact.Status {
+	case profile.StatusScheduled:
+		label, at = "Starts", fact.ValidFrom
+	case profile.StatusCandidate:
+		if fact.ValidFrom != nil && fact.ValidFrom.After(now) {
+			label, at = "Starts", fact.ValidFrom
+		}
+	case profile.StatusActive:
+		if a.profileStore == nil {
+			break
+		}
+		if plan, found, err := a.profileStore.NextPlan(ctx, fact); err == nil && found && (at == nil || plan.ValidFrom.Before(*at)) {
+			at = plan.ValidFrom
+		}
+	default:
+		return ""
+	}
+	if at == nil || !at.After(now) {
+		return ""
+	}
+	zone := time.UTC
+	if cfg := a.effectiveConfig(); cfg != nil && cfg.Owner != nil && cfg.Owner.Timezone != "" {
+		if loaded, err := time.LoadLocation(cfg.Owner.Timezone); err == nil {
+			zone = loaded
+		}
+	}
+	layout := "2 January"
+	if at.In(zone).Year() != now.In(zone).Year() {
+		layout = "2 January 2006"
+	}
+	return label + " " + at.In(zone).Format(layout)
 }
 
 func formatFactOriginLine(fact *profile.Fact, chatCount int, sessionOrigin, projectName string, latestObserved time.Time, outside bool, now time.Time) string {
@@ -39564,10 +39611,14 @@ func (a *appMemoryPageAdapter) Search(ctx context.Context, ownerID, query, inGro
 			return appchannel.MemorySearchResponse{}, mapProfileToAppError(err)
 		}
 		for i := range facts {
+			part := facts[i].Value
+			if dates := a.factDates(ctx, &facts[i], now); dates != "" {
+				part += " · " + dates
+			}
 			resp.Facts = append(resp.Facts, appchannel.MemorySearchHit{
 				Kind:  "fact",
 				Title: profile.DisplaySentence(&facts[i]),
-				Part:  facts[i].Value,
+				Part:  part,
 				At:    facts[i].UpdatedAt,
 				Ref:   map[string]any{"fact_id": facts[i].ID, "category": facts[i].Category},
 			})

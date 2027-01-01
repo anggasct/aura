@@ -720,6 +720,157 @@ CREATE TABLE owner_about (
 );
 `
 
+const scheduledFactsStepVersion = 193
+
+// Values that start later move out of the active ones. They used to close the
+// value they were meant to replace as soon as they were stored. Those values
+// come back, but only while the plan that closed them, or the plan that took
+// its place, still stands: a value the owner has replaced or dropped since must
+// not return. The walk goes from the plans back through plans only.
+const scheduledFactsStepSQL = `
+DROP TRIGGER IF EXISTS profile_fact_fts_insert;
+DROP TRIGGER IF EXISTS profile_fact_fts_delete;
+DROP TRIGGER IF EXISTS profile_fact_fts_update;
+DROP TRIGGER IF EXISTS profile_embedding_cleanup_update;
+
+CREATE TABLE profile_fact_new (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL DEFAULT 'main' CHECK (length(trim(agent_id)) > 0),
+    category TEXT NOT NULL CHECK (length(trim(category)) > 0),
+    fact_key TEXT NOT NULL,
+    fact_value TEXT NOT NULL,
+    value_digest TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('candidate','active','scheduled','superseded','rejected','expired','deleted')),
+    origin TEXT NOT NULL CHECK (origin IN ('derived','owner','agent')),
+    owner_verified INTEGER NOT NULL DEFAULT 0 CHECK (owner_verified IN (0,1)),
+    confidence REAL NOT NULL CHECK (confidence >= 0.0 AND confidence <= 1.0),
+    confidence_policy_version TEXT NOT NULL,
+    conflicts_with_id TEXT REFERENCES profile_fact(id) ON DELETE SET NULL,
+    superseded_by_id TEXT REFERENCES profile_fact(id) ON DELETE SET NULL,
+    valid_from TEXT CHECK (valid_from IS NULL OR length(trim(valid_from)) > 0),
+    valid_until TEXT CHECK (valid_until IS NULL OR length(trim(valid_until)) > 0),
+    faded_at TEXT CHECK (faded_at IS NULL OR length(trim(faded_at)) > 0),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    taint_source TEXT,
+    sentence TEXT NOT NULL DEFAULT '',
+    sentence_lang TEXT NOT NULL DEFAULT '',
+    last_used_at TEXT,
+    CHECK (status <> 'scheduled' OR valid_from IS NOT NULL)
+);
+
+INSERT INTO profile_fact_new (
+    id, owner_id, agent_id, category, fact_key, fact_value, value_digest, status, origin,
+    owner_verified, confidence, confidence_policy_version, conflicts_with_id, superseded_by_id,
+    valid_from, valid_until, faded_at, created_at, updated_at, taint_source,
+    sentence, sentence_lang, last_used_at
+)
+SELECT
+    id, owner_id, agent_id, category, fact_key, fact_value, value_digest, status, origin,
+    owner_verified, confidence, confidence_policy_version, conflicts_with_id, superseded_by_id,
+    valid_from, valid_until, faded_at, created_at, updated_at, taint_source,
+    sentence, sentence_lang, last_used_at
+FROM profile_fact;
+
+DROP TABLE profile_fact;
+ALTER TABLE profile_fact_new RENAME TO profile_fact;
+
+UPDATE profile_fact SET status = 'superseded'
+WHERE status = 'active' AND strftime('%Y-%m-%dT%H:%M:%fZ', valid_from) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    AND strftime('%Y-%m-%dT%H:%M:%fZ', valid_until) <= strftime('%Y-%m-%dT%H:%M:%fZ', valid_from);
+
+UPDATE profile_fact SET status = 'scheduled'
+WHERE status = 'active' AND strftime('%Y-%m-%dT%H:%M:%fZ', valid_from) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now');
+
+CREATE TABLE profile_fact_waiting AS
+WITH RECURSIVE waiting(id) AS (
+    SELECT id FROM profile_fact WHERE status = 'scheduled'
+    UNION
+    SELECT f.id FROM profile_fact f
+    JOIN waiting w ON f.superseded_by_id = w.id
+    JOIN profile_fact p ON p.id = w.id AND strftime('%Y-%m-%dT%H:%M:%fZ', p.valid_from) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    WHERE f.status = 'superseded' AND strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_until) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+)
+SELECT f.id, f.owner_id, f.agent_id, f.category, f.fact_key, f.value_digest, f.superseded_by_id, f.updated_at,
+    strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_from) AS starts
+FROM profile_fact f JOIN waiting w ON w.id = f.id
+WHERE f.status = 'superseded' AND (f.valid_from IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_until) > strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_from));
+
+UPDATE profile_fact SET status = 'scheduled', valid_until = NULL, superseded_by_id = NULL
+WHERE id IN (
+    SELECT w.id FROM profile_fact_waiting w
+    WHERE w.starts > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        AND NOT EXISTS (
+            SELECT 1 FROM profile_fact p
+            WHERE p.status = 'scheduled' AND p.owner_id = w.owner_id AND p.agent_id = w.agent_id
+                AND p.category = w.category AND p.fact_key = w.fact_key AND p.value_digest = w.value_digest
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM profile_fact_waiting o
+            WHERE o.owner_id = w.owner_id AND o.agent_id = w.agent_id
+                AND o.category = w.category AND o.fact_key = w.fact_key AND o.value_digest = w.value_digest
+                AND (o.starts > w.starts OR (o.starts = w.starts AND o.id > w.id))
+        )
+);
+
+UPDATE profile_fact SET status = 'active', valid_until = NULL, superseded_by_id = NULL
+WHERE id IN (
+    SELECT w.id FROM profile_fact_waiting w
+    WHERE (w.starts IS NULL OR w.starts <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        AND NOT EXISTS (
+            SELECT 1 FROM profile_fact a
+            WHERE a.status IN ('active', 'candidate') AND a.owner_id = w.owner_id AND a.agent_id = w.agent_id
+                AND a.category = w.category AND a.fact_key = w.fact_key
+                AND (a.status = 'active' OR a.value_digest = w.value_digest)
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM profile_fact_waiting o
+            WHERE (o.starts IS NULL OR o.starts <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                AND (o.superseded_by_id = w.superseded_by_id
+                    OR (o.owner_id = w.owner_id AND o.agent_id = w.agent_id AND o.category = w.category AND o.fact_key = w.fact_key))
+                AND (strftime('%Y-%m-%dT%H:%M:%fZ', o.updated_at) > strftime('%Y-%m-%dT%H:%M:%fZ', w.updated_at)
+                    OR (strftime('%Y-%m-%dT%H:%M:%fZ', o.updated_at) = strftime('%Y-%m-%dT%H:%M:%fZ', w.updated_at) AND o.id > w.id))
+        )
+);
+
+DROP TABLE profile_fact_waiting;
+
+DELETE FROM profile_embedding WHERE fact_id IN (SELECT id FROM profile_fact WHERE status = 'scheduled');
+
+CREATE UNIQUE INDEX profile_fact_live_uidx
+    ON profile_fact(owner_id, agent_id, category, fact_key, value_digest)
+    WHERE status IN ('candidate','active');
+
+CREATE UNIQUE INDEX profile_fact_scheduled_uidx
+    ON profile_fact(owner_id, agent_id, category, fact_key, value_digest)
+    WHERE status = 'scheduled';
+
+CREATE INDEX profile_fact_lookup_idx
+    ON profile_fact(owner_id, agent_id, status, category, fact_key, valid_until, confidence DESC, id);
+
+CREATE INDEX profile_fact_temporal_idx
+    ON profile_fact(owner_id, agent_id, status, valid_from, valid_until);
+
+CREATE INDEX profile_fact_superseded_idx
+    ON profile_fact(superseded_by_id)
+    WHERE superseded_by_id IS NOT NULL;
+
+CREATE TRIGGER profile_fact_fts_insert AFTER INSERT ON profile_fact BEGIN INSERT INTO profile_fact_fts(rowid, fact_key, fact_value) VALUES (new.rowid, new.fact_key, new.fact_value); END;
+
+CREATE TRIGGER profile_fact_fts_delete AFTER DELETE ON profile_fact BEGIN INSERT INTO profile_fact_fts(profile_fact_fts, rowid, fact_key, fact_value) VALUES ('delete', old.rowid, old.fact_key, old.fact_value); END;
+
+CREATE TRIGGER profile_fact_fts_update AFTER UPDATE OF fact_key, fact_value ON profile_fact BEGIN INSERT INTO profile_fact_fts(profile_fact_fts, rowid, fact_key, fact_value) VALUES ('delete', old.rowid, old.fact_key, old.fact_value); INSERT INTO profile_fact_fts(rowid, fact_key, fact_value) VALUES (new.rowid, new.fact_key, new.fact_value); END;
+
+CREATE TRIGGER profile_embedding_cleanup_update AFTER UPDATE OF status, owner_verified, faded_at, fact_key, fact_value ON profile_fact
+WHEN new.status != 'active' OR new.owner_verified != 1 OR new.faded_at IS NOT NULL OR new.fact_key != old.fact_key OR new.fact_value != old.fact_value
+BEGIN
+    DELETE FROM profile_embedding WHERE fact_id = new.id;
+END;
+
+INSERT INTO profile_fact_fts(profile_fact_fts) VALUES ('rebuild');
+`
+
 func Schema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "profile",
@@ -733,6 +884,7 @@ func Schema() sqlite.SchemaOwner {
 			{Version: temporalMemoryStepVersion, SQL: temporalMemoryStepSQL},
 			{Version: entityKindExpansionStepVersion, SQL: entityKindExpansionStepSQL, DisableForeignKeys: true},
 			{Version: memoryPageStepVersion, SQL: memoryPageStepSQL},
+			{Version: scheduledFactsStepVersion, SQL: scheduledFactsStepSQL, DisableForeignKeys: true},
 		},
 	}
 }

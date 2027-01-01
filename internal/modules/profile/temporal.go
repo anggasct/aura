@@ -1039,6 +1039,9 @@ func (s *SQLiteStore) SoftDeleteFacts(ctx context.Context, factIDs, entityIDs []
 	}
 	written := 0
 	err := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		if err := s.ActivateDue(txCtx, now); err != nil {
+			return err
+		}
 		conn := sqlite.Conn(txCtx, s.db)
 		if len(factIDs) > 0 {
 			formattedNow := sqlite.FormatTime(now.UTC())
@@ -1119,12 +1122,25 @@ func (s *SQLiteStore) QueryTemporalFacts(ctx context.Context, query *TemporalQue
 	if query.Status != "" && !profileStatuses[query.Status] {
 		return nil, fault.New(ErrorCodeProfileInvalid, "profile fact status is not valid")
 	}
+	s.activateBeforeRead(ctx, now)
 	asOf := now.UTC()
 	hasExplicitAsOf := query.AsOf != nil && !query.AsOf.IsZero()
 	if hasExplicitAsOf {
 		asOf = query.AsOf.UTC()
 	}
 	agents := normalizeAgentFilter(query.AllowedAgents)
+	var gone map[string]bool
+	if hasExplicitAsOf && asOf.After(now) {
+		actives, err := s.ListFactsScoped(ctx, query.OwnerID, agents, StatusActive, query.Category, maxSubjectFacts)
+		if err != nil {
+			return nil, err
+		}
+		plans, err := s.ListFactsScoped(ctx, query.OwnerID, agents, StatusScheduled, query.Category, maxSubjectFacts)
+		if err != nil {
+			return nil, err
+		}
+		gone = replacedAt(actives, plans, asOf)
+	}
 	var entityIDs []string
 	if strings.TrimSpace(query.Entity) != "" {
 		entities, err := s.FindMatchingEntities(ctx, query.OwnerID, agents, query.Entity)
@@ -1190,7 +1206,7 @@ func (s *SQLiteStore) QueryTemporalFacts(ctx context.Context, query *TemporalQue
 		sqlQuery.WriteString(" AND f.status = ?")
 		args = append(args, query.Status)
 	case hasExplicitAsOf:
-		sqlQuery.WriteString(" AND f.status IN ('active','superseded','expired')")
+		sqlQuery.WriteString(" AND f.status IN ('active','scheduled','superseded','expired')")
 	case query.IncludeHistory:
 		sqlQuery.WriteString(" AND f.status != 'deleted'")
 	default:
@@ -1221,6 +1237,9 @@ func (s *SQLiteStore) QueryTemporalFacts(ctx context.Context, query *TemporalQue
 			return nil, err
 		}
 		if (hasExplicitAsOf || !query.IncludeHistory) && !fact.ValidAt(asOf) {
+			continue
+		}
+		if gone[fact.ID] {
 			continue
 		}
 		out = append(out, fact)

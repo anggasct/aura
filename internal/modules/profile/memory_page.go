@@ -356,12 +356,13 @@ func (s *SQLiteStore) ListRememberedPage(ctx context.Context, ownerID, group, cu
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
+	s.activateBeforeRead(ctx, now)
 	formattedNow := sqlite.FormatTime(now.UTC())
 	var conds []string
 	var args []any
 	conds = append(conds,
 		"owner_id = ?",
-		"status = 'active'",
+		"status IN ('active', 'scheduled')",
 		"owner_verified = 1",
 		"faded_at IS NULL",
 		"(valid_until IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', valid_until) > strftime('%Y-%m-%dT%H:%M:%fZ', ?))",
@@ -486,6 +487,7 @@ func (s *SQLiteStore) ListEarlierVersions(ctx context.Context, fact *Fact, limit
 		 WHERE owner_id = ? AND agent_id = ? AND category = ? AND fact_key = ?
 		   AND id <> ?
 		   AND (status IN ('superseded', 'expired') OR faded_at IS NOT NULL)
+		   AND (valid_from IS NULL OR valid_until IS NULL OR valid_from <> valid_until)
 		 ORDER BY updated_at DESC, id DESC
 		 LIMIT ?`,
 		fact.OwnerID, fact.NormalizedAgentID(), fact.Category, fact.Key, fact.ID, limit,
@@ -540,6 +542,15 @@ func (s *SQLiteStore) RestoreDeletedFact(ctx context.Context, ownerID, factID st
 		if fact.OwnerVerified {
 			nextStatus = StatusActive
 		}
+		// A plan that was forgotten before its start comes back as one.
+		if nextStatus == StatusActive && startsLater(fact.ValidFrom, fact.UpdatedAt) {
+			nextStatus = StatusScheduled
+		}
+		// One that had been replaced before it started goes back to history.
+		replaced := fact.ValidFrom != nil && fact.ValidUntil != nil && !fact.ValidFrom.Before(*fact.ValidUntil)
+		if replaced {
+			nextStatus = StatusSuperseded
+		}
 		conn := sqlite.Conn(txCtx, s.db)
 		if _, err := conn.ExecContext(txCtx,
 			`UPDATE profile_fact SET status = ?, updated_at = ? WHERE id = ? AND owner_id = ?`,
@@ -557,6 +568,9 @@ func (s *SQLiteStore) RestoreDeletedFact(ctx context.Context, ownerID, factID st
 		); err != nil {
 			return sqlite.Classify(fmt.Errorf("remove restored fact tombstone: %w", err))
 		}
+		if err := s.ActivateDue(txCtx, nowUTC); err != nil {
+			return err
+		}
 		var rFound bool
 		restored, rFound, err = s.GetFact(txCtx, factID)
 		if err != nil {
@@ -564,6 +578,28 @@ func (s *SQLiteStore) RestoreDeletedFact(ctx context.Context, ownerID, factID st
 		}
 		if !rFound {
 			return fault.New(ErrorCodeProfileNotFound, "fact does not exist")
+		}
+		taken := restored.Status == StatusSuperseded && !replaced
+		if restored.Status == StatusActive {
+			holders, err := s.slotFacts(txCtx, ownerID, restored.AgentID, restored.Category, restored.Key, StatusActive)
+			if err != nil {
+				return err
+			}
+			for i := range holders {
+				switch {
+				case holders[i].ID == restored.ID:
+				case holders[i].OwnerVerified:
+					taken = true
+				default:
+					// What Aura guessed in the meantime gives way.
+					if err := s.SupersedeFact(txCtx, holders[i].ID, restored.ID, nowUTC, nowUTC); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if taken {
+			return fault.New(ErrorCodeProfileConflict, "a newer value has taken its place")
 		}
 		return nil
 	})
@@ -688,7 +724,7 @@ func (s *SQLiteStore) ListOrphanedEntityIDs(ctx context.Context, ownerID string,
 				FROM profile_fact_entity pfe
 				JOIN profile_fact pf ON pf.id = pfe.fact_id
 				WHERE pf.owner_id = ?
-				  AND pf.status = 'active'
+				  AND pf.status IN ('active', 'scheduled')
 				  AND pfe.entity_id IN (`+placeholders+`)
 			`, args...)
 			if err != nil {
@@ -791,6 +827,9 @@ func (s *SQLiteStore) DeleteSingleSourceSessionFacts(ctx context.Context, ownerI
 	}
 	deleted := 0
 	err := sqlite.RunInTx(ctx, s.db, func(txCtx context.Context) error {
+		if err := s.ActivateDue(txCtx, time.Now()); err != nil {
+			return err
+		}
 		conn := sqlite.Conn(txCtx, s.db)
 		var factIDs []string
 		if err := func() error {
@@ -891,6 +930,7 @@ func (s *SQLiteStore) SearchOwnerFactsSafe(ctx context.Context, ownerID, rawQuer
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
+	s.activateBeforeRead(ctx, now)
 	formattedNow := sqlite.FormatTime(now.UTC())
 	conn := sqlite.Conn(ctx, s.db)
 	rows, err := conn.QueryContext(ctx, `
@@ -902,7 +942,7 @@ func (s *SQLiteStore) SearchOwnerFactsSafe(ctx context.Context, ownerID, rawQuer
 		JOIN profile_fact f ON f.rowid = profile_fact_fts.rowid
 		WHERE profile_fact_fts MATCH ?
 		  AND f.owner_id = ?
-		  AND f.status = 'active'
+		  AND f.status IN ('active', 'scheduled')
 		  AND f.owner_verified = 1
 		  AND f.faded_at IS NULL
 		  AND (f.valid_until IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_until) > strftime('%Y-%m-%dT%H:%M:%fZ', ?))
@@ -932,7 +972,7 @@ func (s *SQLiteStore) SearchOwnerFactsSafe(ctx context.Context, ownerID, rawQuer
 			SELECT `+selectProfileFactColumns+`
 			FROM profile_fact
 			WHERE owner_id = ?
-			  AND status = 'active'
+			  AND status IN ('active', 'scheduled')
 			  AND owner_verified = 1
 			  AND faded_at IS NULL
 			  AND lower(sentence) LIKE ?
@@ -1029,7 +1069,17 @@ func (s *Service) ChangeFactBySentence(ctx context.Context, ownerID, factID, sen
 	if key == "" {
 		key = "owner_note"
 	}
+	// Rewording keeps the dates that are still ahead.
+	var validFrom, validUntil *time.Time
+	if startsLater(existing.ValidFrom, now) {
+		validFrom = existing.ValidFrom
+	}
+	if existing.ValidUntil != nil && existing.ValidUntil.After(now) {
+		validUntil = existing.ValidUntil
+	}
 	updated, err := s.SetTemporalFact(ctx, &SetFactInput{
+		ValidFrom:    validFrom,
+		ValidUntil:   validUntil,
 		OwnerID:      ownerID,
 		AgentID:      existing.NormalizedAgentID(),
 		Category:     category,

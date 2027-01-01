@@ -65,7 +65,7 @@ func UnavailableOperations() *Operations {
 }
 
 func (o *Operations) Bindings() []operation.Binding {
-	return []operation.Binding{
+	bindings := []operation.Binding{
 		{ID: operationAccept, Handle: o.accept, Preview: o.previewAccept},
 		{ID: operationConsolidate, Handle: o.consolidate},
 		{ID: operationDate, Handle: o.date, Preview: o.previewDate},
@@ -78,6 +78,28 @@ func (o *Operations) Bindings() []operation.Binding {
 		{ID: operationSet, Handle: o.set, Preview: o.previewSet},
 		{ID: operationShow, Handle: o.show},
 		{ID: operationTimeline, Handle: o.timeline},
+	}
+	for i := range bindings {
+		handle, preview := bindings[i].Handle, bindings[i].Preview
+		bindings[i].Handle = func(ctx context.Context, call *operation.Call) (operation.Result, error) {
+			o.activateDue(ctx)
+			return handle(ctx, call)
+		}
+		if preview != nil {
+			bindings[i].Preview = func(ctx context.Context, call *operation.Call) (operation.Preview, error) {
+				o.activateDue(ctx)
+				return preview(ctx, call)
+			}
+		}
+	}
+	return bindings
+}
+
+// activateDue brings the facts up to date before a command looks at them, so a
+// preview and its approval see the same state.
+func (o *Operations) activateDue(ctx context.Context) {
+	if o.service != nil && o.service.store != nil {
+		o.service.store.activateBeforeRead(ctx, o.now().UTC())
 	}
 }
 
@@ -526,6 +548,11 @@ func (o *Operations) review(ctx context.Context, call *operation.Call) (operatio
 	if err != nil {
 		return operation.Result{}, moduleFailure(err)
 	}
+	plans, err := o.service.ListFactsScoped(ctx, principal.OwnerID, scope, StatusScheduled, "", reviewedFactsCap)
+	if err != nil {
+		return operation.Result{}, moduleFailure(err)
+	}
+	actives = append(actives, plans...)
 	var conflicted, plain, unverified []reviewRow
 	for i := range candidates {
 		fact := &candidates[i]
@@ -578,7 +605,16 @@ func taintDisplay(source string) string {
 	return turn.NeutralizeUntrustedMarkers(source)
 }
 
-func acceptDigest(fact *Fact, actives []Fact, entities []EntityLink, supersede bool) string {
+func writePlanDigest(h hash.Hash, plans []Fact) {
+	writeDigestPart(h, strconv.Itoa(len(plans)))
+	for i := range plans {
+		writeDigestPart(h, factDigest(&plans[i]))
+		writeDigestPart(h, formatExpiryUTC(plans[i].ValidFrom))
+		writeDigestPart(h, formatExpiryUTC(plans[i].ValidUntil))
+	}
+}
+
+func acceptDigest(fact *Fact, actives, plans []Fact, entities []EntityLink, supersede bool) string {
 	if fact == nil {
 		return ""
 	}
@@ -601,6 +637,7 @@ func acceptDigest(fact *Fact, actives []Fact, entities []EntityLink, supersede b
 		writeDigestPart(h, ordered[i].ValueDigest)
 		writeDigestPart(h, strconv.FormatBool(ordered[i].OwnerVerified))
 	}
+	writePlanDigest(h, plans)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -615,7 +652,43 @@ func formatEntityLinkSummary(entities []EntityLink) string {
 	return strings.Join(parts, ", ")
 }
 
-func acceptPreviewLines(fact *Fact, actives []Fact, entities []EntityLink, supersede, historical bool) []string {
+func factLine(fact *Fact) string {
+	return fact.ID + ": " + turn.NeutralizeUntrustedMarkers(fact.Key) + " = " + turn.NeutralizeUntrustedMarkers(fact.Value)
+}
+
+// planLines says what storing a value does to the dates around it: what stays
+// until it starts, which plans it replaces and which remain.
+func planLines(id, valueDigest string, validFrom *time.Time, actives, plans []Fact, now time.Time) []string {
+	var lines []string
+	later := startsLater(validFrom, now)
+	if later {
+		lines = append(lines, "Takes effect on "+formatExpiryUTC(validFrom)+".")
+		ordered := sortedSlotActives(actives)
+		for i := range ordered {
+			lines = append(lines, "Stays in force until then: "+factLine(&ordered[i]))
+		}
+	}
+	first := true
+	for i := range plans {
+		if plans[i].ID == id {
+			first = false
+			continue
+		}
+		replaced := first && plans[i].ValueDigest == valueDigest
+		if later {
+			replaced = replacedBy(&plans[i], valueDigest, *validFrom)
+		}
+		first = false
+		verb := "Keeps"
+		if replaced {
+			verb = "Replaces"
+		}
+		lines = append(lines, verb+" the change planned for "+formatExpiryUTC(plans[i].ValidFrom)+": "+factLine(&plans[i]))
+	}
+	return lines
+}
+
+func acceptPreviewLines(fact *Fact, actives, plans []Fact, supersede bool, now time.Time) []string {
 	if fact == nil {
 		return nil
 	}
@@ -627,19 +700,20 @@ func acceptPreviewLines(fact *Fact, actives []Fact, entities []EntityLink, super
 		"Origin: " + fact.Origin,
 		"Valid from: " + cmp.Or(formatExpiryUTC(fact.ValidFrom), "none"),
 		"Valid until: " + cmp.Or(formatExpiryUTC(fact.ValidUntil), "none"),
-		"Entities: " + formatEntityLinkSummary(entities),
+		"Entities: " + formatEntityLinkSummary(fact.Entities),
 		"Supersede: " + strconv.FormatBool(supersede),
 		"Taint source: " + taintDisplay(fact.TaintSource),
 	}
-	if !historical {
-		ordered := sortedSlotActives(actives)
-		for i := range ordered {
-			active := &ordered[i]
-			if active.ID == fact.ID {
-				continue
+	if !isHistoricalInterval(fact.ValidUntil, now) {
+		if !startsLater(fact.ValidFrom, now) {
+			ordered := sortedSlotActives(actives)
+			for i := range ordered {
+				if ordered[i].ID != fact.ID {
+					lines = append(lines, "Supersedes active fact "+factLine(&ordered[i]))
+				}
 			}
-			lines = append(lines, "Supersedes active fact "+active.ID+": "+turn.NeutralizeUntrustedMarkers(active.Key)+" = "+turn.NeutralizeUntrustedMarkers(active.Value))
 		}
+		lines = append(lines, planLines(fact.ID, fact.ValueDigest, fact.ValidFrom, actives, plans, now)...)
 	}
 	lines = append(lines, "Accepting marks this fact owner-verified for every owner turn and clears its taint source.")
 	return lines
@@ -665,26 +739,31 @@ func (o *Operations) previewAccept(ctx context.Context, call *operation.Call) (o
 	if err != nil {
 		return operation.Preview{}, moduleFailure(err)
 	}
-	historical := isHistoricalInterval(fact.ValidUntil, o.now().UTC())
-	if !historical {
+	now := o.now().UTC()
+	plans, err := o.service.Plans(ctx, principal.OwnerID, fact.NormalizedAgentID(), fact.Category, fact.Key)
+	if err != nil {
+		return operation.Preview{}, moduleFailure(err)
+	}
+	historical := isHistoricalInterval(fact.ValidUntil, now)
+	if !historical && !startsLater(fact.ValidFrom, now) {
 		for i := range actives {
 			if actives[i].ID != fact.ID && actives[i].OwnerVerified && !in.Supersede {
 				return operation.Preview{}, moduleFailure(fault.New(ErrorCodeProfileConflict, "an owner-verified fact already holds this slot"))
 			}
 		}
 	}
-	digest := acceptDigest(&fact, actives, fact.Entities, in.Supersede)
+	digest := acceptDigest(&fact, actives, plans, fact.Entities, in.Supersede)
 	switch call.Caller.Surface {
 	case operation.SurfaceAgent:
 		if fact.Status == StatusActive && fact.OwnerVerified && fact.TaintSource == "" && !hasOtherSlotActive(fact.ID, actives) {
 			return operation.Preview{Lines: []string{"fact is already owner-verified"}, Digest: digest, Empty: true}, nil
 		}
-		return operation.Preview{Lines: acceptPreviewLines(&fact, actives, fact.Entities, in.Supersede, historical), Digest: digest}, nil
+		return operation.Preview{Lines: acceptPreviewLines(&fact, actives, plans, in.Supersede, now), Digest: digest}, nil
 	case operation.SurfaceCLI, operation.SurfaceChat:
 		if fact.TaintSource == "" {
 			return operation.Preview{Digest: digest, Direct: true}, nil
 		}
-		return operation.Preview{Lines: acceptPreviewLines(&fact, actives, fact.Entities, in.Supersede, historical), Digest: digest}, nil
+		return operation.Preview{Lines: acceptPreviewLines(&fact, actives, plans, in.Supersede, now), Digest: digest}, nil
 	default:
 		return operation.Preview{}, operation.NewError(operation.ErrorCodeNotExposed, "operation: this surface cannot accept a fact")
 	}
@@ -713,7 +792,11 @@ func (o *Operations) accept(ctx context.Context, call *operation.Call) (operatio
 		if err != nil {
 			return operation.Result{}, err
 		}
-		currentDigest := acceptDigest(&current, actives, current.Entities, in.Supersede)
+		plans, err := o.service.Plans(txCtx, principal.OwnerID, current.NormalizedAgentID(), current.Category, current.Key)
+		if err != nil {
+			return operation.Result{}, err
+		}
+		currentDigest := acceptDigest(&current, actives, plans, current.Entities, in.Supersede)
 		switch call.Caller.Surface {
 		case operation.SurfaceAgent:
 			if call.PreviewDigest == "" {
@@ -823,8 +906,8 @@ func (o *Operations) previewDate(ctx context.Context, call *operation.Call) (ope
 	if err != nil {
 		return operation.Preview{}, moduleFailure(err)
 	}
-	if fact.Status != StatusActive && fact.Status != StatusExpired && fact.Status != StatusSuperseded {
-		return operation.Preview{}, moduleFailure(fault.New(ErrorCodeProfileConflict, "only active, expired, or superseded facts can be dated"))
+	if !datable(fact.Status) {
+		return operation.Preview{}, moduleFailure(fault.New(ErrorCodeProfileConflict, errNotDatable))
 	}
 	nextFrom := fact.ValidFrom
 	if in.ClearValidFrom {
@@ -1148,7 +1231,7 @@ func (o *Operations) parseSetRequest(call *operation.Call) (*setRequest, error) 
 	}, nil
 }
 
-func setPreviewDigest(req *setRequest, valueDigest string, target *Fact, actives []Fact) string {
+func setPreviewDigest(req *setRequest, valueDigest string, target *Fact, actives, plans []Fact) string {
 	h := sha256.New()
 	writeDigestPart(h, req.agentID)
 	writeDigestPart(h, req.category)
@@ -1177,12 +1260,15 @@ func setPreviewDigest(req *setRequest, valueDigest string, target *Fact, actives
 		writeDigestPart(h, ordered[i].ValueDigest)
 		writeDigestPart(h, strconv.FormatBool(ordered[i].OwnerVerified))
 	}
+	writePlanDigest(h, plans)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func setPreviewLines(req *setRequest, target *Fact, targetID string, actives []Fact, historical bool) []string {
+func setPreviewLines(req *setRequest, target *Fact, targetID string, actives, plans []Fact, now time.Time) []string {
 	var lines []string
-	if target != nil {
+	historical := isHistoricalInterval(req.validUntil, now)
+	later := startsLater(req.validFrom, now)
+	if target != nil && (!later || target.Status == StatusCandidate) {
 		switch target.Status {
 		case StatusCandidate:
 			lines = append(lines, "Promotes existing candidate "+target.ID+" (origin="+target.Origin+", taint="+taintDisplay(target.TaintSource)+").")
@@ -1195,13 +1281,21 @@ func setPreviewLines(req *setRequest, target *Fact, targetID string, actives []F
 	ordered := sortedSlotActives(actives)
 	for i := range ordered {
 		active := &ordered[i]
-		if active.ID == targetID {
+		if active.ID == targetID || later {
 			continue
 		}
 		if historical && !shouldHistoricalFactSupersede(active, req.validFrom, req.validUntil) {
 			continue
 		}
-		lines = append(lines, "Supersedes active fact "+active.ID+": "+turn.NeutralizeUntrustedMarkers(active.Key)+" = "+turn.NeutralizeUntrustedMarkers(active.Value))
+		lines = append(lines, "Supersedes active fact "+factLine(active))
+	}
+	if !historical {
+		digest := ValueDigest(req.value)
+		if !later && target != nil && target.Status == StatusActive {
+			// Repeating what already holds leaves every plan as it is.
+			digest = ""
+		}
+		lines = append(lines, planLines("", digest, req.validFrom, actives, plans, now)...)
 	}
 	lines = append(lines, "Approving stores this fact as owner-verified for every owner turn.")
 	return lines
@@ -1222,7 +1316,11 @@ func (o *Operations) previewSet(ctx context.Context, call *operation.Call) (oper
 		return operation.Preview{}, moduleFailure(err)
 	}
 	valueDigest := ValueDigest(request.value)
-	digest := setPreviewDigest(request, valueDigest, target, actives)
+	plans, err := o.service.Plans(ctx, principal.OwnerID, request.agentID, request.category, request.key)
+	if err != nil {
+		return operation.Preview{}, moduleFailure(err)
+	}
+	digest := setPreviewDigest(request, valueDigest, target, actives, plans)
 	switch call.Caller.Surface {
 	case operation.SurfaceCLI, operation.SurfaceChat:
 		return operation.Preview{Digest: digest, Direct: true}, nil
@@ -1231,15 +1329,33 @@ func (o *Operations) previewSet(ctx context.Context, call *operation.Call) (oper
 		if target != nil {
 			targetID = target.ID
 		}
-		historical := isHistoricalInterval(request.validUntil, o.now().UTC())
-		if found && !historical && len(request.entities) == 0 && target.Status == StatusActive && target.OwnerVerified && target.TaintSource == "" &&
+		now := o.now().UTC()
+		if found && !isHistoricalInterval(request.validUntil, now) && len(request.entities) == 0 && target.Status == StatusActive && target.OwnerVerified && target.TaintSource == "" &&
 			equalTimePtrUTC(target.ValidFrom, request.validFrom) && equalTimePtrUTC(target.ValidUntil, request.validUntil) && !hasOtherSlotActive(targetID, actives) {
 			return operation.Preview{Lines: []string{"fact is already owner-verified"}, Digest: digest, Empty: true}, nil
 		}
-		return operation.Preview{Lines: setPreviewLines(request, target, targetID, actives, historical), Digest: digest}, nil
+		return operation.Preview{Lines: setPreviewLines(request, target, targetID, actives, plans, now), Digest: digest}, nil
 	default:
 		return operation.Preview{}, operation.NewError(operation.ErrorCodeNotExposed, "operation: this surface cannot set a fact")
 	}
+}
+
+// setResult names the plans around the stored value, so nobody has to guess
+// whether an earlier one still stands.
+func (o *Operations) setResult(ctx context.Context, fact *Fact) (operation.Result, error) {
+	lines := []string{"set: " + fact.ID}
+	plans, err := o.service.Plans(ctx, fact.OwnerID, fact.NormalizedAgentID(), fact.Category, fact.Key)
+	if err != nil {
+		return operation.Result{}, err
+	}
+	for i := range plans {
+		label := "still planned from "
+		if plans[i].ID == fact.ID {
+			label = "takes effect on "
+		}
+		lines = append(lines, label+formatExpiryUTC(plans[i].ValidFrom)+": "+factLine(&plans[i]))
+	}
+	return textResult(lines...)
 }
 
 func (o *Operations) set(ctx context.Context, call *operation.Call) (operation.Result, error) {
@@ -1269,7 +1385,7 @@ func (o *Operations) set(ctx context.Context, call *operation.Call) (operation.R
 			}
 			committedFact = fact
 			o.service.AfterCommit(txCtx, func() { didCommit = true })
-			return textResult("set: " + fact.ID)
+			return o.setResult(txCtx, &fact)
 		}
 	case operation.SurfaceAgent:
 		apply = func(txCtx context.Context) (operation.Result, error) {
@@ -1283,7 +1399,11 @@ func (o *Operations) set(ctx context.Context, call *operation.Call) (operation.R
 			if err != nil {
 				return operation.Result{}, err
 			}
-			currentDigest := setPreviewDigest(request, ValueDigest(request.value), target, actives)
+			plans, err := o.service.Plans(txCtx, principal.OwnerID, request.agentID, request.category, request.key)
+			if err != nil {
+				return operation.Result{}, err
+			}
+			currentDigest := setPreviewDigest(request, ValueDigest(request.value), target, actives, plans)
 			if currentDigest != call.PreviewDigest {
 				return operation.Result{}, staleSet("the profile state changed after the preview")
 			}
@@ -1303,7 +1423,7 @@ func (o *Operations) set(ctx context.Context, call *operation.Call) (operation.R
 			}
 			committedFact = fact
 			o.service.AfterCommit(txCtx, func() { didCommit = true })
-			return textResult("set: " + fact.ID)
+			return o.setResult(txCtx, &fact)
 		}
 	default:
 		return operation.Result{}, operation.NewError(operation.ErrorCodeNotExposed, "operation: this surface cannot set a fact")

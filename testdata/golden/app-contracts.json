@@ -14814,6 +14814,7 @@
             "deleted",
             "expired",
             "rejected",
+            "scheduled",
             "superseded"
           ]
         }

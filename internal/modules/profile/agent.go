@@ -61,6 +61,15 @@ func (s *Service) ProposeAgentFact(ctx stdcontext.Context, proposal *AgentPropos
 	agentID := normalizeAgentID(proposal.AgentID)
 	digest := ValueDigest(proposal.Value)
 	if s.store != nil {
+		if err := s.store.ActivateDue(ctx, now); err != nil {
+			return Fact{}, err
+		}
+		if startsLater(proposal.ValidFrom, now) {
+			plan, planned, err := s.store.findScheduled(ctx, proposal.OwnerID, agentID, proposal.Category, proposal.Key, digest)
+			if err != nil || planned {
+				return plan, err
+			}
+		}
 		live, found, err := s.store.FindLiveByTuple(ctx, proposal.OwnerID, agentID, proposal.Category, proposal.Key, digest)
 		if err != nil {
 			return Fact{}, err

@@ -687,6 +687,12 @@ func (c *Consolidator) distillScopeEpisodes(ctx context.Context, caller Consolid
 	return distilled, blocked, lastDocAt, lastDocID, nil
 }
 
+// promotable reports whether a guess is sure enough to stand without the owner.
+func (c *Consolidator) promotable(fact *Fact) bool {
+	return fact.Origin != OriginAgent && fact.TaintSource == "" &&
+		c.cfg.CandidateMinConfidence > 0 && fact.Confidence >= c.cfg.CandidateMinConfidence
+}
+
 func (c *Consolidator) resolveScopeContradictions(ctx context.Context, caller ConsolidationCaller, ownerID, agentID string, now time.Time) (superseded, merged, conflicts int, err error) {
 	if caller == nil {
 		return 0, 0, 0, nil
@@ -731,6 +737,9 @@ func (c *Consolidator) resolveScopeContradictions(ctx context.Context, caller Co
 			if (older.ConflictsWithID == newer.ID || newer.ConflictsWithID == older.ID) && (!newerAt.After(olderAt) || older.Status != StatusActive) {
 				continue
 			}
+			if startsLater(newer.ValidFrom, now) && !c.promotable(&newer) {
+				continue
+			}
 			pairs = append(pairs, ContradictionPair{
 				Older:         older,
 				Newer:         newer,
@@ -772,6 +781,16 @@ func (c *Consolidator) resolveScopeContradictions(ctx context.Context, caller Co
 				if err != nil || !okNew || (curNew.Status != StatusActive && curNew.Status != StatusCandidate) {
 					return err
 				}
+				if startsLater(curNew.ValidFrom, now) {
+					// It does not contradict what holds until then.
+					if curNew.Status == StatusCandidate && c.promotable(&curNew) {
+						curNew.Status = StatusScheduled
+						curNew.ConflictsWithID = ""
+						curNew.UpdatedAt = now.UTC()
+						return c.store.UpdateFact(txCtx, &curNew)
+					}
+					return nil
+				}
 				transitionAt := computeSupersessionTransition(curOld.ValidFrom, curNew.ValidFrom, pair.NewerObserved)
 				if err := c.store.SupersedeFact(txCtx, curOld.ID, curNew.ID, transitionAt, now); err != nil {
 					return err
@@ -781,7 +800,7 @@ func (c *Consolidator) resolveScopeContradictions(ctx context.Context, caller Co
 					curNew.ConflictsWithID = ""
 					needsNewUpdate = true
 				}
-				if curNew.Status == StatusCandidate && curNew.Origin != OriginAgent && curNew.ConflictsWithID == "" && curNew.TaintSource == "" && c.cfg.CandidateMinConfidence > 0 && curNew.Confidence >= c.cfg.CandidateMinConfidence {
+				if curNew.Status == StatusCandidate && curNew.ConflictsWithID == "" && c.promotable(&curNew) {
 					actives, actErr := c.service.matchingSlotActivesScoped(txCtx, ownerID, curNew.NormalizedAgentID(), curNew.Category, curNew.Key)
 					if actErr != nil {
 						return actErr
