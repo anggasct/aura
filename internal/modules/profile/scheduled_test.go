@@ -675,6 +675,20 @@ func TestMigrationGivesPlansTheirOwnStatusAndCurrentValuesBack(t *testing.T) {
 	insert("o3", "office", "hub", "expired", nil, at(-1), nil, -1)
 	insert("o2", "office", "tower", "superseded", at(9), at(9), "o3", -2)
 	insert("o1", "office", "home", "superseded", nil, at(9), "o2", -3)
+	// A plan corrected to the same date: the value before it waits for the new one.
+	insert("v3", "phone", "green", "active", at(10), nil, nil, -1)
+	insert("v2", "phone", "blue", "superseded", at(10), at(10), "v3", -1)
+	insert("v1", "phone", "red", "superseded", nil, at(10), "v2", -2)
+	// The same value twice, each closed for a different plan.
+	insert("w3", "lamp", "cold", "active", at(50), nil, nil, -1)
+	insert("w4", "lamp", "warm", "superseded", at(40), at(50), "w3", -1)
+	insert("w2", "lamp", "dim", "superseded", nil, at(50), "w3", -1)
+	insert("w1", "lamp", "dim", "superseded", nil, at(40), "w4", -2)
+	// Replaced by a value for now, under another spelling, that got a plan later.
+	insert("h4", "home.city", "Ambon", "active", at(30), nil, nil, -1)
+	insert("h3", "home.city", "Medan", "superseded", nil, at(30), "h4", -1)
+	insert("h2", "home_city", "Jakarta", "superseded", at(20), at(20), "h3", -2)
+	insert("h1", "home_city", "Bandung", "superseded", nil, at(20), "h2", -3)
 	// Forgotten by the owner, with the plan still standing.
 	insert("x2", "pet", "cat", "active", at(9), nil, nil, -1)
 	insert("x1", "pet", "dog", "deleted", nil, at(9), "x2", -1)
@@ -697,6 +711,8 @@ func TestMigrationGivesPlansTheirOwnStatusAndCurrentValuesBack(t *testing.T) {
 	for id, want := range map[string]string{
 		"c0": "superseded", "c1": "active", "c2": "scheduled", "c3": "scheduled", "s1": "superseded", "s2": "superseded", "s2b": "scheduled",
 		"s3": "scheduled", "e1": "superseded", "e2": "active", "t1": "superseded",
+		"v1": "active", "v2": "superseded", "v3": "scheduled", "w1": "superseded", "w2": "active", "w3": "scheduled", "w4": "scheduled",
+		"h1": "superseded", "h2": "superseded", "h3": "active", "h4": "scheduled",
 		"x1": "deleted", "x2": "scheduled", "o1": "superseded", "o2": "superseded", "o3": "expired", "d0": "active", "d1": "superseded", "d2": "scheduled", "d3": "scheduled",
 	} {
 		fact, found, err := store.GetFact(ctx, id)
@@ -727,6 +743,98 @@ func TestMigrationGivesPlansTheirOwnStatusAndCurrentValuesBack(t *testing.T) {
 	}
 	if !slices.Equal(city, []string{"Jakarta"}) {
 		t.Fatalf("city on day 21 = %v", city)
+	}
+}
+
+// TestMigrationAcceptsAnyHistory fills a database of the version before with
+// rows in any combination the old tables allow. Whatever they hold, Aura must
+// start, keep every row and end up with one current value per key.
+func TestMigrationAcceptsAnyHistory(t *testing.T) {
+	t.Parallel()
+	steps, err := sqlite.History(turnstore.Schema(), profile.Schema())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := slices.DeleteFunc(slices.Clone(steps), func(m sqlite.Migration) bool { return m.Version >= 193 })
+	now := time.Now().UTC()
+	statuses := []string{"candidate", "active", "superseded", "superseded", "superseded", "superseded", "rejected", "expired", "deleted"}
+	for seed := range uint64(12) {
+		t.Run(strconv.FormatUint(seed, 10), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			rng := rand.New(rand.NewPCG(seed, 13))
+			db, err := sqlite.Open(ctx, t.TempDir()+"/any.db", sqlite.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+			if err := sqlite.Migrate(ctx, db, before); err != nil {
+				t.Fatal(err)
+			}
+			day := func() any {
+				if rng.IntN(3) == 0 {
+					return nil
+				}
+				return sqlite.FormatTime(now.AddDate(0, 0, rng.IntN(24)-8))
+			}
+			var ids []string
+			for i := range 400 {
+				id := fmt.Sprintf("f%d", i)
+				var next any
+				if len(ids) > 0 && rng.IntN(5) > 0 {
+					next = ids[max(0, len(ids)-1-rng.IntN(30))]
+				}
+				value := strconv.Itoa(rng.IntN(3))
+				res, err := db.ExecContext(ctx, `INSERT OR IGNORE INTO profile_fact (id, owner_id, category, fact_key, fact_value, value_digest, status, origin,
+					owner_verified, confidence, confidence_policy_version, valid_from, valid_until, superseded_by_id, created_at, updated_at)
+					VALUES (?, 'owner', 'identity', ?, ?, ?, ?, 'owner', 1, 1, 'conf-v1', ?, ?, ?, ?, ?)`,
+					id, "key"+strconv.Itoa(rng.IntN(12)), value, value, statuses[rng.IntN(len(statuses))], day(), day(), next,
+					sqlite.FormatTime(now), sqlite.FormatTime(now.Add(time.Duration(rng.IntN(5))*time.Minute)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if n, _ := res.RowsAffected(); n > 0 {
+					ids = append(ids, id)
+				}
+			}
+			holding := func() map[string]int {
+				t.Helper()
+				rows, err := db.QueryContext(ctx, `SELECT fact_key, COUNT(*) FROM profile_fact WHERE status = 'active'
+					AND (valid_from IS NULL OR valid_from <= ?) GROUP BY fact_key`, sqlite.FormatTime(now.Add(time.Hour)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = rows.Close() }()
+				out := map[string]int{}
+				for rows.Next() {
+					var key string
+					var n int
+					if err := rows.Scan(&key, &n); err != nil {
+						t.Fatal(err)
+					}
+					out[key] = n
+				}
+				if err := rows.Err(); err != nil {
+					t.Fatal(err)
+				}
+				return out
+			}
+			had := holding()
+			if err := sqlite.Migrate(ctx, db, steps); err != nil {
+				t.Fatalf("migrate: %v", err)
+			}
+			var rows int
+			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM profile_fact`).Scan(&rows); err != nil || rows != len(ids) {
+				t.Fatalf("rows = %d (%v), want %d", rows, err, len(ids))
+			}
+			// The fixture may hold several active values of a key, which stay.
+			// A key that has one gets none back, and no key gets two.
+			for key, n := range holding() {
+				if n > max(1, had[key]) {
+					t.Errorf("%s holds %d values, had %d", key, n, had[key])
+				}
+			}
+		})
 	}
 }
 
@@ -790,6 +898,31 @@ func emptyPlanRig(t *testing.T) *planRig {
 	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
 	rig, store := newScopedOpsRig(t, nil, now)
 	return &planRig{t: t, svc: rig.module.Service(), store: store, now: now, start: now.AddDate(0, 1, 0), db: rig.DB}
+}
+
+func TestAGuessTakesOverFromAConfirmedValueThatHasEnded(t *testing.T) {
+	plan := emptyPlanRig(t)
+	october, end := plan.start.AddDate(0, 2, 0), plan.now.AddDate(0, 0, 14)
+	plan.guess("Surabaya", october)
+	plan.set("Jakarta", nil, &end)
+	plan.wantHeld(october, "Surabaya")
+}
+
+func TestUndoIsNotBlockedByAGuess(t *testing.T) {
+	plan := emptyPlanRig(t)
+	current := plan.set("Bandung", nil, nil)
+	plan.forget(current.ID)
+	var guess profile.Fact
+	for i := range 3 {
+		guess = plan.propose("Medan", "ev-medan"+strconv.Itoa(i), nil)
+	}
+	if guess.Status != profile.StatusActive {
+		t.Fatalf("guess = %+v", guess)
+	}
+	if _, err := plan.store.RestoreDeletedFact(t.Context(), "owner", current.ID, plan.now); err != nil {
+		t.Fatal(err)
+	}
+	plan.wantHeld(plan.now, "Bandung")
 }
 
 func TestAPlanThatCannotStartHoldsNothingUp(t *testing.T) {
@@ -908,6 +1041,9 @@ func TestOldArchivesGetTheirCurrentValueBack(t *testing.T) {
 		{ID: "a", FactValue: "Bandung", Status: "superseded", ValidUntil: at(10), SupersededByID: link("b")},
 		{ID: "b", FactValue: "Surabaya", Status: "superseded", ValidFrom: at(10), ValidUntil: at(20), SupersededByID: link("c")},
 		{ID: "c", FactValue: "Jakarta", Status: "active", ValidFrom: at(20)},
+		{ID: "q", FactKey: "phone", FactValue: "blue", Status: "superseded", ValidFrom: at(10), ValidUntil: at(10), SupersededByID: link("r")},
+		{ID: "p", FactKey: "phone", FactValue: "red", Status: "superseded", ValidUntil: at(10), SupersededByID: link("q")},
+		{ID: "r", FactKey: "phone", FactValue: "green", Status: "active", ValidFrom: at(50)},
 		{ID: "x", FactKey: "office", FactValue: "Ambon", Status: "active", ValidFrom: at(40)},
 		{ID: "y", FactKey: "office", FactValue: "Kupang", Status: "superseded", ValidUntil: at(-4), SupersededByID: link("x")},
 		{ID: "z", FactValue: "Medan", Status: "superseded", ValidUntil: at(-5), SupersededByID: link("a")},
@@ -928,9 +1064,9 @@ func TestOldArchivesGetTheirCurrentValueBack(t *testing.T) {
 			}
 		}
 	}
-	plan.wantHeld(now, "Bandung")
-	plan.wantHeld(now.AddDate(0, 0, 11), "Surabaya")
-	plan.wantHeld(now.AddDate(0, 0, 21), "Jakarta")
+	plan.wantHeld(now, "Bandung", "red")
+	plan.wantHeld(now.AddDate(0, 0, 11), "Surabaya", "red")
+	plan.wantHeld(now.AddDate(0, 0, 21), "Jakarta", "red")
 	for _, id := range []string{"y", "z"} {
 		if got := plan.fact(id); got.Status != profile.StatusSuperseded {
 			t.Fatalf("old history %s came back: %s", id, got.Status)

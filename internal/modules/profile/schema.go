@@ -724,8 +724,9 @@ const scheduledFactsStepVersion = 193
 
 // Values that start later move out of the active ones. They used to close the
 // value they were meant to replace as soon as they were stored. Those values
-// come back, but only while the plan that closed them still stands: a value
-// the owner has replaced or dropped since must not return.
+// come back, but only while the plan that closed them, or the plan that took
+// its place, still stands: a value the owner has replaced or dropped since must
+// not return. The walk goes from the plans back through plans only.
 const scheduledFactsStepSQL = `
 DROP TRIGGER IF EXISTS profile_fact_fts_insert;
 DROP TRIGGER IF EXISTS profile_fact_fts_delete;
@@ -782,14 +783,15 @@ CREATE TABLE profile_fact_waiting AS
 WITH RECURSIVE waiting(id) AS (
     SELECT id FROM profile_fact WHERE status = 'scheduled'
     UNION
-    SELECT f.id FROM profile_fact f JOIN waiting w ON f.superseded_by_id = w.id
+    SELECT f.id FROM profile_fact f
+    JOIN waiting w ON f.superseded_by_id = w.id
+    JOIN profile_fact p ON p.id = w.id AND strftime('%Y-%m-%dT%H:%M:%fZ', p.valid_from) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
     WHERE f.status = 'superseded' AND strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_until) > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-        AND (f.valid_from IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_until) > strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_from))
 )
 SELECT f.id, f.owner_id, f.agent_id, f.category, f.fact_key, f.value_digest, f.superseded_by_id, f.updated_at,
     strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_from) AS starts
 FROM profile_fact f JOIN waiting w ON w.id = f.id
-WHERE f.status = 'superseded';
+WHERE f.status = 'superseded' AND (f.valid_from IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_until) > strftime('%Y-%m-%dT%H:%M:%fZ', f.valid_from));
 
 UPDATE profile_fact SET status = 'scheduled', valid_until = NULL, superseded_by_id = NULL
 WHERE id IN (
@@ -820,7 +822,9 @@ WHERE id IN (
         )
         AND NOT EXISTS (
             SELECT 1 FROM profile_fact_waiting o
-            WHERE o.superseded_by_id = w.superseded_by_id AND (o.starts IS NULL OR o.starts <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+            WHERE (o.starts IS NULL OR o.starts <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                AND (o.superseded_by_id = w.superseded_by_id
+                    OR (o.owner_id = w.owner_id AND o.agent_id = w.agent_id AND o.category = w.category AND o.fact_key = w.fact_key))
                 AND (strftime('%Y-%m-%dT%H:%M:%fZ', o.updated_at) > strftime('%Y-%m-%dT%H:%M:%fZ', w.updated_at)
                     OR (strftime('%Y-%m-%dT%H:%M:%fZ', o.updated_at) = strftime('%Y-%m-%dT%H:%M:%fZ', w.updated_at) AND o.id > w.id))
         )

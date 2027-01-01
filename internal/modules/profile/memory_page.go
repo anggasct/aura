@@ -576,11 +576,22 @@ func (s *SQLiteStore) RestoreDeletedFact(ctx context.Context, ownerID, factID st
 		}
 		taken := restored.Status == StatusSuperseded
 		if restored.Status == StatusActive {
-			holders, err := s.slotFactIDs(txCtx, ownerID, restored.AgentID, restored.Category, restored.Key, StatusActive)
+			holders, err := s.slotFacts(txCtx, ownerID, restored.AgentID, restored.Category, restored.Key, StatusActive)
 			if err != nil {
 				return err
 			}
-			taken = len(holders) > 1
+			for i := range holders {
+				switch {
+				case holders[i].ID == restored.ID:
+				case holders[i].OwnerVerified:
+					taken = true
+				default:
+					// What Aura guessed in the meantime gives way.
+					if err := s.SupersedeFact(txCtx, holders[i].ID, restored.ID, nowUTC, nowUTC); err != nil {
+						return err
+					}
+				}
+			}
 		}
 		if taken {
 			return fault.New(ErrorCodeProfileConflict, "a newer value has taken its place")

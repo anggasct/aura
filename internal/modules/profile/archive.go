@@ -196,13 +196,7 @@ func (s *SQLiteStore) UpdateArchiveFactLinks(ctx context.Context, ownerID, factI
 		return sqlite.Classify(err)
 	}
 	if supersededByID != nil {
-		plan, found, err := s.GetFact(ctx, *supersededByID)
-		if err != nil {
-			return err
-		}
-		if found && plan.OwnerID == ownerID && plan.Status == StatusScheduled {
-			return s.reopenBehind(ctx, &plan, time.Now())
-		}
+		return s.reopenLinked(ctx, ownerID, *supersededByID, time.Now())
 	}
 	return nil
 }

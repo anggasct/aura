@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -209,7 +210,7 @@ func (s *SQLiteStore) activate(ctx context.Context, plan *Fact, now time.Time) e
 	plan.UpdatedAt = now.UTC()
 	if !plan.OwnerVerified {
 		for i := range actives {
-			if !actives[i].OwnerVerified {
+			if !actives[i].OwnerVerified || !actives[i].ValidAt(start) {
 				continue
 			}
 			if actives[i].ValueDigest == plan.ValueDigest {
@@ -385,27 +386,30 @@ func (s *SQLiteStore) findScheduled(ctx context.Context, ownerID, agentID, categ
 // replacedAt works out which of the active and scheduled facts will have given
 // way by a later time, the way ActivateDue will decide it.
 func replacedAt(actives, plans []Fact, at time.Time) map[string]bool {
+	type subject struct{ agent, category, key string }
+	subjectOf := func(f *Fact) subject {
+		return subject{f.NormalizedAgentID(), f.Category, cmp.Or(normalizeFactKey(f.Key), f.Key)}
+	}
+	current := make(map[subject][]*Fact)
+	for i := range actives {
+		current[subjectOf(&actives[i])] = append(current[subjectOf(&actives[i])], &actives[i])
+	}
 	gone := make(map[string]bool)
-	current := slices.Clone(actives)
 	slices.SortStableFunc(plans, func(a, b Fact) int { return a.ValidFrom.Compare(*b.ValidFrom) })
 	for i := range plans {
 		plan := &plans[i]
 		if plan.ValidFrom.After(at) {
 			break
 		}
-		same := func(f Fact) bool {
-			return f.Category == plan.Category && f.NormalizedAgentID() == plan.NormalizedAgentID() && sameSubject(f.Key, plan.Key)
-		}
-		if !plan.OwnerVerified && slices.ContainsFunc(current, func(f Fact) bool { return same(f) && f.OwnerVerified && f.ValidAt(*plan.ValidFrom) }) {
+		of := subjectOf(plan)
+		if !plan.OwnerVerified && slices.ContainsFunc(current[of], func(f *Fact) bool { return f.OwnerVerified && f.ValidAt(*plan.ValidFrom) }) {
 			gone[plan.ID] = true
 			continue
 		}
-		for j := range current {
-			if same(current[j]) {
-				gone[current[j].ID] = true
-			}
+		for _, holder := range current[of] {
+			gone[holder.ID] = true
 		}
-		current = append(slices.DeleteFunc(current, same), *plan)
+		current[of] = []*Fact{plan}
 	}
 	return gone
 }
@@ -419,7 +423,15 @@ func (s *SQLiteStore) reopenBehind(ctx context.Context, plan *Fact, now time.Tim
 	}
 	for i := range closed {
 		fact := &closed[i]
-		if fact.ValidUntil == nil || !fact.ValidUntil.After(now) || (fact.ValidFrom != nil && !fact.ValidFrom.Before(*fact.ValidUntil)) {
+		if fact.ValidUntil == nil || !fact.ValidUntil.After(now) {
+			continue
+		}
+		if fact.ValidFrom != nil && !fact.ValidFrom.Before(*fact.ValidUntil) {
+			// A plan that was replaced before it started. What it had closed
+			// now waits for the plan that took its place.
+			if err := s.reopenBehind(ctx, fact, now); err != nil {
+				return err
+			}
 			continue
 		}
 		status := statusFor(fact.ValidFrom, nil, now)
@@ -444,6 +456,27 @@ func (s *SQLiteStore) reopenBehind(ctx context.Context, plan *Fact, now time.Tim
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+// reopenLinked follows plans that replaced each other to the one that still
+// stands, whatever order an archive links its rows in.
+func (s *SQLiteStore) reopenLinked(ctx context.Context, ownerID, factID string, now time.Time) error {
+	seen := make(map[string]bool)
+	for factID != "" && !seen[factID] {
+		seen[factID] = true
+		fact, found, err := s.GetFact(ctx, factID)
+		if err != nil {
+			return err
+		}
+		if !found || fact.OwnerID != ownerID || !startsLater(fact.ValidFrom, now) {
+			return nil
+		}
+		if fact.Status == StatusScheduled {
+			return s.reopenBehind(ctx, &fact, now)
+		}
+		factID = fact.SupersededByID
 	}
 	return nil
 }
