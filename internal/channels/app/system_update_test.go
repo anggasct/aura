@@ -916,6 +916,7 @@ func TestSystemUpdateApplyProgressWSIdempotencyStatusAndRollback(t *testing.T) {
 		t.Fatalf("ws dial: %v", err)
 	}
 	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "done") }()
+	awaitSubscribed(t, conn)
 
 	framesCh := make(chan turn.HubFrame, 32)
 	readerDone := make(chan struct{})

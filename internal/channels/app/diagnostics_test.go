@@ -318,7 +318,7 @@ func TestDiagnosticsHTTPEndpointsAuthCapsAndRateLimitIsolation(t *testing.T) {
 		if frame.Stream != turn.HubStreamSystem || frame.Type != "diagnostics.client_error" {
 			t.Fatalf("unexpected WS frame: stream=%s type=%s", frame.Stream, frame.Type)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("expected initial diagnostics.client_error WS broadcast")
 	}
 
@@ -329,10 +329,15 @@ func TestDiagnosticsHTTPEndpointsAuthCapsAndRateLimitIsolation(t *testing.T) {
 		}
 	}
 
+	// Frames arrive in order, so a throttled broadcast would come before this one.
+	hub.Publish("owner-admin", &turn.HubFrame{Stream: turn.HubStreamSystem, Type: "test.after_burst"})
 	select {
-	case extra := <-sub.Frames():
-		t.Fatalf("expected throttled WS broadcast within 60s, got extra frame: %+v", extra)
-	default:
+	case frame := <-sub.Frames():
+		if frame.Type != "test.after_burst" {
+			t.Fatalf("expected throttled WS broadcast within 60s, got extra frame: %+v", frame)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no frame arrived after the burst")
 	}
 
 	if r := doDiagReq(t, handler, http.MethodPost, "/v1/app/diagnostics/client-errors", adminToken, validPayload); r.Code != http.StatusTooManyRequests {

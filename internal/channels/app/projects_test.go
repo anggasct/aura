@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -331,20 +332,31 @@ func TestAppProjectsFullLifecycleBiometricAndMultiRootWorkbench(t *testing.T) {
 		t.Fatalf("session must be detached to general after project delete = %d %s", status, raw)
 	}
 
-	projectChangedCount := 0
-drainLoop:
-	for {
+	var changes []string
+	deadline := time.After(10 * time.Second)
+	for !slices.Contains(changes, "deleted") {
 		select {
-		case frame := <-sub.Frames():
-			if frame.Stream == turn.HubStreamSystem && frame.Type == "project.changed" {
-				projectChangedCount++
+		case frame, open := <-sub.Frames():
+			if !open {
+				t.Fatalf("the subscription ended after %q", changes)
 			}
-		default:
-			break drainLoop
+			if frame.Stream != turn.HubStreamSystem || frame.Type != "project.changed" {
+				continue
+			}
+			var payload struct {
+				Action string `json:"action"`
+			}
+			if err := json.Unmarshal(frame.Payload, &payload); err != nil {
+				t.Fatalf("decode project.changed: %v", err)
+			}
+			changes = append(changes, payload.Action)
+		case <-deadline:
+			t.Fatalf("no project.changed for the delete, got %q", changes)
 		}
 	}
-	if projectChangedCount < 4 {
-		t.Fatalf("expected project.changed WS broadcasts, got %d", projectChangedCount)
+	want := []string{"created", "updated", "folders_changed", "folders_changed", "folders_changed", "folders_changed", "archived", "deleted"}
+	if !slices.Equal(changes, want) {
+		t.Fatalf("project.changed = %q, want %q", changes, want)
 	}
 }
 

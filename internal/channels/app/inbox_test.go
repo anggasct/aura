@@ -210,6 +210,27 @@ func (s *testInboxService) Subscribe(fn func(ownerID string)) func() {
 	}
 }
 
+// awaitSubscribed waits until the server has subscribed a new socket. The dial
+// returns before that, and a frame published in between does not reach it.
+func awaitSubscribed(t *testing.T, conn *websocket.Conn) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for {
+		_, raw, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("wait for the socket to be subscribed: %v", err)
+		}
+		var frame turn.HubFrame
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			t.Fatalf("decode ws frame: %v", err)
+		}
+		if frame.Type == turn.HubTypeResumed {
+			return
+		}
+	}
+}
+
 func TestInboxEndpointsEffectsMarkAndWSCapabilityFiltering(t *testing.T) {
 	ctx := t.Context()
 	tmpDir := t.TempDir()
@@ -432,6 +453,8 @@ func TestInboxEndpointsEffectsMarkAndWSCapabilityFiltering(t *testing.T) {
 		t.Fatalf("dial approver WS: %v", err)
 	}
 	t.Cleanup(func() { _ = appConn.CloseNow() })
+	awaitSubscribed(t, chatConn)
+	awaitSubscribed(t, appConn)
 
 	noProofReq := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/app/inbox/effects/"+prepared.ID+"/mark", bytes.NewReader(mustJSON(t, map[string]any{
 		"outcome": "succeeded",
@@ -511,7 +534,7 @@ func TestInboxEndpointsEffectsMarkAndWSCapabilityFiltering(t *testing.T) {
 	}
 
 	readInboxChanged := func(c *websocket.Conn) turn.HubFrame {
-		rctx, rcancel := context.WithTimeout(ctx, 2*time.Second)
+		rctx, rcancel := context.WithTimeout(ctx, 10*time.Second)
 		defer rcancel()
 		for {
 			_, raw, err := c.Read(rctx)

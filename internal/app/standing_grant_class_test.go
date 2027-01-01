@@ -166,9 +166,13 @@ func TestDurableApprovalBridgeStandingGrantOnlyForClassTrustedAndPersistsAskJSON
 
 	var sawTrustedAsk bool
 	var sawFallbackAsk bool
-	for range 4 {
+	deadline := time.After(10 * time.Second)
+	for !sawTrustedAsk || !sawFallbackAsk {
 		select {
-		case frame := <-sub.Frames():
+		case frame, open := <-sub.Frames():
+			if !open {
+				t.Fatal("the subscription ended before both approval cards arrived")
+			}
 			if frame.Type == "approval.opened" {
 				var payload struct {
 					TokenID string          `json:"token_id"`
@@ -183,14 +187,9 @@ func TestDurableApprovalBridgeStandingGrantOnlyForClassTrustedAndPersistsAskJSON
 					}
 				}
 			}
-		default:
+		case <-deadline:
+			t.Fatalf("approval.opened with its ask payload: trusted card %v, fallback card %v", sawTrustedAsk, sawFallbackAsk)
 		}
-	}
-	if !sawTrustedAsk {
-		t.Fatal("expected approval.opened WS frame to include ask payload")
-	}
-	if !sawFallbackAsk {
-		t.Fatal("expected approval.opened WS frame to include fallback ask payload when AskJSON is empty")
 	}
 
 	_ = durable.ApprovalKindTurn
