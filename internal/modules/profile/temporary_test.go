@@ -164,6 +164,9 @@ func TestWhatTheOwnerChangedDuringAStayWins(t *testing.T) {
 		plan, home, _, end := rig(t)
 		plan.now = plan.now.Add(time.Second)
 		plan.forget(home.ID)
+		if facts, err := plan.svc.QueryFacts(t.Context(), &profile.TemporalQuery{OwnerID: "owner", AsOf: &end, Limit: 5}, plan.now); err != nil || len(facts) != 0 {
+			t.Fatalf("as of the end = %+v (%v)", facts, err)
+		}
 		plan.wantHeld(end)
 	})
 	t.Run("the earlier value rejected", func(t *testing.T) {
@@ -172,6 +175,20 @@ func TestWhatTheOwnerChangedDuringAStayWins(t *testing.T) {
 			t.Fatal(err)
 		}
 		plan.wantHeld(end)
+	})
+	t.Run("a value replaced for good given an end", func(t *testing.T) {
+		plan := emptyPlanRig(t)
+		home := plan.set("Bandung", nil, nil)
+		plan.now = plan.now.Add(time.Hour)
+		plan.set("Medan", nil, nil)
+		until, at := plan.days(30), plan.days(20)
+		if _, err := plan.svc.DateFact(t.Context(), &profile.DateFactInput{OwnerID: "owner", FactID: home.ID, ValidUntil: &until}, plan.now); err != nil {
+			t.Fatal(err)
+		}
+		facts, err := plan.svc.QueryFacts(t.Context(), &profile.TemporalQuery{OwnerID: "owner", AsOf: &at, Limit: 5}, plan.now)
+		if err != nil || len(facts) != 1 || facts[0].Value != "Medan" {
+			t.Fatalf("as of %s = %+v (%v)", at, facts, err)
+		}
 	})
 	t.Run("the earlier value given an end", func(t *testing.T) {
 		plan, home, _, end := rig(t)
@@ -210,6 +227,44 @@ func TestStaysInsideStays(t *testing.T) {
 		plan.wantHeld(plan.days(21), "Bandung")
 		if got := plan.history(); len(got) != 4 {
 			t.Fatalf("a stretch that never was: %q", got)
+		}
+	})
+	t.Run("the one in the middle rejected", func(t *testing.T) {
+		plan := emptyPlanRig(t)
+		plan.set("Bandung", nil, nil)
+		middle := plan.stay("Jakarta", plan.days(20))
+		plan.stay("Medan", plan.days(5))
+		if err := plan.svc.RejectFact(t.Context(), "owner", middle.ID, plan.now); err != nil {
+			t.Fatal(err)
+		}
+		at := plan.days(6)
+		if facts, err := plan.svc.QueryFacts(t.Context(), &profile.TemporalQuery{OwnerID: "owner", AsOf: &at, Limit: 5}, plan.now); err != nil || len(facts) != 1 || facts[0].Value != "Bandung" {
+			t.Fatalf("as of %s = %+v (%v)", at, facts, err)
+		}
+		plan.wantHeld(plan.days(5), "Bandung")
+	})
+	t.Run("the one in the middle given another end", func(t *testing.T) {
+		plan := emptyPlanRig(t)
+		plan.set("Bandung", nil, nil)
+		middle := plan.stay("Jakarta", plan.days(20))
+		plan.stay("Medan", plan.days(5))
+		later := plan.days(25)
+		dated, err := plan.svc.DateFact(t.Context(), &profile.DateFactInput{OwnerID: "owner", FactID: middle.ID, ValidUntil: &later}, plan.now)
+		if err != nil || dated.ValidUntil == nil || !dated.ValidUntil.Equal(later) {
+			t.Fatalf("dated = %+v (%v)", dated, err)
+		}
+		for day, want := range map[int]string{3: "Medan", 24: "Jakarta", 26: "Bandung"} {
+			at := plan.days(day)
+			facts, err := plan.svc.QueryFacts(t.Context(), &profile.TemporalQuery{OwnerID: "owner", AsOf: &at, Limit: 5}, plan.now)
+			if err != nil || len(facts) != 1 || facts[0].Value != want {
+				t.Fatalf("day %d = %+v (%v), want %s", day, facts, err, want)
+			}
+		}
+		plan.wantHeld(plan.days(24), "Jakarta")
+		plan.wantHeld(plan.days(26), "Bandung")
+		at := plan.days(3)
+		if facts, err := plan.svc.QueryFacts(t.Context(), &profile.TemporalQuery{OwnerID: "owner", AsOf: &at, Limit: 5}, plan.days(30)); err != nil || len(facts) != 1 || facts[0].Value != "Medan" {
+			t.Fatalf("looking back at %s = %+v (%v)", at, facts, err)
 		}
 	})
 	t.Run("an earlier value that had an end itself", func(t *testing.T) {
@@ -320,6 +375,90 @@ func TestAStayThatIsCalledOff(t *testing.T) {
 		plan.wantHeld(from, "Jakarta")
 		plan.wantHeld(until, "Bandung")
 	})
+	t.Run("forgotten after an edit", func(t *testing.T) {
+		for name, drop := range map[string]func(*planRig, string){
+			"forget": func(p *planRig, id string) { p.forget(id) },
+			"reject": func(p *planRig, id string) {
+				if err := p.svc.RejectFact(t.Context(), "owner", id, p.now); err != nil {
+					t.Fatal(err)
+				}
+			},
+		} {
+			plan, trip, _ := rig(t)
+			edited, err := plan.svc.ChangeFactBySentence(t.Context(), "owner", trip.ID, "I am in Jakarta for work", plan.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan.now = plan.now.Add(time.Hour)
+			drop(plan, edited.ID)
+			if got := plan.held(plan.now); !slices.Equal(got, []string{"Bandung"}) {
+				t.Fatalf("%s: held %v, want the value before the stay", name, got)
+			}
+		}
+	})
+	t.Run("forgotten after a correction", func(t *testing.T) {
+		plan, _, end := rig(t)
+		other := plan.stay("Surabaya", end)
+		plan.now = plan.now.Add(time.Hour)
+		plan.forget(other.ID)
+		plan.wantHeld(plan.now, "Bandung")
+	})
+	t.Run("undone once the earlier value got an end", func(t *testing.T) {
+		plan, trip, end := rig(t)
+		plan.forget(trip.ID)
+		plan.now = plan.now.Add(time.Hour)
+		facts, err := plan.store.ListActive(t.Context(), "owner", "identity", "city")
+		if err != nil || len(facts) != 1 {
+			t.Fatalf("active = %+v (%v)", facts, err)
+		}
+		until := end.AddDate(0, 0, 3)
+		if _, err := plan.svc.DateFact(t.Context(), &profile.DateFactInput{OwnerID: "owner", FactID: facts[0].ID, ValidUntil: &until}, plan.now); err != nil {
+			t.Fatal(err)
+		}
+		if err := undo(plan, trip.ID); err != nil {
+			t.Fatal(err)
+		}
+		plan.wantHeld(end, "Bandung")
+		plan.wantHeld(until)
+	})
+	t.Run("undone after another stay has come and gone", func(t *testing.T) {
+		plan, trip, end := rig(t)
+		plan.forget(trip.ID)
+		plan.now = plan.now.Add(time.Hour)
+		plan.stay("Medan", plan.days(2))
+		plan.now = plan.days(3)
+		if err := undo(plan, trip.ID); err != nil {
+			t.Fatal(err)
+		}
+		plan.wantHeld(plan.now, "Jakarta")
+		plan.wantHeld(end, "Bandung")
+	})
+	t.Run("everything forgotten and undone, in any order", func(t *testing.T) {
+		for _, homeFirst := range []bool{true, false} {
+			plan := emptyPlanRig(t)
+			home := plan.set("Bandung", nil, nil)
+			end := plan.days(10)
+			trip := plan.stay("Jakarta", end)
+			plan.now = plan.days(2)
+			if _, err := plan.svc.Forget(t.Context(), &profile.ForgetRequest{OwnerID: "owner", Category: "identity", Key: "city"}, plan.now); err != nil {
+				t.Fatal(err)
+			}
+			order := []string{trip.ID, home.ID}
+			if homeFirst {
+				slices.Reverse(order)
+			}
+			for i, id := range order {
+				plan.now = plan.now.Add(time.Minute)
+				if err := undo(plan, id); err != nil {
+					t.Fatalf("home first %v: %v", homeFirst, err)
+				}
+				if want := map[bool]string{true: "Bandung", false: "Jakarta"}[homeFirst && i == 0]; !slices.Equal(plan.held(plan.now), []string{want}) {
+					t.Fatalf("home first %v, step %d: held %v, want %s", homeFirst, i, plan.held(plan.now), want)
+				}
+			}
+			plan.wantHeld(end, "Bandung")
+		}
+	})
 	t.Run("everything about it forgotten", func(t *testing.T) {
 		plan, _, end := rig(t)
 		if _, err := plan.svc.Forget(t.Context(), &profile.ForgetRequest{OwnerID: "owner", Category: "identity", Key: "city"}, plan.now); err != nil {
@@ -332,6 +471,61 @@ func TestAStayThatIsCalledOff(t *testing.T) {
 		plan, _, end := rig(t)
 		plan.now = end.AddDate(0, 0, 1)
 		if _, err := plan.svc.Forget(t.Context(), &profile.ForgetRequest{OwnerID: "owner", Category: "identity", Key: "city"}, plan.now); err != nil {
+			t.Fatal(err)
+		}
+		plan.wantHeld(plan.now)
+	})
+}
+
+func TestForgettingAValueThatHasComeBackForgetsAllOfIt(t *testing.T) {
+	rig := func(t *testing.T) (*planRig, profile.Fact, profile.Fact) {
+		t.Helper()
+		plan := emptyPlanRig(t)
+		home := plan.set("Bandung", nil, nil)
+		end := plan.days(3)
+		plan.stay("Jakarta", end)
+		plan.now = end.Add(time.Hour)
+		plan.wantHeld(plan.now, "Bandung")
+		facts, err := plan.store.ListActive(t.Context(), "owner", "identity", "city")
+		if err != nil || len(facts) != 1 || facts[0].ID == home.ID {
+			t.Fatalf("active = %+v (%v)", facts, err)
+		}
+		return plan, home, facts[0]
+	}
+	for _, old := range []bool{true, false} {
+		plan, home, again := rig(t)
+		id := again.ID
+		if old {
+			id = home.ID // An old page still offers the first row.
+		}
+		plan.forget(id)
+		plan.wantHeld(plan.now)
+		if got := plan.history(); slices.ContainsFunc(got, func(line string) bool { return strings.HasPrefix(line, "Bandung") }) {
+			t.Fatalf("history after forgetting = %q", got)
+		}
+
+		plan.now = plan.now.Add(time.Hour)
+		if _, err := plan.store.RestoreDeletedFact(t.Context(), "owner", id, plan.now); err != nil {
+			t.Fatal(err)
+		}
+		plan.wantHeld(plan.now, "Bandung")
+		want := []string{"Bandung superseded until 2026-07-01", "Jakarta expired until 2026-07-04", "Bandung active from 2026-07-04"}
+		if got := plan.history(); !slices.Equal(got, want) {
+			t.Fatalf("history after the undo = %q, want %q", got, want)
+		}
+
+		plan.forget(id)
+		if _, err := plan.store.SweepExpiredDeletedFacts(t.Context(), plan.now.Add(profile.ForgetUndoWindow+time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		var left int
+		if err := plan.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM profile_fact WHERE fact_value = 'Bandung'`).Scan(&left); err != nil || left != 0 {
+			t.Fatalf("%d rows still hold the forgotten value (%v)", left, err)
+		}
+	}
+	t.Run("rejecting the first row", func(t *testing.T) {
+		plan, home, _ := rig(t)
+		if err := plan.svc.RejectFact(t.Context(), "owner", home.ID, plan.now); err != nil {
 			t.Fatal(err)
 		}
 		plan.wantHeld(plan.now)
@@ -505,23 +699,58 @@ func TestTheSweepReportsStaysThatEnded(t *testing.T) {
 func TestTheApprovalCardSaysWhatReturns(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC()
-	until := now.AddDate(0, 0, 7)
-	for input, want := range map[string]string{
-		`{"category":"identity","key":"city","value":"Jakarta","valid_until":"` + until.Format(time.RFC3339) + `"}`: "Holds again after " + until.Format(time.DateOnly),
-		`{"category":"identity","key":"city","value":"Jakarta"}`:                                                    "Supersedes active fact",
+	week, month := now.AddDate(0, 0, 7), now.AddDate(0, 1, 0)
+	set := func(until time.Time) string {
+		if until.IsZero() {
+			return `{"category":"identity","key":"city","value":"Surabaya"}`
+		}
+		return `{"category":"identity","key":"city","value":"Surabaya","valid_until":"` + until.Format(time.RFC3339) + `"}`
+	}
+	for name, tc := range map[string]struct {
+		stay  bool
+		tool  string
+		input func(stayID string) string
+		want  []string
+		not   string
+	}{
+		"a stay":               {false, "profile.set", func(string) string { return set(week) }, []string{"Holds again after " + week.Format(time.DateOnly), "Bandung"}, ""},
+		"for good":             {false, "profile.set", func(string) string { return set(time.Time{}) }, []string{"Supersedes active fact", "Bandung"}, ""},
+		"a longer stay":        {true, "profile.set", func(string) string { return set(month) }, []string{"Supersedes active fact", "Jakarta", "Holds again after " + month.Format(time.DateOnly), "Bandung"}, ""},
+		"forgetting a stay":    {true, "profile.forget", func(id string) string { return `{"id":"` + id + `"}` }, []string{"Holds again at once", "Bandung"}, ""},
+		"rejecting a stay":     {true, "profile.reject", func(id string) string { return `{"id":"` + id + `"}` }, []string{"Holds again at once", "Bandung"}, ""},
+		"forgetting all of it": {true, "profile.forget", func(string) string { return `{"category":"identity","key":"city"}` }, []string{"Jakarta"}, "Holds again"},
+		"ending a stay early": {true, "profile.date", func(id string) string {
+			return `{"id":"` + id + `","valid_until":"` + now.Add(-time.Minute).Format(time.RFC3339) + `"}`
+		}, []string{"Holds again at once", "Bandung"}, ""},
 	} {
-		var card string
-		rig := newOpsRigAnswering(t, func(_ context.Context, prompt *toolbroker.ApprovalPrompt) (bool, error) {
-			card = fmt.Sprintf("%+v", *prompt)
-			return false, nil
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var card string
+			rig := newOpsRigAnswering(t, func(_ context.Context, prompt *toolbroker.ApprovalPrompt) (bool, error) {
+				card = fmt.Sprintf("%+v", *prompt)
+				return false, nil
+			})
+			svc := rig.module.Service()
+			if _, err := svc.SetFact(t.Context(), principal.OwnerID, "identity", "city", "Bandung", nil, now.Add(-2*time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			var stay profile.Fact
+			if tc.stay {
+				var err error
+				if stay, err = svc.SetFact(t.Context(), principal.OwnerID, "identity", "city", "Jakarta", &week, now.Add(-time.Hour)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			outcome := rig.tool(tc.tool, tc.input(stay.ID))
+			if tc.not != "" && strings.Contains(card, tc.not) {
+				t.Fatalf("card = %s, want no %q", card, tc.not)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(card, want) {
+					t.Fatalf("card = %s, want %q (%+v)", card, want, outcome)
+				}
+			}
 		})
-		if _, err := rig.module.Service().SetFact(t.Context(), principal.OwnerID, "identity", "city", "Bandung", nil, now.Add(-time.Hour)); err != nil {
-			t.Fatal(err)
-		}
-		rig.tool("profile.set", input)
-		if !strings.Contains(card, want) || !strings.Contains(card, "Bandung") {
-			t.Fatalf("card for %s = %s", input, card)
-		}
 	}
 }
 

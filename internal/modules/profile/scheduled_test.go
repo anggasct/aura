@@ -530,6 +530,10 @@ func TestPlansAgainstAModel(t *testing.T) {
 				if e.until.IsZero() {
 					return []entry{e}
 				}
+				// What does not outlast the new value is replaced by it.
+				for len(pile) > 0 && over(&pile[len(pile)-1], e.until) {
+					pile = pile[:len(pile)-1]
+				}
 				return append(slices.Clone(pile), e)
 			}
 			trim := func(pile []entry, at time.Time) []entry {
@@ -584,7 +588,7 @@ func TestPlansAgainstAModel(t *testing.T) {
 				if rng.IntN(2) == 0 {
 					until = day.AddDate(0, 0, 1+rng.IntN(15))
 				}
-				action := rng.IntN(11)
+				action := rng.IntN(13)
 				trail = append(trail, fmt.Sprintf("%s action=%d value=%s day=%s until=%s", plan.now.Format(time.DateOnly), action, value, day.Format(time.DateOnly), until.Format(time.DateOnly)))
 				switch action {
 				case 0, 1:
@@ -622,6 +626,28 @@ func TestPlansAgainstAModel(t *testing.T) {
 							t.Fatal(err)
 						}
 						covers = covers[:len(covers)-1]
+					}
+				case 11, 12:
+					// Forgetting something and undoing it changes nothing.
+					var ids []string
+					if fact := active(); fact != nil {
+						ids = append(ids, fact.ID)
+					}
+					waiting, err := plan.svc.Plans(t.Context(), "owner", "main", "identity", "city")
+					if err != nil {
+						t.Fatal(err)
+					}
+					for i := range waiting {
+						ids = append(ids, waiting[i].ID)
+					}
+					if len(ids) == 0 {
+						break
+					}
+					id := ids[rng.IntN(len(ids))]
+					plan.forget(id)
+					plan.now = plan.now.Add(time.Second)
+					if _, err := store.RestoreDeletedFact(t.Context(), "owner", id, plan.now); err != nil {
+						t.Fatalf("undo: %v after:\n%s", err, strings.Join(trail, "\n"))
 					}
 				case 6, 7, 8:
 					waiting, err := plan.svc.Plans(t.Context(), "owner", "main", "identity", "city")

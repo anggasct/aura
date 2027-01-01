@@ -217,6 +217,20 @@ func (s *Service) RejectFactScoped(ctx stdcontext.Context, ownerID string, allow
 		if fact.Status == StatusDeleted || fact.Status == StatusRejected {
 			return nil
 		}
+		if s.store != nil && fact.Status == StatusSuperseded {
+			// An old page may still show a value that has continued since.
+			rows, err := s.store.statement(ctx, factID)
+			if err != nil {
+				return err
+			}
+			for i := range rows {
+				if rows[i].ID != factID && rows[i].Status == StatusActive {
+					if err := s.RejectFactScoped(ctx, ownerID, allowedAgents, rows[i].ID, now); err != nil {
+						return err
+					}
+				}
+			}
+		}
 		var next resumption
 		if s.store != nil && fact.Status == StatusActive {
 			if next, err = s.store.resumptionOf(ctx, factID); err != nil {
@@ -717,6 +731,22 @@ func (s *Service) DateFact(ctx stdcontext.Context, input *DateFactInput, now tim
 				}
 			}
 		}
+		var resumesUntil *time.Time
+		if fact.Status == StatusSuperseded && (input.ClearValidUntil || input.ValidUntil != nil) {
+			waits, err := s.store.redateInterrupted(txCtx, fact.ID, nextUntil)
+			if err != nil {
+				return err
+			}
+			if waits && !isHistoricalInterval(nextUntil, now) {
+				// The new end is for when it continues. The part that is
+				// over stays as it was.
+				resumesUntil, nextUntil = nextUntil, fact.ValidUntil
+				if nextFrom != nil && nextUntil != nil && nextFrom.After(*nextUntil) {
+					nextFrom = fact.ValidFrom
+				}
+				defer func() { updated.ValidUntil = resumesUntil }()
+			}
+		}
 		held := fact.Status == StatusActive
 		next, err := s.store.resumptionOf(txCtx, fact.ID)
 		if err != nil {
@@ -743,11 +773,6 @@ func (s *Service) DateFact(ctx stdcontext.Context, input *DateFactInput, now tim
 				return err
 			}
 			if _, err := s.store.continueAfter(txCtx, &fact, next, at, now); err != nil {
-				return err
-			}
-		}
-		if nextStatus == StatusSuperseded && (input.ClearValidUntil || input.ValidUntil != nil) {
-			if err := s.store.redateInterrupted(txCtx, fact.ID, nextUntil); err != nil {
 				return err
 			}
 		}

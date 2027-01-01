@@ -294,7 +294,7 @@ func (s *SQLiteStore) UpdateFact(ctx context.Context, fact *Fact) error {
 	confidence := normalizeVerifiedConfidence(fact.OwnerVerified, fact.Confidence)
 	// A value without an end replaces the earlier one for good, and a
 	// suggestion interrupts nothing.
-	interrupts := profileBool(fact.ValidUntil != nil && fact.Status != StatusCandidate && fact.Status != StatusRejected)
+	interrupts := profileBool(fact.ValidUntil != nil && fact.Status != StatusCandidate)
 	conn := sqlite.Conn(ctx, s.db)
 	result, err := conn.ExecContext(ctx,
 		`UPDATE profile_fact SET

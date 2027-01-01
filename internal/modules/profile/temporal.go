@@ -1043,6 +1043,10 @@ func (s *SQLiteStore) SoftDeleteFacts(ctx context.Context, factIDs, entityIDs []
 		if err := s.ActivateDue(txCtx, now); err != nil {
 			return err
 		}
+		factIDs, err := s.statementIDs(txCtx, factIDs)
+		if err != nil {
+			return err
+		}
 		withdrawn, err := s.withdrawn(txCtx, factIDs)
 		if err != nil {
 			return err
@@ -1259,7 +1263,9 @@ func (s *SQLiteStore) QueryTemporalFacts(ctx context.Context, query *TemporalQue
 		if (hasExplicitAsOf || !query.IncludeHistory) && !fact.ValidAt(asOf) {
 			continue
 		}
-		if gone[fact.ID] {
+		// What is closed by now does not hold later, whatever end it carries.
+		closed := fact.Status == StatusSuperseded || fact.Status == StatusExpired
+		if gone[fact.ID] || (closed && hasExplicitAsOf && asOf.After(now)) {
 			continue
 		}
 		out = append(out, fact)

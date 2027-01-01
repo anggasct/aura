@@ -882,9 +882,8 @@ CREATE INDEX profile_fact_resumes_idx
     ON profile_fact(resumes_id)
     WHERE resumes_id IS NOT NULL;
 
-CREATE INDEX profile_fact_ending_idx
-    ON profile_fact(valid_until)
-    WHERE status = 'active' AND resumes_id IS NOT NULL;
+CREATE INDEX profile_fact_statement_idx
+    ON profile_fact(owner_id, agent_id, category, fact_key, value_digest);
 `
 
 func Schema() sqlite.SchemaOwner {

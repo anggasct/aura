@@ -1369,9 +1369,6 @@ CREATE UNIQUE INDEX profile_evidence_event_uidx ON profile_evidence(fact_id, sou
 index profile_evidence_fact_observed_idx on profile_evidence
 CREATE INDEX profile_evidence_fact_observed_idx ON profile_evidence(fact_id, observed_at DESC)
 
-index profile_fact_ending_idx on profile_fact
-CREATE INDEX profile_fact_ending_idx ON profile_fact(valid_until) WHERE status = 'active' AND resumes_id IS NOT NULL
-
 index profile_fact_entity_entity_idx on profile_fact_entity
 CREATE INDEX profile_fact_entity_entity_idx ON profile_fact_entity(entity_id, fact_id)
 
@@ -1386,6 +1383,9 @@ CREATE INDEX profile_fact_resumes_idx ON profile_fact(resumes_id) WHERE resumes_
 
 index profile_fact_scheduled_uidx on profile_fact
 CREATE UNIQUE INDEX profile_fact_scheduled_uidx ON profile_fact(owner_id, agent_id, category, fact_key, value_digest) WHERE status = 'scheduled'
+
+index profile_fact_statement_idx on profile_fact
+CREATE INDEX profile_fact_statement_idx ON profile_fact(owner_id, agent_id, category, fact_key, value_digest)
 
 index profile_fact_superseded_idx on profile_fact
 CREATE INDEX profile_fact_superseded_idx ON profile_fact(superseded_by_id) WHERE superseded_by_id IS NOT NULL

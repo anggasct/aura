@@ -657,6 +657,58 @@ func factLine(fact *Fact) string {
 	return fact.ID + ": " + turn.NeutralizeUntrustedMarkers(fact.Key) + " = " + turn.NeutralizeUntrustedMarkers(fact.Value)
 }
 
+// returningLines names the values that hold again at once when others are
+// removed or stop holding.
+func (o *Operations) returningLines(ctx context.Context, facts []Fact) ([]string, error) {
+	if o.service.store == nil {
+		return nil, nil
+	}
+	again, err := o.service.store.returning(ctx, facts, o.now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	lines := make([]string, 0, len(again))
+	for i := range again {
+		lines = append(lines, "Holds again at once: "+factLine(&again[i]))
+	}
+	return lines, nil
+}
+
+// behindLines names what holds again after a temporary value that outlasts the
+// one it replaces.
+func (o *Operations) behindLines(ctx context.Context, actives []Fact, id string, until *time.Time) ([]string, error) {
+	now := o.now().UTC()
+	if o.service.store == nil || until == nil || !until.After(now) {
+		return nil, nil
+	}
+	var lines []string
+	for i := range actives {
+		if actives[i].ID == id || returnsAfter(&actives[i], until) {
+			continue
+		}
+		next, err := o.service.store.resumptionOf(ctx, actives[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		again, _, found, err := o.service.store.findContinuation(ctx, next, *until, nil)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			lines = append(lines, "Holds again after "+formatExpiryUTC(until)+": "+factLine(&again))
+		}
+	}
+	return lines, nil
+}
+
+// beforeLast puts lines ahead of the closing sentence of a card.
+func beforeLast(card, lines []string) []string {
+	if len(card) == 0 {
+		return lines
+	}
+	return slices.Insert(card, len(card)-1, lines...)
+}
+
 // returnsAfter reports whether a value holds again once a new one has ended.
 func returnsAfter(active *Fact, until *time.Time) bool {
 	return until != nil && (active.ValidUntil == nil || active.ValidUntil.After(*until))
@@ -772,17 +824,21 @@ func (o *Operations) previewAccept(ctx context.Context, call *operation.Call) (o
 		}
 	}
 	digest := acceptDigest(&fact, actives, plans, fact.Entities, in.Supersede)
+	behind, err := o.behindLines(ctx, actives, fact.ID, fact.ValidUntil)
+	if err != nil {
+		return operation.Preview{}, moduleFailure(err)
+	}
 	switch call.Caller.Surface {
 	case operation.SurfaceAgent:
 		if fact.Status == StatusActive && fact.OwnerVerified && fact.TaintSource == "" && !hasOtherSlotActive(fact.ID, actives) {
 			return operation.Preview{Lines: []string{"fact is already owner-verified"}, Digest: digest, Empty: true}, nil
 		}
-		return operation.Preview{Lines: acceptPreviewLines(&fact, actives, plans, in.Supersede, now), Digest: digest}, nil
+		return operation.Preview{Lines: beforeLast(acceptPreviewLines(&fact, actives, plans, in.Supersede, now), behind), Digest: digest}, nil
 	case operation.SurfaceCLI, operation.SurfaceChat:
 		if fact.TaintSource == "" {
 			return operation.Preview{Digest: digest, Direct: true}, nil
 		}
-		return operation.Preview{Lines: acceptPreviewLines(&fact, actives, plans, in.Supersede, now), Digest: digest}, nil
+		return operation.Preview{Lines: beforeLast(acceptPreviewLines(&fact, actives, plans, in.Supersede, now), behind), Digest: digest}, nil
 	default:
 		return operation.Preview{}, operation.NewError(operation.ErrorCodeNotExposed, "operation: this surface cannot accept a fact")
 	}
@@ -954,6 +1010,13 @@ func (o *Operations) previewDate(ctx context.Context, call *operation.Call) (ope
 			"Valid until: " + cmp.Or(formatExpiryUTC(nextUntil), "none"),
 			"Approving updates validity dates and marks this fact owner-verified.",
 		}
+		if fact.Status == StatusActive && statusFor(nextFrom, nextUntil, o.now().UTC()) != StatusActive {
+			returning, err := o.returningLines(ctx, []Fact{fact})
+			if err != nil {
+				return operation.Preview{}, moduleFailure(err)
+			}
+			lines = beforeLast(lines, returning)
+		}
 		return operation.Preview{Lines: lines, Digest: digest}, nil
 	default:
 		return operation.Preview{}, operation.NewError(operation.ErrorCodeNotExposed, "operation: this surface cannot date a fact")
@@ -1123,7 +1186,11 @@ func (o *Operations) previewReject(ctx context.Context, call *operation.Call) (o
 		if len(actionable) == 0 {
 			return operation.Preview{Lines: []string{"nothing to reject"}, Digest: digest, Empty: true}, nil
 		}
-		return operation.Preview{Lines: rejectPreviewLines(actionable), Digest: digest}, nil
+		returning, err := o.returningLines(ctx, actionable)
+		if err != nil {
+			return operation.Preview{}, moduleFailure(err)
+		}
+		return operation.Preview{Lines: beforeLast(rejectPreviewLines(actionable), returning), Digest: digest}, nil
 	default:
 		return operation.Preview{}, operation.NewError(operation.ErrorCodeNotExposed, "operation: this surface cannot reject a fact")
 	}
@@ -1354,7 +1421,11 @@ func (o *Operations) previewSet(ctx context.Context, call *operation.Call) (oper
 			equalTimePtrUTC(target.ValidFrom, request.validFrom) && equalTimePtrUTC(target.ValidUntil, request.validUntil) && !hasOtherSlotActive(targetID, actives) {
 			return operation.Preview{Lines: []string{"fact is already owner-verified"}, Digest: digest, Empty: true}, nil
 		}
-		return operation.Preview{Lines: setPreviewLines(request, target, targetID, actives, plans, now), Digest: digest}, nil
+		behind, err := o.behindLines(ctx, actives, targetID, request.validUntil)
+		if err != nil {
+			return operation.Preview{}, moduleFailure(err)
+		}
+		return operation.Preview{Lines: beforeLast(setPreviewLines(request, target, targetID, actives, plans, now), behind), Digest: digest}, nil
 	default:
 		return operation.Preview{}, operation.NewError(operation.ErrorCodeNotExposed, "operation: this surface cannot set a fact")
 	}
@@ -1606,7 +1677,11 @@ func (o *Operations) previewForget(ctx context.Context, call *operation.Call) (o
 	if len(preview.Facts) == 0 && len(preview.Entities) == 0 {
 		return operation.Preview{Lines: []string{"nothing to forget"}, Digest: digest, Empty: true}, nil
 	}
-	return operation.Preview{Lines: forgetPreviewLines(req, &preview, call.Caller.Surface), Digest: digest}, nil
+	returning, err := o.returningLines(ctx, preview.Facts)
+	if err != nil {
+		return operation.Preview{}, moduleFailure(err)
+	}
+	return operation.Preview{Lines: beforeLast(forgetPreviewLines(req, &preview, call.Caller.Surface), returning), Digest: digest}, nil
 }
 
 func (o *Operations) forget(ctx context.Context, call *operation.Call) (operation.Result, error) {
