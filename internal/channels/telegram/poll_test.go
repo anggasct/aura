@@ -123,6 +123,27 @@ func TestPollSkipsPermanentlyRejectedUpdate(t *testing.T) {
 	}
 }
 
+func TestPollSkipsAnUpdateBelowItsCursor(t *testing.T) {
+	h := newHarness(t)
+	if err := h.cursors.Advance(t.Context(), "telegram:pocket", 31, time.Now().UTC()); err != nil {
+		t.Fatalf("Advance: %v", err)
+	}
+	h.api.failNextOn("getUpdates", func(w http.ResponseWriter) bool {
+		writeOK(w, []update{privateText(30, ownerUserID, "old"), privateText(31, ownerUserID, "new")})
+		return true
+	})
+	sink := newMemorySink()
+	stop := startAdapter(t, h.adapter(t, nil), sink)
+	defer stop()
+	awaitCursor(t, h, 32)
+	if calls, _ := sink.stats("update:30"); calls != 0 {
+		t.Errorf("update below the cursor was handled %d times, want 0", calls)
+	}
+	if _, turns := sink.stats("update:31"); turns != 1 {
+		t.Errorf("update at the cursor made %d turns, want 1", turns)
+	}
+}
+
 func TestRestartReplaysUncommittedBatchThroughDedupe(t *testing.T) {
 	h := newHarness(t)
 	blocked := &failingCursors{CursorStore: h.cursors, failing: true}
@@ -145,7 +166,7 @@ func TestRestartReplaysUncommittedBatchThroughDedupe(t *testing.T) {
 	defer stop()
 	awaitCursor(t, h, 42)
 	for _, id := range []string{"update:40", "update:41"} {
-		if calls, turns := sink.stats(id); before[id] == 0 || calls <= before[id] || turns != 1 {
+		if calls, turns := sink.stats(id); before[id] == 0 || calls != before[id]+1 || turns != 1 {
 			t.Errorf("%s calls=%d (%d before the restart) turns=%d, want a replay absorbed into one turn", id, calls, before[id], turns)
 		}
 	}
