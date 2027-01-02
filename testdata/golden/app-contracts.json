@@ -3303,164 +3303,6 @@
       }
     },
     {
-      "id": "center.cancel",
-      "group": "center",
-      "exposure": "agent",
-      "risk": "change",
-      "preview": false,
-      "confirmation": "",
-      "fresh_approval": false,
-      "surfaces": [
-        "agent",
-        "chat",
-        "cli"
-      ],
-      "params": [
-        {
-          "name": "run_id",
-          "kind": "string",
-          "required": true,
-          "min_length": 1,
-          "max_length": 64
-        },
-        {
-          "name": "worker",
-          "kind": "string",
-          "required": false,
-          "min_length": 1,
-          "max_length": 24
-        }
-      ],
-      "output": {
-        "kind": "record",
-        "fields": [
-          "run_id",
-          "state",
-          "worker"
-        ]
-      }
-    },
-    {
-      "id": "center.log",
-      "group": "center",
-      "exposure": "agent",
-      "risk": "read",
-      "preview": false,
-      "confirmation": "",
-      "fresh_approval": false,
-      "surfaces": [
-        "agent",
-        "chat",
-        "cli"
-      ],
-      "params": [
-        {
-          "name": "limit",
-          "kind": "integer",
-          "required": false
-        },
-        {
-          "name": "run_id",
-          "kind": "string",
-          "required": true,
-          "min_length": 1,
-          "max_length": 64
-        },
-        {
-          "name": "since",
-          "kind": "integer",
-          "required": false
-        }
-      ],
-      "output": {
-        "kind": "table",
-        "fields": [
-          "seq",
-          "sender_role",
-          "sender_name",
-          "body",
-          "tainted"
-        ]
-      }
-    },
-    {
-      "id": "center.status",
-      "group": "center",
-      "exposure": "agent",
-      "risk": "read",
-      "preview": false,
-      "confirmation": "",
-      "fresh_approval": false,
-      "surfaces": [
-        "agent",
-        "chat",
-        "cli"
-      ],
-      "params": [
-        {
-          "name": "run_id",
-          "kind": "string",
-          "required": false,
-          "min_length": 1,
-          "max_length": 64
-        }
-      ],
-      "output": {
-        "kind": "record",
-        "fields": [
-          "run_id",
-          "title",
-          "focus",
-          "state",
-          "tainted",
-          "workers",
-          "steps"
-        ]
-      }
-    },
-    {
-      "id": "center.steer",
-      "group": "center",
-      "exposure": "owner",
-      "risk": "change",
-      "preview": false,
-      "confirmation": "",
-      "fresh_approval": false,
-      "surfaces": [
-        "chat",
-        "cli"
-      ],
-      "params": [
-        {
-          "name": "message",
-          "kind": "string",
-          "required": true,
-          "min_length": 1,
-          "max_length": 4096
-        },
-        {
-          "name": "run_id",
-          "kind": "string",
-          "required": true,
-          "min_length": 1,
-          "max_length": 64
-        },
-        {
-          "name": "target",
-          "kind": "string",
-          "required": false,
-          "max_length": 32
-        }
-      ],
-      "output": {
-        "kind": "record",
-        "fields": [
-          "run_id",
-          "seq"
-        ]
-      }
-    },
-    {
       "id": "children.cancel",
       "group": "children",
       "exposure": "agent",
@@ -20626,20 +20468,6 @@
   "rest_endpoints": [
     {
       "method": "GET",
-      "path": "/v1/app/activity/runs",
-      "auth": "owner_chat",
-      "response_fields": [
-        "pending_staff_clarifications",
-        "runs"
-      ]
-    },
-    {
-      "method": "GET",
-      "path": "/v1/app/activity/runs/:kind/:id/trace",
-      "auth": "owner_chat"
-    },
-    {
-      "method": "GET",
       "path": "/v1/app/agents",
       "auth": "owner_config_admin",
       "response_fields": [
@@ -25631,8 +25459,7 @@
           "agents",
           "bindings",
           "staff",
-          "children",
-          "command_center"
+          "children"
         ]
       },
       {

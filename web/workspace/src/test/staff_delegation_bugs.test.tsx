@@ -235,6 +235,36 @@ describe('Staff delegation wakeup notices and live Inbox clarifications', () => 
       expires_at: '2026-12-25T02:10:00Z',
     };
 
+    const questionGroup = (open: boolean, updatedAt: string) => ({
+      id: 'sg-1',
+      session_id: sessionId,
+      title: 'Write the letter',
+      state: 'working',
+      round: 1,
+      needs_you: open,
+      tasks: [
+        {
+          position: 1,
+          title: 'Write',
+          state: 'running',
+          attempt: 1,
+          after: [],
+          persona: { id: 'writer', name: 'Writer', is_builtin: false },
+          child_id: 'ch-writer-1',
+          changes: { state: 'none', branch: '', files: 0 },
+          question: open
+            ? { token_id: tokenId, text: 'Should the tone be formal or casual?', expires_at: '2026-12-25T02:10:00Z' }
+            : null,
+          approval: null,
+          error: null,
+        },
+      ],
+      check: { state: 'none', summary: '', findings: [] },
+      counts: { total: 1, done: 0, failed: 0 },
+      created_at: '2026-12-25T02:00:00Z',
+      updated_at: updatedAt,
+    });
+
     const bridge = new MockRuntimeBridge(
       createBaseRoutes((path) => {
         if (path.startsWith('/v1/app/sessions?')) {
@@ -276,18 +306,9 @@ describe('Staff delegation wakeup notices and live Inbox clarifications', () => 
       bridge.emitFrame({
         ws_seq: 20,
         stream: 'activity',
-        type: 'activity.staff.clarification',
+        type: 'team.group.updated',
         session_id: sessionId,
-        payload: {
-          token_id: tokenId,
-          child_id: 'ch-writer-1',
-          parent_session_id: sessionId,
-          specialist_id: 'writer',
-          specialist_name: 'Writer',
-          question: 'Should the tone be formal or casual?',
-          state: 'pending',
-          expires_at: '2026-12-25T02:10:00Z',
-        },
+        payload: questionGroup(true, '2026-12-25T02:02:00Z'),
       });
     });
 
@@ -296,7 +317,7 @@ describe('Staff delegation wakeup notices and live Inbox clarifications', () => 
     });
     expect(screen.getByTestId('inbox-badge')).toHaveTextContent('1');
     expect(notifySpy).toHaveBeenCalledWith(
-      'Aura Question from Specialist',
+      'Aura has a question',
       expect.stringContaining('Writer'),
     );
 
@@ -305,18 +326,9 @@ describe('Staff delegation wakeup notices and live Inbox clarifications', () => 
       bridge.emitFrame({
         ws_seq: 21,
         stream: 'activity',
-        type: 'activity.staff.clarification',
+        type: 'team.group.updated',
         session_id: sessionId,
-        payload: {
-          token_id: tokenId,
-          child_id: 'ch-writer-1',
-          parent_session_id: sessionId,
-          specialist_id: 'writer',
-          specialist_name: 'Writer',
-          question: 'Should the tone be formal or casual?',
-          state: 'answered',
-          expires_at: '2026-12-25T02:10:00Z',
-        },
+        payload: questionGroup(false, '2026-12-25T02:03:00Z'),
       });
     });
 

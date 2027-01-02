@@ -2,8 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { AuraWorkspaceClient } from '../api/client';
-import type { ClarificationItem, HubFrame } from '../api/types';
-import { CommandCenterScreen } from '../features/agents/CommandCenterScreen';
+import type { ClarificationItem } from '../api/types';
 import { Composer } from '../features/chat/Composer';
 import { TalkAudioEngine } from '../platform/audio';
 import { WebSocketRealtimeClient } from '../platform/ws';
@@ -56,7 +55,7 @@ function createBaseWorkspaceRoutes(overrides?: (path: string, method: string, bo
   };
 }
 
-describe('Web Chat, Live WS, Clarifications, Commands, Command Center & Talk Mode Regressions', () => {
+describe('Web Chat, Live WS, Clarifications, Commands & Talk Mode Regressions', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -707,133 +706,6 @@ describe('Web Chat, Live WS, Clarifications, Commands, Command Center & Talk Mod
       preview_digest: 'e'.repeat(64),
       unlock_proof: expect.objectContaining({ signature_b64: 'c2lnbmF0dXJl' }),
     });
-  });
-
-  it('prevents cross-run board bleed, removes answered staff clarifications, and avoids refetching runs on card click', async () => {
-    const bridge = new MockRuntimeBridge((path) => {
-      if (path.startsWith('/v1/app/activity/runs') && !path.includes('/trace')) {
-        return {
-          generated_at: '2026-12-20T08:00:00Z',
-          runs: [
-            {
-              kind: 'center',
-              id: 'run_1',
-              title: 'Run One',
-              state: 'running',
-              background: true,
-              tokens_used: 100,
-              cost_micros: 100,
-              tainted: false,
-              created_at: '2026-12-20T08:00:00Z',
-              updated_at: '2026-12-20T08:01:00Z',
-            },
-            {
-              kind: 'center',
-              id: 'run_2',
-              title: 'Run Two',
-              state: 'running',
-              background: true,
-              tokens_used: 200,
-              cost_micros: 200,
-              tainted: false,
-              created_at: '2026-12-20T08:00:00Z',
-              updated_at: '2026-12-20T08:01:00Z',
-            },
-          ],
-          pending_staff_clarifications: [
-            {
-              token_id: 'staff_tok_1',
-              child_id: 'child_1',
-              specialist_id: 'coder',
-              specialist_name: 'DB Specialist',
-              question: 'Keep index?',
-              state: 'pending',
-              created_at: '2026-12-20T08:01:00Z',
-              expires_at: '2026-12-20T08:11:00Z',
-            },
-          ],
-        };
-      }
-      if (path.includes('/center/run_1/trace')) {
-        return { kind: 'center', id: 'run_1', state: 'running', events: [], board_messages: [] };
-      }
-      if (path.includes('/center/run_2/trace')) {
-        return { kind: 'center', id: 'run_2', state: 'running', events: [], board_messages: [] };
-      }
-      return {};
-    });
-
-    const client = new AuraWorkspaceClient(bridge);
-    const { rerender } = render(<CommandCenterScreen client={client} latestActivityFrame={null} />);
-
-    await waitFor(() => expect(screen.getByTestId('activity-run-run_2')).toBeInTheDocument());
-    expect(screen.getByTestId('staff-clarification-staff_tok_1')).toBeInTheDocument();
-
-    const listCallsBeforeClick = bridge.calls.filter(
-      (c) => c.path.startsWith('/v1/app/activity/runs') && !c.path.includes('/trace'),
-    ).length;
-    expect(listCallsBeforeClick).toBe(1);
-
-    fireEvent.click(screen.getByTestId('activity-run-run_2'));
-    await waitFor(() =>
-      expect(bridge.calls.some((c) => c.path.includes('/center/run_2/trace'))).toBe(true),
-    );
-    fireEvent.click(screen.getByRole('tab', { name: /Board/i }));
-
-    const listCallsAfterClick = bridge.calls.filter(
-      (c) => c.path.startsWith('/v1/app/activity/runs') && !c.path.includes('/trace'),
-    ).length;
-    expect(listCallsAfterClick).toBe(1);
-
-    const crossRunFrame: HubFrame = {
-      stream: 'activity',
-      type: 'activity.center.message',
-      payload: {
-        run_id: 'run_1',
-        seq: 1,
-        sender_role: 'specialist',
-        sender_name: 'worker-1',
-        body: 'Message belonging strictly to Run One',
-        tainted: false,
-        created_at: '2026-12-20T08:02:00Z',
-      },
-    };
-    rerender(<CommandCenterScreen client={client} latestActivityFrame={crossRunFrame} />);
-    expect(screen.queryByText('Message belonging strictly to Run One')).not.toBeInTheDocument();
-
-    const selectedRunFrame: HubFrame = {
-      stream: 'activity',
-      type: 'activity.center.message',
-      payload: {
-        run_id: 'run_2',
-        seq: 1,
-        sender_role: 'specialist',
-        sender_name: 'worker-2',
-        body: 'Message for Run Two',
-        tainted: false,
-        created_at: '2026-12-20T08:02:01Z',
-      },
-    };
-    rerender(<CommandCenterScreen client={client} latestActivityFrame={selectedRunFrame} />);
-    await waitFor(() => expect(screen.getByText('Message for Run Two')).toBeInTheDocument());
-
-    const answeredStaffFrame: HubFrame = {
-      stream: 'activity',
-      type: 'activity.staff.clarification',
-      payload: {
-        token_id: 'staff_tok_1',
-        child_id: 'child_1',
-        specialist_id: 'coder',
-        specialist_name: 'DB Specialist',
-        question: 'Keep index?',
-        state: 'answered',
-        expires_at: '2026-12-20T08:11:00Z',
-      },
-    };
-    rerender(<CommandCenterScreen client={client} latestActivityFrame={answeredStaffFrame} />);
-    await waitFor(() =>
-      expect(screen.queryByTestId('staff-clarification-staff_tok_1')).not.toBeInTheDocument(),
-    );
   });
 
   it('stops active audio buffer sources on barge-in and returns TalkDrawer to Standby on talk.error and talk.terminated', async () => {

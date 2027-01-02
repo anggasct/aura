@@ -172,7 +172,7 @@ func TestCommandCenterNamesAreGone(t *testing.T) {
 		"cc_start_run", "cc_spawn_worker", "cc_update_steps", "cc_verify_proposal", "cc_finish_run", "cc_post_message", "cc_read_board",
 		"aura_center_", "center.status", "center.log", "center.steer", "center.cancel", "command_center", "/v1/app/activity", "activity.child.updated",
 	}
-	allowed := []string{"internal/app/retired_schemas.go", "internal/platform/configcontrol/retired.go", "internal/platform/turn/taint.go"}
+	allowed := []string{"internal/app/migrations.go", "internal/platform/configcontrol/retired.go", "internal/platform/turn/taint.go"}
 	root := filepath.Join("..", "..")
 	for _, dir := range []string{"cmd", "internal", "docs", "deploy", "testdata", "web/workspace/src", "clients/mobile/composeApp/src"} {
 		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, entry fs.DirEntry, walkErr error) error {

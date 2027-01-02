@@ -3,8 +3,6 @@ import type {
   AICheckResponse,
   AILocalResponse,
   ActiveWebSessionItem,
-  ActivityRunsResponse,
-  ActivityTraceResponse,
   AddFolderInput,
   ApprovalCard,
   ApprovalChallengeResponse,
@@ -931,30 +929,6 @@ export class AuraWorkspaceClient {
       method: 'POST',
       body: JSON.stringify(payload),
     });
-  }
-
-  async listActivityRuns(params?: {
-    kind?: 'all' | 'center' | 'staff' | 'child';
-    sessionId?: string;
-    includeTerminal?: boolean;
-    limit?: number;
-  }): Promise<ActivityRunsResponse> {
-    const q = new URLSearchParams();
-    if (params?.kind) q.set('kind', params.kind);
-    if (params?.sessionId) q.set('session_id', params.sessionId);
-    if (params?.includeTerminal !== undefined) q.set('include_terminal', String(params.includeTerminal));
-    if (params?.limit) q.set('limit', String(params.limit));
-    const qs = q.toString();
-    return this.bridge.request<ActivityRunsResponse>(`/v1/app/activity/runs${qs ? `?${qs}` : ''}`, {
-      method: 'GET',
-    });
-  }
-
-  async getActivityTrace(kind: string, id: string, limit = 100): Promise<ActivityTraceResponse> {
-    return this.bridge.request<ActivityTraceResponse>(
-      `/v1/app/activity/runs/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/trace?limit=${limit}`,
-      { method: 'GET' },
-    );
   }
 
   async listTeamGroups(params?: {

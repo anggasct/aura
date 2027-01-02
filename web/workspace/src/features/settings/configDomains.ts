@@ -81,9 +81,9 @@ export const SETTINGS_DOMAINS: SettingsDomainEntry[] = [
     label: 'Personas',
     group: 'Workspace',
     scope: 'server',
-    description: 'Assistant personas, chat visibility, avatar presence, channel bindings, delegation, and Command Center.',
-    configSections: ['agents', 'bindings', 'staff', 'children', 'command_center'],
-    schemaPanelSections: ['bindings', 'staff', 'children', 'command_center'],
+    description: 'Assistant personas, chat visibility, avatar presence, channel bindings, and delegation.',
+    configSections: ['agents', 'bindings', 'staff', 'children'],
+    schemaPanelSections: ['bindings', 'staff', 'children'],
   },
   {
     id: 'memory',

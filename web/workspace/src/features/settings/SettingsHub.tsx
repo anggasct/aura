@@ -1479,8 +1479,8 @@ export function SettingsHub({
               />
               {activeDomain?.schemaPanelSections && (
                 <SchemaDomainPanel
-                  title="Channel Bindings, Delegation & Command Center"
-                  subtitle="Configure persona channel bindings, delegation fan-out limits, background worker budgets, and Command Center."
+                  title="Channel Bindings & Delegation"
+                  subtitle="Configure persona channel bindings, delegation fan-out limits, and background worker budgets."
                   sectionNames={activeDomain.schemaPanelSections}
                   doc={doc}
                   schema={schema}
