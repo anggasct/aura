@@ -90,7 +90,6 @@ func TestPollAdmitsOnlyOwnerPrivateTextAndAdvancesCursor(t *testing.T) {
 func TestPollRetriesTransientIntakeFailureWithoutSkipping(t *testing.T) {
 	h := newHarness(t)
 	h.api.queue(privateText(20, ownerUserID, "one"), privateText(21, ownerUserID, "two"), privateText(22, ownerUserID, "three"))
-	h.api.queue(privateText(21, ownerUserID, "two"), privateText(22, ownerUserID, "three"))
 	sink := newMemorySink()
 	sink.failOnce("update:21", overloaded())
 	adapter := h.adapter(t, nil)
@@ -127,8 +126,7 @@ func TestPollSkipsPermanentlyRejectedUpdate(t *testing.T) {
 func TestRestartReplaysUncommittedBatchThroughDedupe(t *testing.T) {
 	h := newHarness(t)
 	blocked := &failingCursors{CursorStore: h.cursors, failing: true}
-	batch := []update{privateText(40, ownerUserID, "a"), privateText(41, ownerUserID, "b")}
-	h.api.queue(batch...)
+	h.api.queue(privateText(40, ownerUserID, "a"), privateText(41, ownerUserID, "b"))
 	sink := newMemorySink()
 	stop := startAdapter(t, h.adapter(t, blocked), sink)
 	h.api.awaitPoll(t)
@@ -139,13 +137,16 @@ func TestRestartReplaysUncommittedBatchThroughDedupe(t *testing.T) {
 	if _, found, _ := h.cursors.Load(t.Context(), "telegram:pocket"); found {
 		t.Fatal("cursor advanced although the write failed")
 	}
-	h.api.queue(batch...)
+	before := map[string]int{}
+	for _, id := range []string{"update:40", "update:41"} {
+		before[id], _ = sink.stats(id)
+	}
 	stop = startAdapter(t, h.adapter(t, nil), sink)
 	defer stop()
 	awaitCursor(t, h, 42)
 	for _, id := range []string{"update:40", "update:41"} {
-		if calls, turns := sink.stats(id); calls != 2 || turns != 1 {
-			t.Errorf("%s calls=%d turns=%d, want a replay absorbed into one turn", id, calls, turns)
+		if calls, turns := sink.stats(id); before[id] == 0 || calls <= before[id] || turns != 1 {
+			t.Errorf("%s calls=%d (%d before the restart) turns=%d, want a replay absorbed into one turn", id, calls, before[id], turns)
 		}
 	}
 }

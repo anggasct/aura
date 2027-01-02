@@ -836,7 +836,6 @@ func TestUnreadableLedgerHoldsTheUpdateForRetry(t *testing.T) {
 	rig.h.api.addFile(&fakeFile{id: "f", path: "documents/file_1.pdf", declared: 3, contentType: "application/pdf", body: []byte("pdf")})
 	item := privateMedia(10, ownerUserID, "later", asDocument(mediaFile{FileID: "f", FileSize: 3, MimeType: "application/pdf"}))
 	rig.h.api.queue(item)
-	rig.h.api.queue(item)
 	stop := startAdapter(t, rig.adapter, rig.sink)
 	defer stop()
 	eventually(t, "a retried delivery", func() bool { return ledger.asked() >= 2 })
