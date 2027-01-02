@@ -117,6 +117,7 @@ import {
   mergeTeamGroups,
   reconcileTeamGroups,
   workerQuestionChanges,
+  workerQuestionItem,
 } from './features/team/teamUtils';
 import type { WorkbenchTab } from './features/workbench/CodingWorkbench';
 import { generateNativeSessionId } from './platform/crypto';
@@ -2127,7 +2128,9 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
         openingQuestionsRef.current.add(tokenId);
         void client
           .getClarification(tokenId)
-          .catch(() => null)
+          .catch(() => client.listClarifications().then((list) => list.find((c) => c.token_id === tokenId)))
+          .catch(() => undefined)
+          .then((item) => item ?? workerQuestionItem(group, task))
           .then((item) => {
             if (!item?.token_id || (item.state && TERMINAL_CLARIFICATION_STATES.has(item.state))) return;
             if (settledClarificationsRef.current.has(tokenId)) return;

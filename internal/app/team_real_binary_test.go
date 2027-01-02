@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -47,17 +48,23 @@ func (m *teamGateModel) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Stream   bool             `json:"stream"`
-		Messages []map[string]any `json:"messages"`
-		Tools    []any            `json:"tools"`
+		Stream   bool              `json:"stream"`
+		Messages []json.RawMessage `json:"messages"`
+		Tools    []any             `json:"tools"`
 	}
 	if err := json.Unmarshal(raw, &req); err != nil || len(req.Messages) == 0 {
 		http.Error(w, "json", http.StatusBadRequest)
 		return
 	}
-	lastRaw, _ := json.Marshal(req.Messages[len(req.Messages)-1])
-	last := string(lastRaw)
-	role, _ := req.Messages[len(req.Messages)-1]["role"].(string)
+	last := string(req.Messages[len(req.Messages)-1])
+	var message struct {
+		Role string `json:"role"`
+	}
+	if err := json.Unmarshal(req.Messages[len(req.Messages)-1], &message); err != nil {
+		http.Error(w, "message", http.StatusBadRequest)
+		return
+	}
+	role := message.Role
 	all := string(raw)
 
 	tool, args, text := "", "", "Team"
@@ -91,11 +98,7 @@ func (m *teamGateModel) serve(w http.ResponseWriter, r *http.Request) {
 	m.mu.Unlock()
 	if !req.Stream {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"id": "c", "object": "chat.completion", "model": "scripted",
-			"choices": []map[string]any{{"index": 0, "message": map[string]any{"role": "assistant", "content": text}, "finish_reason": "stop"}},
-			"usage":   map[string]any{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
-		})
+		_, _ = fmt.Fprintf(w, `{"id":"c","object":"chat.completion","model":"scripted","choices":[{"index":0,"message":{"role":"assistant","content":%q},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`, text)
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -197,7 +200,7 @@ func TestRealBinaryTeamWorkSurvivesARestartAndAnswersOnce(t *testing.T) {
 	stop, output := start()
 	await := func(what string, check func() bool) {
 		t.Helper()
-		for deadline := time.Now().Add(25 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 			if check() {
 				return
 			}

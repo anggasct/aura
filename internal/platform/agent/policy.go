@@ -105,7 +105,7 @@ func (p *AccessPolicy) AcceptsGrantedTool(agentID string, definition *tools.Defi
 	if !ok || persona.Audience != AudienceOwner || persona.EffectiveToolsPolicy() == ToolsPolicyNone {
 		return false
 	}
-	return definition.OptIn && !definition.Orchestration && definition.Operation == "" && definition.Server == "" && definition.Plugin == nil
+	return definition.OptIn && !definition.Orchestration && definition.Channel == "" && definition.Operation == "" && definition.Server == "" && definition.Plugin == nil
 }
 
 func (p *AccessPolicy) StandingGrant(ctx context.Context, principalID, agentID, toolName, server string) (bool, error) {

@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { AuraWorkspaceClient } from '../api/client';
-import type { ClarificationItem, HubFrame } from '../api/types';
+import type { ClarificationItem, HubFrame, TeamGroup, TeamTask } from '../api/types';
+import { workerQuestionChanges, workerQuestionItem } from '../features/team/teamUtils';
 import { MockRuntimeBridge } from './mockBridge';
 
 function createBaseRoutes(overrides?: (path: string, method: string, body: unknown) => unknown) {
@@ -338,5 +339,39 @@ describe('Staff delegation wakeup notices and live Inbox clarifications', () => 
     });
     expect(screen.queryByText('Should the tone be formal or casual?')).not.toBeInTheDocument();
     expect(screen.queryByTestId('inbox-badge')).not.toBeInTheDocument();
+  });
+
+  it('reads worker questions from a group and can build one without the server', () => {
+    const task = (childId: string, tokenId?: string) =>
+      ({
+        child_id: childId,
+        persona: { id: 'writer', name: 'Writer', is_builtin: false },
+        question: tokenId ? { token_id: tokenId, text: 'Formal or casual?', expires_at: '2026-12-25T02:10:00Z' } : null,
+      }) as TeamTask;
+    const group = {
+      id: 'sg-1',
+      session_id: 'chat-1',
+      updated_at: '2026-12-25T02:02:00Z',
+      tasks: [task('ch-1', 'new'), task('ch-2', 'known'), task('ch-3')],
+    } as TeamGroup;
+    const shown = [
+      { kind: 'staff', token_id: 'known', child_id: 'ch-2' },
+      { kind: 'staff', token_id: 'answered', child_id: 'ch-3' },
+      { kind: 'staff', token_id: 'other-group', child_id: 'ch-9' },
+      { kind: 'durable', token_id: 'own-question' },
+    ];
+    const changes = workerQuestionChanges(group, shown);
+    expect(changes.opened.map((t) => t.child_id)).toEqual(['ch-1']);
+    expect(changes.closed).toEqual(['answered']);
+    expect(workerQuestionItem(group, group.tasks[0])).toMatchObject({
+      kind: 'staff',
+      token_id: 'new',
+      session_id: 'chat-1',
+      child_id: 'ch-1',
+      specialist_name: 'Writer',
+      state: 'pending',
+      questions: [{ question: 'Formal or casual?' }],
+    });
+    expect(workerQuestionItem(group, group.tasks[2])).toBeNull();
   });
 });

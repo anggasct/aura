@@ -58,6 +58,7 @@ func TestRetiredNamesAreDroppedEverywhere(t *testing.T) {
 	root := map[string]any{
 		"command_center": map[string]any{"enabled": true},
 		"models":         map[string]any{"adaptive": map[string]any{"force_deep_tools": []any{"exec", "cc_start_run"}}},
+		"mcp_server":     map[string]any{"allow_operations": []any{"memory.search", "center.status"}},
 		"agents": map[string]any{"definitions": []any{map[string]any{
 			"id":              "sales",
 			"core_tools":      []any{"cc_post_message"},
@@ -72,7 +73,7 @@ func TestRetiredNamesAreDroppedEverywhere(t *testing.T) {
 		paths = append(paths, r.Path)
 	}
 	want := []string{
-		"command_center", "models.adaptive.force_deep_tools", "agents.definitions[0].core_tools",
+		"command_center", "models.adaptive.force_deep_tools", "mcp_server.allow_operations", "agents.definitions[0].core_tools",
 		"agents.definitions[0].principal_tools", "agents.definitions[0].public_tools", "agents.definitions[0].messages",
 	}
 	if !slices.Equal(paths, want) {

@@ -133,7 +133,6 @@ interface AuraLocalStore {
     suspend fun saveCommandCatalog(snapshot: CommandCatalogSnapshot) = Unit
     suspend fun loadCommandCatalog(): CommandCatalogSnapshot? = null
 
-
     suspend fun saveProjectsSnapshot(snapshot: ListProjectsResponse, updatedAtMs: Long = 0L) = Unit
     suspend fun loadProjectsSnapshot(): ListProjectsResponse? = null
 

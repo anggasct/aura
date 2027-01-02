@@ -282,7 +282,7 @@ fun ConfigControlScreen(
                         if (personaDomainSections.isNotEmpty()) {
                             DomainSchemaAccordionCard(
                                 title = "Channel Bindings & Delegation",
-                                subtitle = "Configure channel persona bindings, and parallel delegation limits.",
+                                subtitle = "Configure channel persona bindings and parallel delegation limits.",
                                 sections = personaDomainSections,
                                 state = state,
                                 onValidateAndPreview = callbacks.onValidateAndPreview,

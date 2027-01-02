@@ -147,7 +147,7 @@ func TestAWorkerMayUseTheToolItsTaskWasGiven(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New broker: %v", err)
 	}
-	for _, def := range []*tools.Definition{{Name: "ask_boss", OptIn: true}, {Name: "start_team", OptIn: true, Orchestration: true}} {
+	for _, def := range []*tools.Definition{{Name: "ask_boss", OptIn: true}, {Name: "start_team", OptIn: true, Orchestration: true}, {Name: "send_mail", OptIn: true, Channel: principal.ChannelEmail}} {
 		def.Version = tools.Version
 		def.Description = def.Name
 		def.Schema = json.RawMessage(`{"type":"object","additionalProperties":false}`)
@@ -160,7 +160,7 @@ func TestAWorkerMayUseTheToolItsTaskWasGiven(t *testing.T) {
 			t.Fatalf("RegisterTool(%s): %v", def.Name, err)
 		}
 	}
-	granted := &turn.ToolRestriction{Allowed: []string{"ask_boss", "start_team"}}
+	granted := &turn.ToolRestriction{Allowed: []string{"ask_boss", "start_team", "send_mail"}}
 	cases := []struct {
 		name        string
 		agent, tool string
@@ -175,6 +175,7 @@ func TestAWorkerMayUseTheToolItsTaskWasGiven(t *testing.T) {
 		{name: "a chat with the same list", agent: "read_only", tool: "ask_boss", origin: turn.OriginApp, restriction: granted},
 		{name: "a persona without tools", agent: "none_persona", tool: "ask_boss", origin: turn.OriginChild, restriction: granted},
 		{name: "a coordinator's tool", agent: auraagent.GeneralID, tool: "start_team", origin: turn.OriginChild, restriction: granted},
+		{name: "a channel's tool", agent: auraagent.GeneralID, tool: "send_mail", origin: turn.OriginChild, restriction: granted},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

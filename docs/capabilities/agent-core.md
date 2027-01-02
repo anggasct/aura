@@ -76,6 +76,13 @@ A new installation has two built-ins: **Aura**, which you talk to, and **General
 
 Command Center is gone; **Team** does what it did. Its stored runs are deleted when the database is upgraded. The chats and workers of those runs stay.
 
+| Before | Now |
+| --- | --- |
+| `aura center status`, `aura center log` | `aura staff list`, `aura staff show` |
+| `aura center steer`, `aura center cancel` (also as `/center` in a chat) | `aura staff message`, `aura staff cancel` |
+| `/v1/command-center/runs*` of the HTTP API | `/v1/team/groups*` |
+| the Live Agents page | **Team** |
+
 A config file, a persona or saved settings that still name the Command Center section or one of its tools do not stop the server. They are left out, and the server logs one warning that lists the places. A persona never gains a tool this way: if the removed tools were the only ones it had, it is switched off until you give it tools again. Aura itself keeps its read-only tools instead.
 
 #### Upgrading: Engineer, Reviewer and Researcher

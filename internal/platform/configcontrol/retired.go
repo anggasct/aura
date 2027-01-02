@@ -31,6 +31,8 @@ var retiredToolNames = []string{
 	"aura_center_cancel",
 }
 
+var retiredOperations = []string{"center.status", "center.log", "center.steer", "center.cancel"}
+
 var retiredPersonaMessages = []string{"command_summary_center"}
 
 const (
@@ -52,6 +54,11 @@ func stripRetiredSettings(root map[string]any) []RetiredSetting {
 			if names := dropRetired(adaptive, "force_deep_tools", retiredToolNames); len(names) > 0 {
 				found = append(found, RetiredSetting{Path: "models.adaptive.force_deep_tools", Names: names, Effect: retiredEffectIgnored})
 			}
+		}
+	}
+	if server, ok := root["mcp_server"].(map[string]any); ok {
+		if names := dropRetired(server, "allow_operations", retiredOperations); len(names) > 0 {
+			found = append(found, RetiredSetting{Path: "mcp_server.allow_operations", Names: names, Effect: retiredEffectIgnored})
 		}
 	}
 	agents, ok := root["agents"].(map[string]any)

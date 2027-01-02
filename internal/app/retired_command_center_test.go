@@ -95,12 +95,13 @@ func TestAConfigurationThatNamesCommandCenterStarts(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "aura.db")
 	configPath := filepath.Join(dir, "aura.yaml")
-	file := "version: 1\nstorage:\n  path: " + dir + "\ncommand_center:\n  enabled: true\n  max_workers_per_run: 99\n"
+	file := "version: 1\nstorage:\n  path: " + dir + "\ncommand_center:\n  enabled: true\n  max_workers_per_run: 99\nmcp_server:\n  allow_operations: [memory.search, center.status]\n"
 	if err := os.WriteFile(configPath, []byte(file), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 	snapshot := `{
 		"command_center": {"enabled": true},
+		"mcp_server": {"allow_operations": ["memory.search", "center.log"]},
 		"agents": {"definitions": [
 			{"id": "main", "tools": ["cc_start_run", "cc_spawn_worker"]},
 			{"id": "lead", "description": "Leads", "instructions": "Lead.", "tools": ["cc_start_run", "aura_center_status"]},
@@ -132,6 +133,9 @@ func TestAConfigurationThatNamesCommandCenterStarts(t *testing.T) {
 				t.Fatalf("applyStartupConfigOverlay: %v", err)
 			}
 			defer cleanup()
+			if got := loaded.Config.MCPServer.AllowOperations; !slices.Equal(got, []string{"memory.search"}) {
+				t.Errorf("operations offered over MCP = %v, want only the one that still exists", got)
+			}
 			registry, err := buildAgentRegistry(loaded.Config)
 			if err != nil {
 				t.Fatalf("buildAgentRegistry: %v", err)
@@ -156,7 +160,7 @@ func TestAConfigurationThatNamesCommandCenterStarts(t *testing.T) {
 			if n := strings.Count(logs.String(), "settings that no longer exist"); n != 1 {
 				t.Errorf("warnings = %d, want 1\n%s", n, logs.String())
 			}
-			for _, want := range []string{"command_center", "definitions[1].tools", "switched off"} {
+			for _, want := range []string{"command_center", "definitions[1].tools", "switched off", "center.status", "center.log"} {
 				if !strings.Contains(logs.String(), want) {
 					t.Errorf("the warning does not say %q\n%s", want, logs.String())
 				}
@@ -170,7 +174,7 @@ func TestAConfigurationThatNamesCommandCenterStarts(t *testing.T) {
 func TestCommandCenterNamesAreGone(t *testing.T) {
 	names := []string{
 		"cc_start_run", "cc_spawn_worker", "cc_update_steps", "cc_verify_proposal", "cc_finish_run", "cc_post_message", "cc_read_board",
-		"aura_center_", "center.status", "center.log", "center.steer", "center.cancel", "command_center", "/v1/app/activity", "activity.child.updated",
+		"aura_center_", "center.status", "center.log", "center.steer", "center.cancel", `"center."`, "command_center", "/v1/app/activity", "activity.child.updated",
 	}
 	allowed := []string{"internal/app/migrations.go", "internal/platform/configcontrol/retired.go", "internal/platform/turn/taint.go"}
 	root := filepath.Join("..", "..")

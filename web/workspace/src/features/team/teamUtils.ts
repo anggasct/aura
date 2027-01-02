@@ -244,6 +244,27 @@ export function workerQuestionChanges(
   return { opened: Array.from(open.values()), closed };
 }
 
+/** Builds the question from the group itself, for when the server cannot be asked. */
+export function workerQuestionItem(group: TeamGroup, task: TeamTask): ClarificationItem | null {
+  if (!task.question?.token_id) return null;
+  return {
+    kind: 'staff',
+    token_id: task.question.token_id,
+    clarification_id: task.question.token_id,
+    session_id: group.session_id,
+    parent_session_id: group.session_id,
+    child_id: task.child_id,
+    specialist_id: task.persona.id,
+    specialist_name: task.persona.name,
+    questions: [{ question: task.question.text, options: [], allow_other: true }],
+    current_index: 0,
+    awaiting_free_text: true,
+    state: 'pending',
+    created_at: group.updated_at,
+    expires_at: task.question.expires_at,
+  };
+}
+
 export function mergeTeamGroup(prev: readonly TeamGroup[], incoming: TeamGroup): TeamGroup[] {
   if (!incoming || !incoming.id) return [...prev];
   const idx = prev.findIndex((g) => g.id === incoming.id);

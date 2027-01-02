@@ -147,7 +147,7 @@ func decodeCallTaintRecord(raw []byte) (callTaintRecord, bool) {
 	}
 	record := callTaintRecord{
 		Tainted:             *wire.Tainted,
-		Source:              wire.Source,
+		Source:              string(turn.CurrentTaintSource(turn.TaintSource(wire.Source))),
 		Detail:              wire.Detail,
 		Link:                wire.Link,
 		Batch:               wire.Batch,
