@@ -8,8 +8,9 @@ import dev.aura.mobile.domain.PushNotificationChannel
 import dev.aura.mobile.domain.RevocationCoordinator
 import dev.aura.mobile.network.AuraApiClient
 import dev.aura.mobile.network.AuraRealtimeClient
-import dev.aura.mobile.protocol.ActivityRunItem
 import dev.aura.mobile.protocol.ApprovalCardView
+import dev.aura.mobile.protocol.TeamGroup
+import dev.aura.mobile.protocol.TeamTask
 import dev.aura.mobile.protocol.ClarificationView
 import dev.aura.mobile.protocol.EncryptedPushPayload
 import dev.aura.mobile.protocol.HubFrame
@@ -371,13 +372,13 @@ class VisualCraftAndControlsTest {
         )
         val childCard = ApprovalCardView(
             tokenId = "tok-child",
-            sessionId = "child/run-9",
+            sessionId = "child:run-9",
             toolName = "aura_exec",
             state = "opening",
         )
         val otherSessionCard = ApprovalCardView(
             tokenId = "tok-other",
-            sessionId = "main/app/sess-2",
+            sessionId = "child:run-2",
             toolName = "aura_exec",
             state = "pending",
         )
@@ -387,25 +388,26 @@ class VisualCraftAndControlsTest {
             toolName = "aura_exec",
             state = "resolved",
         )
-        val runs = listOf(
-            ActivityRunItem(
-                id = "run-9",
-                parentSessionId = "main/app/sess-1",
-                childSessionId = "child/run-9",
+        val groups = listOf(
+            TeamGroup(
+                id = "sg-1",
+                sessionId = "main/app/sess-1",
+                tasks = listOf(TeamTask(position = 1, childId = "run-9"), TeamTask(position = 2)),
             ),
+            TeamGroup(id = "sg-2", sessionId = "main/app/sess-2", tasks = listOf(TeamTask(position = 1, childId = "run-2"))),
         )
 
         val matched = filterActiveSessionApprovals(
             approvals = listOf(activeCard, childCard, otherSessionCard, resolvedCard),
             activeSessionId = "main/app/sess-1",
-            runs = runs,
+            groups = groups,
         )
         assertEquals(listOf("tok-active", "tok-child"), matched.map { it.tokenId })
 
         val emptyActive = filterActiveSessionApprovals(
             approvals = listOf(activeCard, otherSessionCard),
             activeSessionId = "",
-            runs = runs,
+            groups = groups,
         )
         assertTrue(emptyActive.isEmpty())
     }

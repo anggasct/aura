@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/anggasct/aura/internal/modules/child"
-	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/staff"
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
 	"github.com/anggasct/aura/internal/platform/approval"
@@ -115,11 +114,15 @@ func newChiefOfStaffTestBroker(t *testing.T, effectsExec *effect.Executor) *tool
 			Adapter:    noop,
 		})
 	}
-	if err := broker.RegisterProvider(staticCCProvider{regs: regs}); err != nil {
+	if err := broker.RegisterProvider(baseToolProvider{regs: regs}); err != nil {
 		t.Fatalf("RegisterProvider(base tools): %v", err)
 	}
 	return broker
 }
+
+type baseToolProvider struct{ regs []toolbroker.ToolRegistration }
+
+func (p baseToolProvider) Tools() []toolbroker.ToolRegistration { return p.regs }
 
 func TestChiefOfStaffDelegationPolicyAndKnowledgeScope(t *testing.T) {
 	t.Parallel()
@@ -444,34 +447,8 @@ func TestChiefOfStaffParallelDelegationTaintClarificationAndCascade(t *testing.T
 		t.Fatalf("OpenWait(child2) = (%+v, %v)", openRes2, err)
 	}
 
-	ccStore, err := commandcenter.NewSQLiteStore(db)
-	if err != nil {
-		t.Fatalf("commandcenter.NewSQLiteStore: %v", err)
-	}
-	ccMgr, err := commandcenter.NewManager(&commandcenter.ManagerDeps{
-		Config: commandcenter.Default(),
-		Store:  ccStore,
-		Now:    func() time.Time { return now },
-	})
-	if err != nil {
-		t.Fatalf("commandcenter.NewManager: %v", err)
-	}
-	ccSnap, err := ccMgr.StartRun(ctx, &commandcenter.StartRunInput{
-		SessionID:     "sess-cos",
-		ParentTurnID:  "turn-bg",
-		ParentAgentID: "main",
-		ParentOrigin:  turn.OriginTerminal,
-		Title:         "Cascade check",
-	})
-	if err != nil {
-		t.Fatalf("ccMgr.StartRun: %v", err)
-	}
-
 	if _, err := childMod.CancelByParentTurn(ctx, "sess-cos", "turn-bg", now.Add(time.Minute)); err != nil {
 		t.Fatalf("CancelByParentTurn: %v", err)
-	}
-	if _, err := ccMgr.CancelRunsByParentTurn(ctx, "sess-cos", "turn-bg"); err != nil {
-		t.Fatalf("CancelRunsByParentTurn: %v", err)
 	}
 	if err := staffMod.CancelClarificationsByParentTurn(ctx, "sess-cos", "turn-bg"); err != nil {
 		t.Fatalf("CancelClarificationsByParentTurn: %v", err)
@@ -484,10 +461,6 @@ func TestChiefOfStaffParallelDelegationTaintClarificationAndCascade(t *testing.T
 	afterCascadeClar2, _, _ := staffMod.Store().GetByToken(ctx, openRes2.TokenID)
 	if afterCascadeClar2.State != staff.ClarificationStateCancelled {
 		t.Fatalf("expected clarification cancelled by parent turn cascade, got %q", afterCascadeClar2.State)
-	}
-	afterCascadeCC, err := ccMgr.GetSnapshot(ctx, ccSnap.RunID, false)
-	if err != nil || afterCascadeCC.State != "cancelled" {
-		t.Fatalf("expected command center run cancelled by parent turn cascade, got (%+v, %v)", afterCascadeCC, err)
 	}
 }
 

@@ -11,7 +11,7 @@ This page gives a quick overview of every app, messaging channel, built-in tool,
 
 | Channel | Where to Enable / Use | Highlights |
 | --- | --- | --- |
-| **Web, Desktop & Mobile Apps** | Built-in (`http://127.0.0.1:8285`) · **Settings → Channels → App** | Full chat, Projects, Coding Workbench, Live Agents, Canvas, Talk Mode, Approvals Inbox, Client Health Diagnostics, and Mobile Push Notifications (APNs, FCM, UnifiedPush) |
+| **Web, Desktop & Mobile Apps** | Built-in (`http://127.0.0.1:8285`) · **Settings → Channels → App** | Full chat, Projects, Coding Workbench, Team, Canvas, Talk Mode, Approvals Inbox, Client Health Diagnostics, and Mobile Push Notifications (APNs, FCM, UnifiedPush) |
 | **Terminal Console** | `aura chat` | Local command-line chat and `--plain` script mode with slash commands, inline approvals, and crash-safe resume |
 | **Discord** | **Settings → Channels → Discord** | Multiple bot accounts, automatic threads, image attachments, interactive approval buttons, slash commands, and optional live voice channels |
 | **Telegram** | **Settings → Channels → Telegram** | Long polling (no public IP needed) or webhook mode, private chats, groups, forum topics, voice notes, images, and inline approval buttons |
@@ -38,7 +38,7 @@ This page gives a quick overview of every app, messaging channel, built-in tool,
 - **Web Reading & Search:** Fetch public web pages and search with DuckDuckGo out of the box, or configure SearXNG, Brave Search, and Tavily fallback in **Settings → Tools & Extensions**.
 - **Memory & Profile:** Built-in local conversation search, optional semantic search, idle topic graph and draft playbooks, static and learned owner profiles, and signed encrypted archive exports.
 - **Personal Knowledge Base:** Index local Markdown, text, PDF, and office documents with automatic or on-demand retrieval and folder trust vouching.
-- **Planning, Workflows & Multi-Agent:** Plan Mode (`/plan`), Todo lists (`/todo`), Lasting Goals (enabled by default with zero idle cost, mandatory `<= 1y` deadlines, structured `>= 15m` check cadences, and owner-only Inbox questions via `goals.answer`), Workflows & Routines (direct proposal saving with `workflow.save-proposal`, multi-start scheduling via `automation.starts.set`, fail-closed `acted`-guarded approval `redo`/`stop`, and per-routine serialization), Reusable Skills, Persona Delegation (enabled by default with isolated Git worktrees, live team group checklists in Telegram, Discord, and Terminal, direct owner-only clarification cards/prompts for `local_only` workers, and live steering), and Live Agents (Command Center).
+- **Planning, Workflows & Multi-Agent:** Plan Mode (`/plan`), Todo lists (`/todo`), Lasting Goals (enabled by default with zero idle cost, mandatory `<= 1y` deadlines, structured `>= 15m` check cadences, and owner-only Inbox questions via `goals.answer`), Workflows & Routines (direct proposal saving with `workflow.save-proposal`, multi-start scheduling via `automation.starts.set`, fail-closed `acted`-guarded approval `redo`/`stop`, and per-routine serialization), Reusable Skills, and Persona Delegation (enabled by default with isolated Git worktrees, live team group checklists in Telegram, Discord, and Terminal, direct owner-only clarification cards/prompts for `local_only` workers, and live steering, all shown in **Team**).
 
 ### Voice, Vision & Real-World Integrations
 

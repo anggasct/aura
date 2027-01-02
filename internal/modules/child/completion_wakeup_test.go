@@ -7,38 +7,18 @@ import (
 )
 
 func TestForbiddenChildCapabilitiesBlockCoordinatorTools(t *testing.T) {
-	parent := []Grant{
-		{Capability: "read_file"},
-		{Capability: "cc_post_message"},
-		{Capability: "cc_read_board"},
-		{Capability: "cc_start_run"},
-		{Capability: "cc_spawn_worker"},
-		{Capability: "cc_update_steps"},
-		{Capability: "cc_verify_proposal"},
-		{Capability: "cc_finish_run"},
+	forbidden := []string{"spawn_child", "plan_submit", "ask_question", "aura_staff_delegate", "workflow_start"}
+	parent := []Grant{{Capability: "read_file"}}
+	for _, name := range forbidden {
+		parent = append(parent, Grant{Capability: name})
 	}
-
-	got, err := attenuateGrants(parent, []Grant{
-		{Capability: "read_file"},
-		{Capability: "cc_post_message"},
-		{Capability: "cc_read_board"},
-	})
-	if err != nil {
-		t.Fatalf("attenuateGrants(allowed): %v", err)
+	got, err := attenuateGrants(parent, []Grant{{Capability: "read_file"}})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("attenuateGrants(allowed) = (%v, %v), want read_file", got, err)
 	}
-	if len(got) != 3 {
-		t.Fatalf("attenuateGrants len = %d, want 3", len(got))
-	}
-
-	for _, forbidden := range []string{
-		"cc_start_run",
-		"cc_spawn_worker",
-		"cc_update_steps",
-		"cc_verify_proposal",
-		"cc_finish_run",
-	} {
-		if _, err := attenuateGrants(parent, []Grant{{Capability: forbidden}}); err == nil {
-			t.Errorf("expected forbidden coordinator capability %q to be rejected", forbidden)
+	for _, name := range forbidden {
+		if _, err := attenuateGrants(parent, []Grant{{Capability: name}}); err == nil {
+			t.Errorf("expected coordinator capability %q to be rejected", name)
 		}
 	}
 }

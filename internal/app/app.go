@@ -44,7 +44,6 @@ import (
 	"github.com/anggasct/aura/internal/modules/clarify"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
-	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/modules/constitution"
 	"github.com/anggasct/aura/internal/modules/desktop"
@@ -730,6 +729,13 @@ func logConfigResult(ctx context.Context, logger *slog.Logger, result *appconfig
 	for _, w := range result.PersonaWarnings {
 		logger.WarnContext(ctx, "persona omits tools_policy; inferring all plain tools", "component", "config", "persona_id", w.PersonaID, "path", w.Path, "inferred", w.Inferred)
 	}
+	if len(result.Retired) > 0 {
+		places := make([]string, 0, len(result.Retired))
+		for _, r := range result.Retired {
+			places = append(places, fmt.Sprintf("%s: %s (%s)", r.Path, strings.Join(r.Names, ", "), r.Effect))
+		}
+		logger.WarnContext(ctx, "the configuration names settings that no longer exist", "component", "config", "settings", places)
+	}
 }
 
 func resolveLogging(cmd *cobra.Command, cfg *appconfig.Config) (level, format string) {
@@ -1028,40 +1034,39 @@ type build struct {
 	logger      *slog.Logger
 	group       *server.LifecycleGroup
 
-	db               *sql.DB
-	turns            *turnstore.TurnStore
-	pipeline         *telemetry.Pipeline
-	prices           *usage.PriceRegistry
-	models           *model.Registry
-	runtime          durable.Runtime
-	meshMod          *mesh.Module
-	workflowMod      *workflow.Module
-	childMod         *child.Module
-	commandCenterMod *commandcenter.Module
-	staffMod         *staff.Module
-	limitationMod    *limitation.Module
-	shellMod         *shellexec.Module
-	personaEvalMod   *personaeval.Module
-	codeExecMod      *codeexec.Module
-	browserMod       *browser.Module
-	compaction       *compaction.Module
-	interpreter      *workflow.Interpreter
-	knowledge        *knowledge.Service
-	memory           *memory.Service
-	profile          *profile.Service
-	profileStore     *profile.SQLiteStore
-	plugins          *plugin.Service
-	pluginMod        *plugin.Module
-	registryClient   *auraregistry.Client
-	skillsEngine     *skills.Engine
-	skillsRoot       string
-	quarantined      []workflow.Quarantined
-	artifactRoot     string
-	visionService    *vision.Service
-	speechIntake     *speech.Intake
-	speechService    *speech.Service
-	voiceMod         *voice.Module
-	liveVoiceRouter  *discordLiveVoiceRouter
+	db              *sql.DB
+	turns           *turnstore.TurnStore
+	pipeline        *telemetry.Pipeline
+	prices          *usage.PriceRegistry
+	models          *model.Registry
+	runtime         durable.Runtime
+	meshMod         *mesh.Module
+	workflowMod     *workflow.Module
+	childMod        *child.Module
+	staffMod        *staff.Module
+	limitationMod   *limitation.Module
+	shellMod        *shellexec.Module
+	personaEvalMod  *personaeval.Module
+	codeExecMod     *codeexec.Module
+	browserMod      *browser.Module
+	compaction      *compaction.Module
+	interpreter     *workflow.Interpreter
+	knowledge       *knowledge.Service
+	memory          *memory.Service
+	profile         *profile.Service
+	profileStore    *profile.SQLiteStore
+	plugins         *plugin.Service
+	pluginMod       *plugin.Module
+	registryClient  *auraregistry.Client
+	skillsEngine    *skills.Engine
+	skillsRoot      string
+	quarantined     []workflow.Quarantined
+	artifactRoot    string
+	visionService   *vision.Service
+	speechIntake    *speech.Intake
+	speechService   *speech.Service
+	voiceMod        *voice.Module
+	liveVoiceRouter *discordLiveVoiceRouter
 
 	registry             *auraagent.Registry
 	servingDir           *auraagent.ServingDirectory
@@ -1110,7 +1115,7 @@ type build struct {
 
 	operationPort  *harness.OperationPort
 	engine         *runtimeengine.Engine
-	presenceBridge *commandCenterPresenceBridge
+	presenceBridge *teamPresenceBridge
 
 	serve func(ctx context.Context) error
 
@@ -2878,8 +2883,8 @@ func (b *build) buildTurnRuntime() error {
 			recorder.Turn(ctx, req.AgentID)
 		}
 		channels = b.server.channels
-		if b.commandCenterMod != nil || b.staffMod != nil {
-			b.presenceBridge = newCommandCenterPresenceBridge()
+		if b.staffMod != nil {
+			b.presenceBridge = newTeamPresenceBridge()
 			channels = b.presenceBridge.WrapChannels(channels)
 		}
 	}
@@ -2952,9 +2957,8 @@ func (b *build) buildTurnRuntime() error {
 		outcomeHooks = append(outcomeHooks, longJobPushOutcomeHook{notifier: b.server.appNotifier})
 	}
 	var onTurnCancel func(context.Context, *turn.TurnRequest)
-	if b.childMod != nil || b.commandCenterMod != nil || b.staffMod != nil {
+	if b.childMod != nil || b.staffMod != nil {
 		childMod := b.childMod
-		ccMod := b.commandCenterMod
 		staffMod := b.staffMod
 		logger := b.logger
 		onTurnCancel = func(ctx context.Context, req *turn.TurnRequest) {
@@ -2977,11 +2981,6 @@ func (b *build) buildTurnRuntime() error {
 				}
 				if _, err := childMod.CancelTree(cancelCtx, req.SessionID, now, true); err != nil && logger != nil {
 					logger.WarnContext(cancelCtx, "cancel child tree on parent turn cancel", "component", "child", "session_id", req.SessionID, "error", err)
-				}
-			}
-			if ccMod != nil && strings.TrimSpace(req.TurnID) != "" {
-				if _, err := ccMod.Manager().CancelRunsByParentTurn(cancelCtx, req.SessionID, req.TurnID); err != nil && logger != nil {
-					logger.WarnContext(cancelCtx, "cancel command center runs on parent turn cancel", "component", "commandcenter", "session_id", req.SessionID, "turn_id", req.TurnID, "error", err)
 				}
 			}
 			if staffMod != nil && strings.TrimSpace(req.TurnID) != "" {
@@ -3074,7 +3073,6 @@ func (b *build) buildServerSurface(ctx context.Context) error {
 		b.registerExecJobsStage,
 		b.buildDurableHost,
 		b.wireExecWakeup,
-		b.wireCommandCenterParts,
 		b.wireStaffParts,
 		b.buildProbe,
 		b.wireWorkflowParts,
@@ -4893,9 +4891,6 @@ func (b *build) buildProbe() error {
 		if (cfg.Delegation.Enabled || cfg.Federation.A2AServerEnabled) && s.delegationStore != nil {
 			deps.Capabilities = s.delegationStore
 		}
-		if b.commandCenterMod != nil {
-			deps.CommandCenter = b.commandCenterMod.Control()
-		}
 		if teamSvc != nil {
 			deps.Team = newHTTPTeamServiceAdapter(teamSvc, b.staffMod, b.childMod)
 		}
@@ -5039,15 +5034,16 @@ func (b *build) buildProbe() error {
 			return effErr
 		}
 		activityVault := b.sharedSecretVault()
-		activitySvc := newAppActivityService(b.db, b.childMod, b.staffMod, b.commandCenterMod, b.registry, activityVault, nil)
 		staffClarifications := newAppStaffClarificationAdapter(b.db, b.staffMod, b.registry, activityVault, s.appNotifier)
 		activityEmitter := appchannel.NewActivityEmitter(s.appHub, 0)
-		activityBridge := newAppActivityBridge(activitySvc, activityEmitter, s.appNotifier)
-		if err := b.group.Defer("app_activity", func(context.Context) error {
-			activityBridge.Close()
+		childNotify := newChildNotifyBridge(b.sessions, b.childMod, b.staffMod, s.appNotifier)
+		closeActivity := func(context.Context) error {
+			childNotify.Close()
+			activityEmitter.Close()
 			return nil
-		}); err != nil {
-			activityBridge.Close()
+		}
+		if err := b.group.Defer("app_activity", closeActivity); err != nil {
+			_ = closeActivity(context.Background())
 			return err
 		}
 		var teamSvcPort appchannel.TeamService
@@ -5189,7 +5185,7 @@ func (b *build) buildProbe() error {
 			approvalCards, approvalResolver, s.clarificationStore, s.clarificationResolver,
 			b.artifacts, b.sharedVisionService(), b.speechIntake, b.speechService,
 			s.canvasMod.Service(), imagesSvc, s.talkMod.Manager(), s.telephonyMod.Service(), s.avatarMod.Service(), meetingsSvc, s.reviewerMod, nodesSvc, purchasesSvc, desktopSvc,
-			activitySvc, teamSvcPort, staffClarifications, activityEmitter, configCtrl, setupCtrl, onPairingOpened,
+			teamSvcPort, staffClarifications, activityEmitter, configCtrl, setupCtrl, onPairingOpened,
 			&appCommandWiring{dispatcher: s.commandDispatcher, effects: appEffects, skills: s.commandSkills, operations: s.appOperations},
 			&appWorkspaceWiring{
 				checkpoints:    b.checkpoints,
@@ -5511,77 +5507,6 @@ func (b *build) wireChildParts() error {
 	}
 	b.server.hostedHandlers = append(b.server.hostedHandlers, child.HandlerName)
 	return nil
-}
-
-type commandCenterReconcileStage struct {
-	mgr    *commandcenter.Manager
-	bridge *commandCenterPresenceBridge
-	logger *slog.Logger
-
-	mu          sync.Mutex
-	unsubBridge func()
-}
-
-func (s *commandCenterReconcileStage) Name() string { return "commandcenter_reconcile" }
-
-func (s *commandCenterReconcileStage) Start(ctx context.Context) error {
-	if s == nil || s.mgr == nil {
-		return errors.New("command center reconcile stage is not initialized")
-	}
-	if err := s.mgr.ReconcileOnStart(ctx); err != nil && ctx.Err() == nil && s.logger != nil {
-		s.logger.WarnContext(ctx, "command center startup reconciliation failed", "component", "commandcenter", "error", err)
-	}
-	if s.bridge != nil {
-		unsubBridge := s.mgr.Subscribe("", s.bridge)
-		s.mu.Lock()
-		s.unsubBridge = unsubBridge
-		s.mu.Unlock()
-	}
-	return nil
-}
-
-func (s *commandCenterReconcileStage) Stop(context.Context) error {
-	if s == nil {
-		return nil
-	}
-	s.mu.Lock()
-	unsubBridge := s.unsubBridge
-	s.unsubBridge = nil
-	s.mu.Unlock()
-	if unsubBridge != nil {
-		unsubBridge()
-	}
-	return nil
-}
-
-func (b *build) wireCommandCenterParts() error {
-	if b.commandCenterMod == nil {
-		return nil
-	}
-	mgr := b.commandCenterMod.Manager()
-	if err := b.group.Add(&commandCenterReconcileStage{mgr: mgr, bridge: b.presenceBridge, logger: b.logger}); err != nil {
-		return err
-	}
-	if err := b.group.Add(server.Background("commandcenter_settlement_sync", mgr.RunSettlementSync)); err != nil {
-		return err
-	}
-	if err := b.group.Add(server.Background("commandcenter_outbox", func(ctx context.Context) {
-		_ = mgr.Sweeper().Run(ctx)
-	})); err != nil {
-		return err
-	}
-	return b.group.Add(server.Background("commandcenter_retention", func(ctx context.Context) {
-		ticker := time.NewTicker(time.Hour)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				_, _ = mgr.PruneExpired(ctx)
-			}
-		}
-	}))
 }
 
 func (b *build) wireStaffParts() error {
@@ -5968,10 +5893,6 @@ func (b *build) buildChatSurface(ctx context.Context) error {
 		approvals = chat.approvals
 		clarifications = chat.clarifications
 	}
-	var commandCenter terminal.CommandCenterSubscriber
-	if b.commandCenterMod != nil {
-		commandCenter = b.commandCenterMod.Control()
-	}
 	var teamChecklists terminal.TeamChecklistSubscriber
 	var staffClarBridge *terminal.StaffClarificationBridge
 	if b.staffMod != nil {
@@ -6049,7 +5970,6 @@ func (b *build) buildChatSurface(ctx context.Context) error {
 		Approvals:           approvals,
 		Clarifications:      clarifications,
 		StaffClarifications: staffClarBridge,
-		CommandCenter:       commandCenter,
 		TeamChecklists:      teamChecklists,
 	})
 	if err != nil {

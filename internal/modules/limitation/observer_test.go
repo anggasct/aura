@@ -191,7 +191,7 @@ func TestObserverSafeDiagnosticsAndPrivacyGates(t *testing.T) {
 	}
 }
 
-func TestRecordVerifierFailure(t *testing.T) {
+func TestRecordStaffCheckFailure(t *testing.T) {
 	t.Parallel()
 	store, clock, _ := openLimitationTestDB(t)
 	cfg := limitation.Default()
@@ -205,8 +205,8 @@ func TestRecordVerifierFailure(t *testing.T) {
 	}
 
 	ctx := t.Context()
-	in := &limitation.VerifierFailureInput{
-		RunID:       "cc-run-1",
+	in := &limitation.StaffCheckFailureInput{
+		GroupID:     "sg-1",
 		SessionID:   "sess-ver-1",
 		AgentID:     "main",
 		Round:       2,
@@ -214,8 +214,8 @@ func TestRecordVerifierFailure(t *testing.T) {
 		Tainted:     true,
 		TaintSource: "tool_result",
 	}
-	mod.RecordVerifierFailure(ctx, in)
-	mod.RecordVerifierFailure(ctx, in)
+	mod.RecordStaffCheckFailure(ctx, in)
+	mod.RecordStaffCheckFailure(ctx, in)
 
 	entries, err := store.List(ctx, &limitation.ListFilter{Status: "all", Limit: 10, IncludeTainted: true})
 	if err != nil {
@@ -225,7 +225,7 @@ func TestRecordVerifierFailure(t *testing.T) {
 		t.Fatalf("entries len = %d, want 1", len(entries))
 	}
 	e := entries[0]
-	if e.Category != limitation.CategoryToolFailure || e.SubjectKey != "cc_verify_proposal:ambiguous_output" || e.OccurrenceCount != 1 {
+	if e.Category != limitation.CategoryToolFailure || e.SubjectKey != "staff_check:ambiguous_output" || e.OccurrenceCount != 1 {
 		t.Fatalf("unexpected entry: %+v", e)
 	}
 	detail, err := store.Show(ctx, e.ID, 5)
@@ -236,7 +236,7 @@ func TestRecordVerifierFailure(t *testing.T) {
 		t.Fatalf("occurrences = %d, want 1", len(detail.RecentOccurrences))
 	}
 	occ := detail.RecentOccurrences[0]
-	if occ.IdempotencyKey != "cc-verify-fail:cc-run-1:r2" || !occ.Tainted || occ.TaintSource != "tool_result" || occ.ErrorCode != "ambiguous_output" || occ.ToolName != "cc_verify_proposal" {
+	if !strings.Contains(occ.IdempotencyKey, "sg-1") || !occ.Tainted || occ.TaintSource != "tool_result" || occ.ErrorCode != "ambiguous_output" || occ.ToolName != "staff_check" {
 		t.Fatalf("unexpected occurrence: %+v", occ)
 	}
 }

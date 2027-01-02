@@ -1,5 +1,6 @@
 import { AuraApiError } from '../../platform/bridge';
 import type {
+  ClarificationItem,
   SessionListItem,
   SessionTeamCounts,
   TeamCheck,
@@ -220,6 +221,48 @@ export function msUntilNextOwnerMidnight(
     }
   }
   return Math.min(maxWindowMs, Math.max(1_000, hi - nowMs + 1_000));
+}
+
+/**
+ * Compares the questions of a group's workers with the worker questions on screen:
+ * which are new, and which have been answered, expired or withdrawn.
+ */
+export function workerQuestionChanges(
+  group: TeamGroup,
+  shown: readonly Pick<ClarificationItem, 'kind' | 'token_id' | 'child_id'>[],
+): { opened: TeamTask[]; closed: string[] } {
+  const tasks = group.tasks || [];
+  const open = new Map<string, TeamTask>();
+  for (const task of tasks) {
+    if (task.question?.token_id) open.set(task.question.token_id, task);
+  }
+  const children = new Set(tasks.map((t) => t.child_id).filter(Boolean));
+  const closed = shown
+    .filter((c) => c.kind === 'staff' && c.child_id && children.has(c.child_id) && !open.has(c.token_id))
+    .map((c) => c.token_id);
+  for (const c of shown) open.delete(c.token_id);
+  return { opened: Array.from(open.values()), closed };
+}
+
+/** Builds the question from the group itself, for when the server cannot be asked. */
+export function workerQuestionItem(group: TeamGroup, task: TeamTask): ClarificationItem | null {
+  if (!task.question?.token_id) return null;
+  return {
+    kind: 'staff',
+    token_id: task.question.token_id,
+    clarification_id: task.question.token_id,
+    session_id: group.session_id,
+    parent_session_id: group.session_id,
+    child_id: task.child_id,
+    specialist_id: task.persona.id,
+    specialist_name: task.persona.name,
+    questions: [{ question: task.question.text, options: [], allow_other: true }],
+    current_index: 0,
+    awaiting_free_text: true,
+    state: 'pending',
+    created_at: group.updated_at,
+    expires_at: task.question.expires_at,
+  };
 }
 
 export function mergeTeamGroup(prev: readonly TeamGroup[], incoming: TeamGroup): TeamGroup[] {

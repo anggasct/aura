@@ -281,8 +281,8 @@ fun ConfigControlScreen(
                             .filter { it.key != "agents" }
                         if (personaDomainSections.isNotEmpty()) {
                             DomainSchemaAccordionCard(
-                                title = "Channel Bindings, Delegation & Command Center",
-                                subtitle = "Configure channel persona bindings, parallel delegation limits, and Command Center settings.",
+                                title = "Channel Bindings & Delegation",
+                                subtitle = "Configure channel persona bindings and parallel delegation limits.",
                                 sections = personaDomainSections,
                                 state = state,
                                 onValidateAndPreview = callbacks.onValidateAndPreview,

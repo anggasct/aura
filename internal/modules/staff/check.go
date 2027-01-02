@@ -88,7 +88,7 @@ func FilterReadOnlyDefinitions(defs []tools.Definition, allowedNames, activeCapa
 			d.ReachesNetwork || d.RequiresApproval ||
 			d.DurableWait || d.NoStandingGrant || d.FreshApproval || d.PreviewUntilApply ||
 			(!isReadOnlyCodeMode && (d.Orchestration || d.OptIn || d.OwnerOptIn)) ||
-			d.Operation != "" || d.Risk != "" || strings.HasPrefix(d.Name, "cc_") ||
+			d.Operation != "" || d.Risk != "" ||
 			tools.IsOperationEntry(d.Name) || tools.IsMCPEntry(d.Name) || tools.IsPluginEntry(d.Name) {
 			continue
 		}

@@ -18,7 +18,6 @@ import (
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
 	"github.com/anggasct/aura/internal/modules/codemode"
-	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/modules/desktop"
 	"github.com/anggasct/aura/internal/modules/gitsync"
@@ -67,6 +66,7 @@ type LoadResult struct {
 	CapabilityStateError error
 	Warnings             []string
 	PersonaWarnings      []PersonaToolsPolicyWarning
+	Retired              []configcontrol.RetiredSetting
 }
 
 type LoadOptions struct {
@@ -239,6 +239,7 @@ func load(path string, options LoadOptions) (LoadResult, error) {
 		CapabilityStateError: resolveErr,
 		Warnings:             envWarnings(cfg),
 		PersonaWarnings:      personaWarnings,
+		Retired:              doc.retired,
 	}, nil
 }
 
@@ -287,7 +288,6 @@ func validateLoaded(cfg *Config, doc *document, build capability.Build) error {
 		validateContext(cfg.Context),
 		validateProfile(cfg.Profile),
 		validateChildren(cfg.Children),
-		validateCommandCenter(cfg.CommandCenter),
 		validateStaff(cfg.Staff),
 		validateLimitations(cfg.Limitations),
 		validateSelfImprovement(cfg.SelfImprovement),
@@ -426,7 +426,7 @@ func decode(doc *document) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	configcontrol.StripDeprecatedConfigFields(input)
+	doc.retired = configcontrol.StripDeprecatedConfigFields(input)
 	documentProblems := doc.valueProblems()
 	problems := slices.Concat(documentProblems, collector.errors(), reportUnknownKeys(doc, input))
 	applyDefaultModelCapabilities(input)
@@ -737,13 +737,6 @@ func validateChildren(section *child.Config) error {
 		return nil
 	}
 	return configkit.Under("children", section.Validate())
-}
-
-func validateCommandCenter(section *commandcenter.Config) error {
-	if section == nil {
-		return nil
-	}
-	return section.Validate()
 }
 
 func validateStaff(section *staff.Config) error {

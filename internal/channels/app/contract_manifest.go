@@ -1024,17 +1024,6 @@ func ContractRESTEndpoints() []RESTEndpointContract {
 		},
 		{
 			Method:         http.MethodGet,
-			Path:           "/v1/app/activity/runs",
-			Auth:           "owner_chat",
-			ResponseFields: sortedFields("pending_staff_clarifications", "runs"),
-		},
-		{
-			Method: http.MethodGet,
-			Path:   "/v1/app/activity/runs/:kind/:id/trace",
-			Auth:   "owner_chat",
-		},
-		{
-			Method:         http.MethodGet,
 			Path:           "/v1/app/team/groups",
 			Auth:           "owner_chat",
 			ResponseFields: fieldsOf[TeamGroupsResponse](),

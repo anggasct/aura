@@ -13,12 +13,10 @@ import (
 
 	kitclarify "github.com/anggasct/aura/internal/channels/kit/clarify"
 	"github.com/anggasct/aura/internal/platform/command"
-	cc "github.com/anggasct/aura/internal/platform/commandcenter"
 )
 
 const (
-	commandCenterSnapshotBuffer = 16
-	teamChecklistBuffer         = 16
+	teamChecklistBuffer = 16
 )
 
 type TeamChecklistStep struct {
@@ -38,43 +36,6 @@ type TeamChecklistSnapshot struct {
 type TeamChecklistSubscriber interface {
 	SubscribeChecklist(sessionID string, fn func(TeamChecklistSnapshot)) (unsubscribe func())
 }
-
-type CommandCenterSubscriber interface {
-	Subscribe(runID string, observer cc.HubObserver) (unsubscribe func())
-}
-
-type terminalCommandCenterObserver struct {
-	sessionID string
-	ch        chan Event
-}
-
-func (o *terminalCommandCenterObserver) OnSnapshot(_ context.Context, snap *cc.CommandCenterSnapshot) {
-	if snap == nil || strings.TrimSpace(snap.SessionID) != o.sessionID {
-		return
-	}
-	raw, err := json.Marshal(snap)
-	if err != nil {
-		return
-	}
-	ev := Event{
-		Kind:    "commandcenter.snapshot",
-		Payload: raw,
-	}
-	select {
-	case o.ch <- ev:
-	default:
-		select {
-		case <-o.ch:
-		default:
-		}
-		select {
-		case o.ch <- ev:
-		default:
-		}
-	}
-}
-
-func (o *terminalCommandCenterObserver) OnBoardMessage(context.Context, *cc.BoardMessage) {}
 
 var ErrInterrupted = errors.New("terminal: interrupted")
 
@@ -103,7 +64,6 @@ type Console struct {
 	approvals           *ApprovalBridge
 	clarifications      *ClarificationBridge
 	staffClarifications *StaffClarificationBridge
-	commandCenter       CommandCenterSubscriber
 	teamChecklists      TeamChecklistSubscriber
 	lines               <-chan readLineResult
 	discardNextApproval bool
@@ -136,7 +96,6 @@ type Deps struct {
 	Approvals           *ApprovalBridge
 	Clarifications      *ClarificationBridge
 	StaffClarifications *StaffClarificationBridge
-	CommandCenter       CommandCenterSubscriber
 	TeamChecklists      TeamChecklistSubscriber
 	Clock               func() time.Time
 	Interrupts          <-chan struct{}
@@ -189,7 +148,6 @@ func New(deps *Deps) (*Console, error) {
 		approvals:           deps.Approvals,
 		clarifications:      deps.Clarifications,
 		staffClarifications: deps.StaffClarifications,
-		commandCenter:       deps.CommandCenter,
 		teamChecklists:      deps.TeamChecklists,
 		interrupts:          deps.Interrupts,
 		now:                 now,
@@ -435,17 +393,6 @@ func (c *Console) streamTurn(turnCtx context.Context, req *Request, failed, canc
 	if c.clarifications != nil {
 		clarifyReady = c.clarifications.readyCh()
 	}
-	var ccEvents chan Event
-	if c.commandCenter != nil && strings.TrimSpace(req.SessionID) != "" {
-		ccEvents = make(chan Event, commandCenterSnapshotBuffer)
-		unsubCC := c.commandCenter.Subscribe("", &terminalCommandCenterObserver{
-			sessionID: strings.TrimSpace(req.SessionID),
-			ch:        ccEvents,
-		})
-		if unsubCC != nil {
-			defer unsubCC()
-		}
-	}
 	var teamEvents chan Event
 	if c.teamChecklists != nil && strings.TrimSpace(req.SessionID) != "" {
 		teamEvents = make(chan Event, teamChecklistBuffer)
@@ -513,8 +460,6 @@ loop:
 			if !ok {
 				for {
 					select {
-					case ev := <-ccEvents:
-						c.tty.Observe(ev)
 					case ev := <-teamEvents:
 						c.tty.Observe(ev)
 					default:
@@ -532,8 +477,6 @@ loop:
 			if ev.Kind == "turn.completed" || ev.Kind == "turn.failed" || ev.Kind == "turn.cancelled" {
 				c.terminalSeen = true
 			}
-			c.tty.Observe(ev)
-		case ev := <-ccEvents:
 			c.tty.Observe(ev)
 		case ev := <-teamEvents:
 			c.tty.Observe(ev)

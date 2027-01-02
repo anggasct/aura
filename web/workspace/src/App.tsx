@@ -116,6 +116,8 @@ import {
   mergeTeamGroup,
   mergeTeamGroups,
   reconcileTeamGroups,
+  workerQuestionChanges,
+  workerQuestionItem,
 } from './features/team/teamUtils';
 import type { WorkbenchTab } from './features/workbench/CodingWorkbench';
 import { generateNativeSessionId } from './platform/crypto';
@@ -1447,7 +1449,6 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const [addProjectOpen, setAddProjectOpen] = useState(false);
   const [addProjectInitialNodeId, setAddProjectInitialNodeId] = useState<string | undefined>(undefined);
   const [projectSwitcherOpen, setProjectSwitcherOpen] = useState(false);
-  const [, setLatestActivityFrame] = useState<HubFrame | null>(null);
   const [latestDiagnosticsFrame, setLatestDiagnosticsFrame] = useState<HubFrame | null>(null);
   const [, setLatestBroadcastFrame] = useState<HubFrame | null>(null);
   const [latestSecurityFrame, setLatestSecurityFrame] = useState<HubFrame | null>(null);
@@ -1489,6 +1490,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   meRef.current = me;
   const settledApprovalsRef = useRef<Set<string>>(new Set());
   const settledClarificationsRef = useRef<Set<string>>(new Set());
+  const openingQuestionsRef = useRef<Map<string, string>>(new Map());
   const handledCommandModalsRef = useRef<Set<string>>(new Set());
   const pendingDeltasRef = useRef<Map<string, { sessionId: string; turnId: string; delta: string }>>(new Map());
   const deltaFlushRafRef = useRef<number | null>(null);
@@ -2112,6 +2114,42 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       await loadSessionEvents(activeSessionRef.current);
     }
   }, [client, loadSessionEvents]);
+
+  const syncWorkerQuestions = useCallback(
+    (group: TeamGroup) => {
+      const { opened, closed } = workerQuestionChanges(group, clarificationsRef.current);
+      // A question can be answered while it is still being loaded.
+      const stillOpen = new Set((group.tasks || []).map((t) => t.question?.token_id));
+      for (const [tokenId, groupId] of openingQuestionsRef.current) {
+        if (groupId === group.id && !stillOpen.has(tokenId)) {
+          recordBoundedToken(settledClarificationsRef.current, tokenId);
+        }
+      }
+      for (const tokenId of closed) recordBoundedToken(settledClarificationsRef.current, tokenId);
+      if (closed.length > 0) {
+        setClarifications((prev) => prev.filter((c) => !closed.includes(c.token_id)));
+      }
+      for (const task of opened) {
+        const tokenId = task.question?.token_id || '';
+        if (openingQuestionsRef.current.has(tokenId) || settledClarificationsRef.current.has(tokenId)) continue;
+        openingQuestionsRef.current.set(tokenId, group.id);
+        void client
+          .getClarification(tokenId)
+          .catch(() => client.listClarifications().then((list) => list.find((c) => c.token_id === tokenId) ?? null))
+          .catch(() => workerQuestionItem(group, task))
+          .then((item) => {
+            if (!item?.token_id || (item.state && TERMINAL_CLARIFICATION_STATES.has(item.state))) return;
+            if (settledClarificationsRef.current.has(tokenId)) return;
+            setClarifications((prev) => [item, ...prev.filter((c) => c.token_id !== tokenId)]);
+            const from = item.specialist_name || task.persona.name || 'A worker';
+            const question = item.questions?.[0]?.question || task.question?.text || 'Needs your input';
+            client.bridge.notify('Aura has a question', `${from}: ${question}`);
+          })
+          .finally(() => openingQuestionsRef.current.delete(tokenId));
+      }
+    },
+    [client],
+  );
 
   const refreshPersonasList = useCallback(async () => {
     try {
@@ -2900,98 +2938,17 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
             setCanvasPanels((prev) => prev.filter((p) => p.id !== id));
           }
         } else if (frame.stream === 'activity') {
-          setLatestActivityFrame(frame);
           if (frame.type === 'team.group.updated') {
             const incoming = payload as unknown as TeamGroup;
             if (incoming && typeof incoming.id === 'string' && incoming.id) {
               missingTeamGroupIdsRef.current.delete(incoming.id);
+              const shown = teamGroupsRef.current.find((g) => g.id === incoming.id);
+              if (!shown || compareRfc3339(incoming.updated_at, shown.updated_at) >= 0) {
+                syncWorkerQuestions(incoming);
+              }
               setTeamGroups((prev) => mergeTeamGroup(prev, incoming));
               setTeamLastUpdatedAt(new Date().toISOString());
               setTeamGroupsError(null);
-            }
-          } else if (frame.type === 'activity.staff.clarification') {
-            const tokenId = String(payload.token_id || '');
-            const state = String(payload.state || '').toLowerCase();
-            if (tokenId) {
-              if (state && state !== 'pending') {
-                recordBoundedToken(settledClarificationsRef.current, tokenId);
-                const foundClarification = clarificationsRef.current.find((c) => c.token_id === tokenId);
-                if (foundClarification) {
-                  setSettledClarifications((hist) => [
-                    { ...foundClarification, state },
-                    ...hist.filter((h) => h.token_id !== tokenId),
-                  ].slice(0, 50));
-                }
-                setClarifications((prev) => prev.filter((c) => c.token_id !== tokenId));
-              } else {
-                void (async () => {
-                  let hydrated: ClarificationItem | null = null;
-                  try {
-                    const fetched = await client.getClarification(tokenId);
-                    if (fetched && fetched.token_id) {
-                      hydrated = fetched;
-                    }
-                  } catch {
-                    hydrated = null;
-                  }
-                  if (!hydrated) {
-                    try {
-                      const list = await client.listClarifications();
-                      hydrated = list.find((c) => c.token_id === tokenId) || null;
-                    } catch {
-                      hydrated = null;
-                    }
-                  }
-                  if (!hydrated) {
-                    const questionText = typeof payload.question === 'string' ? payload.question.trim() : '';
-                    if (questionText) {
-                      const parentSessionId = String(payload.parent_session_id || frame.session_id || '');
-                      const contextSummary =
-                        typeof payload.context_summary === 'string' ? payload.context_summary.trim() : '';
-                      hydrated = {
-                        kind: 'staff',
-                        token_id: tokenId,
-                        clarification_id: tokenId,
-                        session_id: parentSessionId,
-                        parent_session_id: parentSessionId || undefined,
-                        child_id: typeof payload.child_id === 'string' ? payload.child_id : undefined,
-                        specialist_id:
-                          typeof payload.specialist_id === 'string' ? payload.specialist_id : undefined,
-                        specialist_name:
-                          typeof payload.specialist_name === 'string' ? payload.specialist_name : undefined,
-                        questions: [
-                          {
-                            question: contextSummary ? `${questionText}\n\n${contextSummary}` : questionText,
-                            options: [],
-                            allow_other: true,
-                          },
-                        ],
-                        current_index: 0,
-                        awaiting_free_text: true,
-                        state: 'pending',
-                        created_at: new Date().toISOString(),
-                        expires_at: typeof payload.expires_at === 'string' ? payload.expires_at : '',
-                      };
-                    }
-                  }
-                  if (!hydrated || settledClarificationsRef.current.has(tokenId)) {
-                    return;
-                  }
-                  const item = hydrated;
-                  const isOpen = !item.state || item.state === 'pending';
-                  setClarifications((prev) => {
-                    const rest = prev.filter((c) => c.token_id !== item.token_id);
-                    return isOpen ? [item, ...rest] : rest;
-                  });
-                  if (isOpen) {
-                    const specialistLabel = item.specialist_name || item.specialist_id || 'Specialist';
-                    const questionText =
-                      item.questions?.[0]?.question ||
-                      (typeof payload.question === 'string' ? payload.question : 'Needs your input');
-                    client.bridge.notify('Aura Question from Specialist', `${specialistLabel}: ${questionText}`);
-                  }
-                })();
-              }
             }
           }
         } else if (frame.stream === 'system' && frame.type === 'session.revoked') {

@@ -32,3 +32,20 @@ func TestStaffClarificationTaintSourceAndLinkStripping(t *testing.T) {
 		t.Fatalf("stripUntrustedFromOwnerText dropped owner URL: %q", stripped)
 	}
 }
+
+// Chats of the former Command Center still hold its blocks and its source.
+func TestRetiredCoordinationContentStaysUntrusted(t *testing.T) {
+	raw := "Owner note: https://safe.example/ok\n[untrusted_coordination_message]\nworker says https://evil.example/leak\n[/untrusted_coordination_message]\ndone"
+	cleaned := stripUntrustedFromOwnerText(raw)
+	if strings.Contains(cleaned, "evil.example") || !strings.Contains(cleaned, "safe.example/ok") {
+		t.Fatalf("owner text = %q, want only the owner's own link", cleaned)
+	}
+	call, ok := decodeCallTaintRecord([]byte(`{"tainted":true,"source":"command_center","link":"none"}`))
+	if !ok || turn.TaintSource(call.Source) != turn.TaintSourceParentChild {
+		t.Errorf("stored call record = (%+v, %v), want the source that is treated the same way", call, ok)
+	}
+	admission, ok := decodeAdmissionTaintRecord([]byte(`{"tainted":true,"source":"command_center"}`))
+	if !ok || turn.TaintSource(admission.Source) != turn.TaintSourceParentChild {
+		t.Errorf("stored admission record = (%+v, %v), want the source that is treated the same way", admission, ok)
+	}
+}

@@ -19,26 +19,6 @@ import (
 	"github.com/coder/websocket"
 )
 
-type fakeActivitySvc struct {
-	runs   []appchannel.ActivityRunItem
-	traces map[string]appchannel.ActivityTraceResponse
-}
-
-func (f *fakeActivitySvc) ListRuns(_ context.Context, filter *appchannel.ActivityRunFilter) ([]appchannel.ActivityRunItem, error) {
-	if filter.OwnerID != principal.OwnerID {
-		return []appchannel.ActivityRunItem{}, nil
-	}
-	return f.runs, nil
-}
-
-func (f *fakeActivitySvc) GetTrace(_ context.Context, ownerID, kind, id string, _ int) (appchannel.ActivityTraceResponse, bool, error) {
-	if ownerID != principal.OwnerID {
-		return appchannel.ActivityTraceResponse{}, false, nil
-	}
-	tr, ok := f.traces[kind+":"+id]
-	return tr, ok, nil
-}
-
 type fakeStaffClarifications struct {
 	mu       sync.Mutex
 	items    map[string]appchannel.StaffClarificationItem
@@ -91,13 +71,13 @@ func TestActivityEmitterCoalescingAndImmediateFlush(t *testing.T) {
 	t.Cleanup(emitter.Close)
 
 	now := time.Now().UTC()
-	emitter.PublishChildUpdated(principal.OwnerID, &appchannel.ActivityChildUpdatedPayload{
-		ChildID: "ch-1", Kind: "staff", State: "running", TokensUsed: 100, UpdatedAt: now,
+	emitter.PublishTeamGroupUpdated(principal.OwnerID, &appchannel.TeamGroup{
+		ID: "sg-1", State: "working", SpentMicros: 100, UpdatedAt: now,
 	}, false)
 
 	select {
 	case frame := <-sub.Frames():
-		if frame.Stream != turn.HubStreamActivity || frame.Type != appchannel.ActivityFrameChildUpdated {
+		if frame.Stream != turn.HubStreamActivity || frame.Type != appchannel.TeamFrameGroupUpdated {
 			t.Fatalf("first frame = %+v", frame)
 		}
 	case <-time.After(100 * time.Millisecond):
@@ -105,36 +85,36 @@ func TestActivityEmitterCoalescingAndImmediateFlush(t *testing.T) {
 	}
 
 	for i := int64(200); i <= 500; i += 100 {
-		emitter.PublishChildUpdated(principal.OwnerID, &appchannel.ActivityChildUpdatedPayload{
-			ChildID: "ch-1", Kind: "staff", State: "running", FocusTool: "web_search", TokensUsed: i, UpdatedAt: now,
+		emitter.PublishTeamGroupUpdated(principal.OwnerID, &appchannel.TeamGroup{
+			ID: "sg-1", State: "working", SpentMicros: i, UpdatedAt: now,
 		}, false)
 	}
 
 	select {
 	case frame := <-sub.Frames():
-		var payload appchannel.ActivityChildUpdatedPayload
+		var payload appchannel.TeamGroup
 		if err := json.Unmarshal(frame.Payload, &payload); err != nil {
 			t.Fatalf("unmarshal coalesced: %v", err)
 		}
-		if payload.TokensUsed != 500 {
-			t.Fatalf("coalesced TokensUsed = %d, want latest 500", payload.TokensUsed)
+		if payload.SpentMicros != 500 {
+			t.Fatalf("coalesced SpentMicros = %d, want latest 500", payload.SpentMicros)
 		}
 	case <-time.After(400 * time.Millisecond):
 		t.Fatal("coalesced progress frame did not flush")
 	}
 
 	start := time.Now()
-	emitter.PublishChildUpdated(principal.OwnerID, &appchannel.ActivityChildUpdatedPayload{
-		ChildID: "ch-1", Kind: "staff", State: "failed", ErrorCode: "budget_exceeded", UpdatedAt: now,
+	emitter.PublishTeamGroupUpdated(principal.OwnerID, &appchannel.TeamGroup{
+		ID: "sg-1", State: "failed", UpdatedAt: now,
 	}, false)
 	select {
 	case frame := <-sub.Frames():
 		if time.Since(start) > 100*time.Millisecond {
 			t.Fatalf("failure transition took %v, want immediate flush", time.Since(start))
 		}
-		var payload appchannel.ActivityChildUpdatedPayload
+		var payload appchannel.TeamGroup
 		_ = json.Unmarshal(frame.Payload, &payload)
-		if payload.State != "failed" || payload.ErrorCode != "budget_exceeded" {
+		if payload.State != "failed" {
 			t.Fatalf("failure payload = %+v", payload)
 		}
 	case <-time.After(150 * time.Millisecond):
@@ -142,22 +122,8 @@ func TestActivityEmitterCoalescingAndImmediateFlush(t *testing.T) {
 	}
 }
 
-func TestActivityEndpointsStaffClarificationBridgeAndWSGating(t *testing.T) {
+func TestStaffClarificationAnswerAndActivityFrames(t *testing.T) {
 	now := time.Now().UTC()
-	activitySvc := &fakeActivitySvc{
-		runs: []appchannel.ActivityRunItem{
-			{Kind: "staff", ID: "ch-1", State: "failed", ErrorCode: "budget_exceeded", UpdatedAt: now},
-		},
-		traces: map[string]appchannel.ActivityTraceResponse{
-			"staff:ch-1": {
-				Kind:      "staff",
-				ID:        "ch-1",
-				State:     "failed",
-				ErrorCode: "budget_exceeded",
-				Events:    []appchannel.ActivityTraceEvent{{Sequence: 1, Kind: "message", Summary: "search step", Untrusted: true, CreatedAt: now}},
-			},
-		},
-	}
 	staffClar := &fakeStaffClarifications{
 		items: map[string]appchannel.StaffClarificationItem{
 			"tok-staff-1": {
@@ -176,14 +142,12 @@ func TestActivityEndpointsStaffClarificationBridgeAndWSGating(t *testing.T) {
 	}
 
 	rig := newTestRigWithOptions(t, nil, func(opts *appchannel.HandlerOptions) {
-		opts.Activity = activitySvc
 		opts.StaffClarifications = staffClar
 		opts.ActivityEmitter = appchannel.NewActivityEmitter(opts.Hub, 50*time.Millisecond)
 		t.Cleanup(opts.ActivityEmitter.Close)
 	})
 
 	_, chatCred, _ := rig.pairDevice(t, []string{appdevice.CapabilityChat, appdevice.CapabilityApprovals})
-	_, noChatCred, _ := rig.pairDevice(t, []string{appdevice.CapabilityApprovals})
 
 	doJSON := func(method, path, cred string, body any) (int, []byte) {
 		t.Helper()
@@ -215,30 +179,13 @@ func TestActivityEndpointsStaffClarificationBridgeAndWSGating(t *testing.T) {
 		return resp.StatusCode, buf.Bytes()
 	}
 
-	if code, _ := doJSON(http.MethodGet, "/v1/app/activity/runs", noChatCred, nil); code != http.StatusForbidden {
-		t.Fatalf("activity runs without CapabilityChat = %d, want 403", code)
-	}
-	code, raw := doJSON(http.MethodGet, "/v1/app/activity/runs", chatCred, nil)
-	if code != http.StatusOK {
-		t.Fatalf("GET /v1/app/activity/runs = %d (%s)", code, raw)
-	}
-	var runsResp appchannel.ActivityRunsResponse
-	if err := json.Unmarshal(raw, &runsResp); err != nil {
-		t.Fatalf("unmarshal runs: %v", err)
-	}
-	if len(runsResp.Runs) != 1 || runsResp.Runs[0].ErrorCode != "budget_exceeded" || len(runsResp.PendingStaffClarifications) != 1 {
-		t.Fatalf("runsResp = %+v", runsResp)
+	for _, path := range []string{"/v1/app/activity/runs", "/v1/app/activity/runs/staff/ch-1/trace"} {
+		if code, _ := doJSON(http.MethodGet, path, chatCred, nil); code != http.StatusNotFound {
+			t.Fatalf("GET %s = %d, want 404: Team replaced it", path, code)
+		}
 	}
 
-	code, raw = doJSON(http.MethodGet, "/v1/app/activity/runs/staff/ch-1/trace", chatCred, nil)
-	if code != http.StatusOK {
-		t.Fatalf("GET trace = %d (%s)", code, raw)
-	}
-	if code, _ := doJSON(http.MethodGet, "/v1/app/activity/runs/staff/unknown/trace", chatCred, nil); code != http.StatusNotFound {
-		t.Fatalf("GET unknown trace = %d, want 404", code)
-	}
-
-	code, raw = doJSON(http.MethodGet, "/v1/app/clarifications", chatCred, nil)
+	code, raw := doJSON(http.MethodGet, "/v1/app/clarifications", chatCred, nil)
 	if code != http.StatusOK || !strings.Contains(string(raw), `"kind":"staff"`) || !strings.Contains(string(raw), "tok-staff-1") {
 		t.Fatalf("GET /v1/app/clarifications = %d (%s)", code, raw)
 	}
@@ -266,8 +213,8 @@ func TestActivityEndpointsStaffClarificationBridgeAndWSGating(t *testing.T) {
 	_, _, _ = conn.Read(t.Context())
 	rig.hub.Publish(principal.OwnerID, &turn.HubFrame{
 		Stream:  turn.HubStreamActivity,
-		Type:    appchannel.ActivityFrameChildUpdated,
-		Payload: json.RawMessage(`{"child_id":"ch-1","state":"running"}`),
+		Type:    appchannel.TeamFrameGroupUpdated,
+		Payload: json.RawMessage(`{"id":"sg-1","state":"working"}`),
 	})
 	readCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
@@ -279,7 +226,7 @@ func TestActivityEndpointsStaffClarificationBridgeAndWSGating(t *testing.T) {
 	if err := json.Unmarshal(msg, &got); err != nil {
 		t.Fatalf("unmarshal ws frame: %v", err)
 	}
-	if got.Stream != turn.HubStreamActivity || got.Type != appchannel.ActivityFrameChildUpdated {
+	if got.Stream != turn.HubStreamActivity || got.Type != appchannel.TeamFrameGroupUpdated {
 		t.Fatalf("got ws frame = %+v", got)
 	}
 }

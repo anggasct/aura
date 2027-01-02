@@ -2,7 +2,6 @@ package dev.aura.mobile.storage
 
 import android.content.ContentValues
 import android.content.Context
-import dev.aura.mobile.protocol.ActivityRunsResponse
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.AuraWireJson
 import dev.aura.mobile.protocol.ClarificationView
@@ -470,32 +469,6 @@ class AndroidEncryptedLocalStore(
                 val catalog = AuraWireJson.decodeFromString(CommandCatalog.serializer(), c.getString(1))
                 val updatedAtMs = c.getLong(2)
                 CommandCatalogSnapshot(etag = etag, catalog = catalog, updatedAtMs = updatedAtMs)
-            }
-        }
-    }
-
-    override suspend fun saveActivitySnapshot(snapshot: ActivityRunsResponse, updatedAtMs: Long) = mutex.withLock {
-        withContext(Dispatchers.IO) {
-            val cv = ContentValues().apply {
-                put("id", "default")
-                put("payload_json", AuraWireJson.encodeToString(ActivityRunsResponse.serializer(), snapshot))
-                put("updated_at_ms", updatedAtMs)
-            }
-            db().insertWithOnConflict("activity_runs_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-            Unit
-        }
-    }
-
-    override suspend fun loadActivitySnapshot(): ActivityRunsResponse? = mutex.withLock {
-        withContext(Dispatchers.IO) {
-            db().rawQuery(
-                "SELECT payload_json FROM activity_runs_cache WHERE id = 'default'",
-                null,
-            ).use { c ->
-                if (!c.moveToFirst()) return@use null
-                runCatching {
-                    AuraWireJson.decodeFromString(ActivityRunsResponse.serializer(), c.getString(0))
-                }.getOrNull()
             }
         }
     }
@@ -985,7 +958,7 @@ class AndroidEncryptedLocalStore(
                 "CREATE TABLE IF NOT EXISTS node_notification_filter (package_name TEXT PRIMARY KEY, mode TEXT NOT NULL CHECK (mode IN ('allow','deny')), updated_at_ms INTEGER NOT NULL)",
             )
             db.execSQL(
-                "CREATE TABLE IF NOT EXISTS activity_runs_cache (id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL)",
+                "DROP TABLE IF EXISTS activity_runs_cache",
             )
             db.execSQL(
                 "CREATE TABLE IF NOT EXISTS projects_cache (id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL)",

@@ -260,7 +260,7 @@ func TestNormalizeDerivedCategoryAndMetaArtifactGuard(t *testing.T) {
 		{"workflow", "search", "kb_search"},
 		{"workflow", "profile tool", "aura_profile_list"},
 		{"workflow", "routing", "aura_bindings_explain"},
-		{"workflow", "command center", "cc_start_run"},
+		{"workflow", "command center", "cc_any_tool"},
 	}
 	for _, tc := range blocked {
 		if reason := DerivedMetaArtifactReason(tc.category, tc.key, tc.value); reason == "" {

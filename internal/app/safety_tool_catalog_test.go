@@ -13,7 +13,6 @@ import (
 	"github.com/anggasct/aura/internal/modules/browser"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
-	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/desktop"
 	"github.com/anggasct/aura/internal/modules/federation"
 	"github.com/anggasct/aura/internal/modules/fetch"
@@ -59,7 +58,6 @@ func allBuiltinToolDefinitions() []tools.Definition {
 	all = append(all, fetch.ToolDefinition(), search.ToolDefinition(), federation.ToolDefinition())
 	all = append(all, workflow.ToolDefinitions()...)
 	all = append(all, child.ToolDefinitions()...)
-	all = append(all, commandcenter.ToolDefinitions()...)
 	all = append(all, handoff.ToolDefinition())
 	all = append(all, plan.ToolDefinitions()...)
 	all = append(all, artifacts.ToolDefinitions()...)
@@ -154,7 +152,6 @@ func TestBuiltinToolCatalogueApprovalLevelsMatchContract(t *testing.T) {
 		{name: "workflow_start", args: `{"id":"wf1","objective":"run"}`, strict: true, autoSafe: false, bypass: false, taintedBP: true},
 		{name: "workflow_cancel", args: `{"run_id":"r1"}`, strict: false, autoSafe: false, bypass: false, taintedBP: true},
 		{name: "spawn_child", args: `{"agent_id":"writer","task":"draft","idempotency_key":"k1"}`, strict: true, autoSafe: false, bypass: false, taintedBP: true},
-		{name: "cc_spawn_worker", args: `{"run_id":"r1","worker_name":"w1","task":"do"}`, strict: true, autoSafe: false, bypass: false, taintedBP: true},
 		{name: "handoff_to_owner", args: `{"reason":"help"}`, strict: false, autoSafe: false, bypass: false, taintedBP: true},
 
 		{name: "delete_file", args: `{"path":"a.txt"}`, strict: true, autoSafe: true, bypass: false, taintedBP: true},

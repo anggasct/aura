@@ -70,6 +70,7 @@ func decodeAdmissionTaintRecord(raw []byte) (admissionTaintRecord, bool) {
 		Detail:  wire.Detail,
 	}
 	if rec.Tainted {
+		rec.Source = string(turn.CurrentTaintSource(turn.TaintSource(rec.Source)))
 		if !turn.IsValidTaintSource(turn.TaintSource(rec.Source)) {
 			return admissionTaintRecord{}, false
 		}
@@ -146,7 +147,7 @@ func decodeCallTaintRecord(raw []byte) (callTaintRecord, bool) {
 	}
 	record := callTaintRecord{
 		Tainted:             *wire.Tainted,
-		Source:              wire.Source,
+		Source:              string(turn.CurrentTaintSource(turn.TaintSource(wire.Source))),
 		Detail:              wire.Detail,
 		Link:                wire.Link,
 		Batch:               wire.Batch,
@@ -739,7 +740,6 @@ func isWholeTurnRequestSource(source turn.TaintSource) bool {
 		turn.TaintSourceWorkflowInput,
 		turn.TaintSourceParentChild,
 		turn.TaintSourceExecBackground,
-		turn.TaintSourceCommandCenter,
 		turn.TaintSourceScheduleOrigin,
 		turn.TaintSourceWebOnly,
 		turn.TaintSourceKnowledgeScope,

@@ -5,7 +5,6 @@ import { AuraWorkspaceClient } from '../api/client';
 import type { InboxListResponse } from '../api/types';
 import { InboxScreen, type InboxTabId } from '../features/inbox/InboxScreen';
 import { OperationsHubScreen } from '../features/ops/OperationsHubScreen';
-import { CommandCenterScreen } from '../features/agents/CommandCenterScreen';
 import { FiduciaryPrivacyPanel } from '../features/settings/FiduciaryPrivacyPanel';
 import { IntegrationsTrustPanel } from '../features/settings/IntegrationsTrustPanel';
 import { MeshSettingsScreen } from '../features/settings/MeshSettingsScreen';
@@ -308,95 +307,6 @@ describe('Wave 3 Standalone Inbox, 7-Tab Operations, Governance & Live Agents Pa
             !JSON.stringify(c.body).includes('"prompt"'),
         ),
       ).toBe(true),
-    );
-  });
-
-  it('wires Live Agents canonical filters, Steer, Worktree Merge (cherry-pick), and Open Parent Session', async () => {
-    const opsCalled: Array<{ path: string; body: unknown }> = [];
-    const onOpenParent = vi.fn();
-    const bridge = new MockRuntimeBridge((path, _method, body) => {
-      opsCalled.push({ path, body });
-      if (path.startsWith('/v1/app/activity/runs') && !path.includes('/trace')) {
-        return {
-          runs: [
-            {
-              kind: 'center',
-              id: 'run_active',
-              title: 'Build Release',
-              state: 'running',
-              parent_session_id: 'main/app/parent_1',
-              background: true,
-              tokens_used: 500,
-              cost_micros: 0,
-              tainted: false,
-              created_at: '2026-12-22T09:00:00Z',
-              updated_at: '2026-12-22T09:01:00Z',
-            },
-            {
-              kind: 'child',
-              id: 'child_done',
-              title: 'Add Tests',
-              state: 'succeeded',
-              background: true,
-              tokens_used: 200,
-              cost_micros: 0,
-              tainted: false,
-              worktree_summary: { branch: 'wt/tests', commits_ahead: 2, dirty: false },
-              created_at: '2026-12-22T08:00:00Z',
-              updated_at: '2026-12-22T08:05:00Z',
-            },
-          ],
-          pending_staff_clarifications: [],
-        };
-      }
-      if (path.includes('/trace')) {
-        return { kind: 'center', id: 'run_active', state: 'running', events: [], board_messages: [] };
-      }
-      if (path === '/v1/app/operations/children.merge/preview') {
-        return {
-          operation_id: 'children.merge',
-          request_digest: 'r'.repeat(64),
-          preview_digest: 'p'.repeat(64),
-          lines: ['Merge wt/tests'],
-          empty: false,
-          unlock_required: false,
-          risk: 'destructive',
-          summary: 'Merge worktree',
-          input: { id: 'child_done', strategy: 'cherry-pick', cleanup: true },
-        };
-      }
-      return { data: { ok: true } };
-    });
-
-    render(
-      <CommandCenterScreen
-        client={new AuraWorkspaceClient(bridge)}
-        latestActivityFrame={null}
-        activeSessionId="main/app/parent_1"
-        onOpenParentSession={onOpenParent}
-      />,
-    );
-
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Live Agents' })).toBeInTheDocument());
-    expect(screen.getByTestId('live-agents-kind-staff')).toHaveTextContent('Delegated');
-    expect(screen.getByTestId('live-agents-kind-command')).toHaveTextContent('Command Runs');
-    expect(screen.queryByTestId('live-agents-kind-subagent')).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId('open-parent-session-btn'));
-    expect(onOpenParent).toHaveBeenCalledWith('main/app/parent_1');
-
-    fireEvent.change(screen.getByTestId('steer-run-input'), { target: { value: 'Prioritize unit tests' } });
-    fireEvent.click(screen.getByTestId('steer-run-btn'));
-    await waitFor(() =>
-      expect(opsCalled.some((c) => c.path === '/v1/app/operations/center.steer')).toBe(true),
-    );
-
-    fireEvent.click(screen.getByTestId('activity-run-child_done'));
-    await waitFor(() => expect(screen.getByTestId('worktree-harvest-bar')).toBeInTheDocument());
-    fireEvent.change(screen.getByTestId('worktree-merge-strategy'), { target: { value: 'cherry-pick' } });
-    fireEvent.click(screen.getByTestId('worktree-merge-btn'));
-    await waitFor(() =>
-      expect(opsCalled.some((c) => c.path === '/v1/app/operations/children.merge')).toBe(true),
     );
   });
 

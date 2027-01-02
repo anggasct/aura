@@ -8,17 +8,12 @@ import dev.aura.mobile.domain.RevocationCoordinator
 import dev.aura.mobile.network.AuraApiClient
 import dev.aura.mobile.network.AuraRealtimeClient
 import dev.aura.mobile.network.RealtimeConnectionState
-import dev.aura.mobile.protocol.ActivityRunItem
-import dev.aura.mobile.protocol.ActivityRunsResponse
-import dev.aura.mobile.protocol.ActivityWorktreeSummary
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.AuraWireJson
 import dev.aura.mobile.protocol.BinaryVideoFrame
-import dev.aura.mobile.protocol.CanvasPanel
 import dev.aura.mobile.protocol.ClarificationView
 import dev.aura.mobile.protocol.HubFrame
 import dev.aura.mobile.protocol.SessionSummary
-import dev.aura.mobile.protocol.StaffClarificationItem
 import dev.aura.mobile.protocol.TalkVisionSource
 import dev.aura.mobile.protocol.TurnEvent
 import dev.aura.mobile.protocol.VideoFrameRateLimiter
@@ -34,11 +29,6 @@ import dev.aura.mobile.storage.AuraLocalStore
 import dev.aura.mobile.storage.OutboxMessage
 import dev.aura.mobile.storage.OutboxState
 import dev.aura.mobile.ui.state.AuraAppController
-import dev.aura.mobile.ui.state.LiveBannerPriority
-import dev.aura.mobile.ui.state.RunDetailTab
-import dev.aura.mobile.ui.state.formatFailureDiagnosticsBundle
-import dev.aura.mobile.ui.state.groupTurnFailures
-import dev.aura.mobile.ui.state.resolveLiveActivityBanner
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockEngineConfig
 import io.ktor.client.engine.mock.respond
@@ -57,13 +47,12 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class LiveAgentsUxAndVisionTest {
+class VisionRewindAndTalkTest {
 
     private fun testPairedState(capabilities: List<String> = listOf("chat", "approvals", "voice", "canvas", "vision")) =
         PairedDeviceState(
@@ -104,7 +93,6 @@ class LiveAgentsUxAndVisionTest {
         val sessions = mutableListOf<SessionSummary>()
         val eventsBySession = mutableMapOf<String, List<TurnEvent>>()
         val outbox = mutableListOf<OutboxMessage>()
-        var cachedActivity: ActivityRunsResponse? = null
 
         override suspend fun upsertSessions(sessions: List<SessionSummary>) {
             this.sessions.clear()
@@ -138,15 +126,10 @@ class LiveAgentsUxAndVisionTest {
         override suspend fun deleteOutbox(idempotencyKey: String) {
             outbox.removeAll { it.idempotencyKey == idempotencyKey }
         }
-        override suspend fun saveActivitySnapshot(snapshot: ActivityRunsResponse, updatedAtMs: Long) {
-            cachedActivity = snapshot
-        }
-        override suspend fun loadActivitySnapshot(): ActivityRunsResponse? = cachedActivity
         override suspend fun wipeAll() {
             sessions.clear()
             eventsBySession.clear()
             outbox.clear()
-            cachedActivity = null
         }
     }
 
@@ -217,191 +200,6 @@ class LiveAgentsUxAndVisionTest {
         assertFalse(limiter.tryAcquire(1500L))
         assertTrue(limiter.tryAcquire(1500L, force = true))
         assertTrue(limiter.tryAcquire(2600L))
-    }
-
-    @Test
-    fun liveActivityBannerPriorityAndGroupedFailureDiagnostics() {
-        val sid = "main/app/aaaaaaaaaaaaaaaaaaaaaaaaaa"
-        assertNull(resolveLiveActivityBanner(emptyList(), emptyList(), emptyList(), sid))
-
-        val canvas = listOf(CanvasPanel(id = "p1", sessionId = sid, title = "Plan"))
-        val canvasBanner = resolveLiveActivityBanner(emptyList(), emptyList(), canvas, sid)
-        assertEquals(LiveBannerPriority.ACTIVE_CANVAS, canvasBanner?.priority)
-
-        val running = ActivityRunItem(kind = "staff", id = "c1", parentSessionId = sid, name = "researcher", state = "running")
-        val runningBanner = resolveLiveActivityBanner(listOf(running), emptyList(), canvas, sid)
-        assertEquals(LiveBannerPriority.RUNNING_AGENTS, runningBanner?.priority)
-
-        val failedRuns = (1..4).map { idx ->
-            ActivityRunItem(
-                kind = "staff",
-                id = "f$idx",
-                parentSessionId = sid,
-                parentTurnId = "turn-42",
-                name = "researcher",
-                state = "failed",
-                errorCode = "budget_exceeded",
-                errorMessage = "token budget reached",
-                failedTool = "web_search",
-                tokensUsed = 32000L,
-                budgetTokens = 32000L,
-            )
-        }
-        val failedBanner = resolveLiveActivityBanner(failedRuns + running, emptyList(), canvas, sid)
-        assertEquals(LiveBannerPriority.FAILED, failedBanner?.priority)
-
-        val clarification = StaffClarificationItem(
-            tokenId = "tok-1",
-            childId = "c1",
-            parentSessionId = sid,
-            specialistId = "researcher",
-            specialistName = "Researcher",
-            question = "Focus on Q4 or full year?",
-            state = "pending",
-        )
-        val needsActionBanner = resolveLiveActivityBanner(failedRuns + running, listOf(clarification), canvas, sid)
-        assertEquals(LiveBannerPriority.NEEDS_ACTION, needsActionBanner?.priority)
-
-        val grouped = groupTurnFailures(failedRuns, sid)
-        assertEquals(1, grouped.size)
-        val group = grouped["turn-42"]
-        assertNotNull(group)
-        assertEquals(4, group!!.runs.size)
-        assertEquals("budget_exceeded", group.errorCode)
-        val bundle = formatFailureDiagnosticsBundle(group)
-        assertTrue(bundle.contains("budget_exceeded"))
-        assertTrue(bundle.contains("web_search"))
-        assertTrue(bundle.contains("staff:f1"))
-        assertTrue(bundle.contains("staff:f4"))
-    }
-
-    @Test
-    fun controllerHandlesActivityStreamOfflineCacheWithoutBlockingTurnRunning() = runTest {
-        val dispatcher = UnconfinedTestDispatcher(testScheduler)
-        val sid = "main/app/aaaaaaaaaaaaaaaaaaaaaaaaaa"
-        val credStore = FakeCredStore(testPairedState())
-        val localStore = FakeLocalStore()
-        localStore.sessions.add(SessionSummary(id = sid, title = "Main Chat"))
-        localStore.cachedActivity = ActivityRunsResponse(
-            generatedAt = "2026-12-19T10:00:00Z",
-            runs = listOf(
-                ActivityRunItem(kind = "staff", id = "cached-1", parentSessionId = sid, name = "researcher", state = "failed", errorCode = "budget_exceeded"),
-            ),
-        )
-
-        val engine = MockEngine(
-            MockEngineConfig().apply {
-                this.dispatcher = dispatcher
-                addHandler { req ->
-                    when (req.url.encodedPath) {
-                        "/v1/app/activity/runs" -> respond(
-                            content = """{"generated_at":"2026-12-19T12:00:00Z","runs":[{"kind":"staff","id":"c-live","parent_session_id":"$sid","name":"researcher","state":"running","background":true}],"pending_staff_clarifications":[]}""",
-                            status = HttpStatusCode.OK,
-                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
-                        )
-                        "/v1/app/activity/runs/center/run-1/trace" -> respond(
-                            content = """{"kind":"center","id":"run-1","state":"running","events":[{"sequence":1,"kind":"tool","tool_name":"grep","summary":"searched repo"}],"board_messages":[{"run_id":"run-1","seq":1,"sender_role":"coordinator","sender_name":"chief","body":"start review"}]}""",
-                            status = HttpStatusCode.OK,
-                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
-                        )
-                        "/v1/app/operations/children.diff" -> respond(
-                            content = """{"kind":"operation","operation_id":"children.diff","performed":true,"data":{"id":"c-live","branch":"aura/wt/c-live","commits_ahead":2,"changed_files":["a.kt"],"diff_stat":"1 file changed","patch":"+val x = 1"}}""",
-                            status = HttpStatusCode.OK,
-                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
-                        )
-                        "/v1/app/operations/children.merge/preview" -> respond(
-                            content = """{"operation_id":"children.merge","request_digest":"req1","preview_digest":"prev1","lines":["branch: aura/wt/c-live"],"unlock_required":true,"risk":"destructive","unlock_challenge":{"nonce":"n1","operation_id":"children.merge","device_id":"dev_test_001","request_digest":"req1","preview_digest":"prev1"}}""",
-                            status = HttpStatusCode.OK,
-                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
-                        )
-                        "/v1/app/operations/staff.delegate" -> {
-                            val body = (req.body as? TextContent)?.text.orEmpty()
-                            assertTrue("expected agent_id in staff.delegate retry body: $body", body.contains("\"agent_id\":\"researcher\""))
-                            assertFalse("unexpected specialist key in staff.delegate retry body: $body", body.contains("\"specialist\""))
-                            respond(
-                                content = """{"kind":"operation","operation_id":"staff.delegate","performed":true,"data":{"state":"running"}}""",
-                                status = HttpStatusCode.OK,
-                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
-                            )
-                        }
-                        else -> respond(
-                            """{"sessions":[],"events":[],"approvals":[],"clarifications":[]}""",
-                            HttpStatusCode.OK,
-                            headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
-                        )
-                    }
-                }
-            },
-        )
-        val api = AuraApiClient(engine)
-        val realtime = AuraRealtimeClient(api.httpClient, ioDispatcher = dispatcher)
-        val hw = FakeHardwareKeyStore()
-        val ops = OperationCoordinator(api, hw, credStore, localStore)
-        val controller = AuraAppController(
-            scope = backgroundScope,
-            api = api,
-            realtime = realtime,
-            localStore = localStore,
-            credentialStore = credStore,
-            pairingCoordinator = PairingCoordinator(api, hw, credStore),
-            outboxCoordinator = OutboxCoordinator(api, localStore, credStore) { 1_000L },
-            approvalCoordinator = ApprovalCoordinator(api, hw, credStore, localStore),
-            revocationCoordinator = RevocationCoordinator(realtime, localStore, credStore, hw),
-            operationCoordinator = ops,
-        )
-
-        controller.start()
-        runCurrent()
-        assertFalse(controller.state.value.turnRunning)
-
-        controller.refreshActivityRuns()
-        runCurrent()
-        assertEquals(1, controller.state.value.activity.runs.size)
-        assertEquals("c-live", controller.state.value.activity.runs.first().id)
-        assertFalse(controller.state.value.turnRunning)
-        assertNotNull(localStore.cachedActivity)
-
-        controller.handleHubFrame(
-            HubFrame(
-                stream = "activity",
-                type = "activity.center.snapshot",
-                payload = AuraWireJson.parseToJsonElement("""{"run_id":"run-1","parent_session_id":"$sid","title":"Release audit","state":"running","steps":[],"workers":[],"last_seq":1}"""),
-            ),
-        )
-        runCurrent()
-        assertFalse(controller.state.value.turnRunning)
-        val centerRun = controller.state.value.activity.runs.first { it.id == "run-1" }
-        controller.openRunDetail(centerRun, RunDetailTab.BOARD)
-        runCurrent()
-        assertEquals(1, controller.state.value.activity.detail?.boardMessages?.size)
-
-        controller.handleHubFrame(
-            HubFrame(
-                stream = "activity",
-                type = "activity.center.message",
-                payload = AuraWireJson.parseToJsonElement("""{"run_id":"run-1","seq":2,"sender":"verifier","sender_role":"verifier","body":"looks good"}"""),
-            ),
-        )
-        runCurrent()
-        assertEquals(2, controller.state.value.activity.detail?.boardMessages?.size)
-
-        controller.loadRunDiff("c-live")
-        runCurrent()
-        assertEquals("aura/wt/c-live", controller.state.value.activity.detail?.diff?.branch)
-
-        controller.requestMergeWorktree("c-live", "squash")
-        runCurrent()
-        assertEquals("children.merge", controller.state.value.confirmingOperation?.operationId)
-
-        controller.retryFailedRun(
-            ActivityRunItem(kind = "staff", id = "f-retry", agentId = "researcher", name = "Researcher", taskSummary = "Audit docs", state = "failed", errorCode = "budget_exceeded", budgetTokens = 64000L),
-            higherBudget = true,
-        )
-        runCurrent()
-
-        controller.handleDeepLink("live_agents", "")
-        runCurrent()
-        assertEquals(dev.aura.mobile.ui.state.AppRoute.TEAM, controller.state.value.route)
     }
 
     @Test

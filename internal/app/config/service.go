@@ -577,7 +577,7 @@ func (s *ControlService) applyPatchLocked(
 		}
 
 		sanitizedPatch := cloneAnyMap(effectivePatch)
-		configcontrol.StripDeprecatedConfigFields(sanitizedPatch)
+		_ = configcontrol.StripDeprecatedConfigFields(sanitizedPatch)
 
 		patchBytes, err := configcontrol.CanonicalJSON(sanitizedPatch)
 		if err != nil {

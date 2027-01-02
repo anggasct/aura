@@ -237,7 +237,7 @@ func sectionMeta(section string) FieldMeta {
 		return FieldMeta{Tier: TierBootstrap, Reload: ReloadBootstrap, Biometric: BiometricAlways, MeshScope: MeshScopeNodeLocal, Group: "bootstrap"}
 	case "agents":
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "personas"}
-	case "bindings", "staff", "children", "command_center":
+	case "bindings", "staff", "children":
 		return FieldMeta{Tier: TierHot, Reload: ReloadRestart, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "personas"}
 	case "models", "model_routes", "usage":
 		return FieldMeta{Tier: TierHot, Reload: ReloadHot, Biometric: BiometricNever, MeshScope: MeshScopeGlobal, Group: "models"}

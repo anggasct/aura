@@ -6,7 +6,6 @@ import (
 
 	"github.com/anggasct/aura/internal/channels/kit/access"
 	"github.com/anggasct/aura/internal/channels/kit/approval"
-	cc "github.com/anggasct/aura/internal/platform/commandcenter"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
 	"github.com/anggasct/aura/internal/platform/halt"
@@ -19,7 +18,6 @@ type Deps struct {
 	Capabilities          CapabilityVerifier
 	Sessions              SessionStore
 	Replies               HandoffReplySource
-	CommandCenter         cc.ControlService
 	Team                  TeamService
 	TeamKeepalive         time.Duration
 	Personas              Personas
@@ -102,7 +100,6 @@ func New(deps *Deps) (*Server, error) {
 		DurableApprovals:      durableApprovals,
 		ClarificationStore:    deps.ClarificationStore,
 		ClarificationResolver: deps.ClarificationResolver,
-		CommandCenter:         deps.CommandCenter,
 		Team:                  deps.Team,
 		TeamKeepalive:         deps.TeamKeepalive,
 		MCP:                   deps.MCP,

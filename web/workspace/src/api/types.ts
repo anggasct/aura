@@ -1898,143 +1898,6 @@ export interface ClarificationItem {
   expires_at: string;
 }
 
-export interface RunStep {
-  position: number;
-  title: string;
-  status: 'pending' | 'in_progress' | 'done' | 'skipped' | 'failed';
-  owner_worker?: string;
-  updated_at: string;
-}
-
-export interface WorkerSummary {
-  name: string;
-  role: 'specialist' | 'verifier' | string;
-  child_id: string;
-  child_session_id?: string;
-  agent_id: string;
-  state: string;
-  tainted: boolean;
-  tokens_used: number;
-  cost_micros: number;
-  workspace_root?: string;
-  worktree_branch?: string;
-  error_code?: string;
-  error_message?: string;
-  failed_tool?: string;
-  updated_at: string;
-}
-
-export interface VerificationFinding {
-  severity: 'P0' | 'P1' | 'P2' | string;
-  location?: string;
-  issue: string;
-  suggestion?: string;
-}
-
-export interface VerificationVerdict {
-  round: number;
-  status: string;
-  summary: string;
-  findings?: VerificationFinding[];
-  verifier_id?: string;
-  completed_at?: string;
-}
-
-export interface WorktreeSummary {
-  branch: string;
-  commits_ahead: number;
-  dirty: boolean;
-  harvest_state?: string;
-}
-
-export interface ActivityRunItem {
-  kind: 'center' | 'staff' | 'child' | string;
-  id: string;
-  child_session_id?: string;
-  parent_session_id?: string;
-  parent_turn_id?: string;
-  parent_run_id?: string;
-  agent_id?: string;
-  name?: string;
-  title?: string;
-  task_summary?: string;
-  state: string;
-  focus?: string;
-  focus_tool?: string;
-  background: boolean;
-  tokens_used: number;
-  budget_tokens?: number;
-  cost_micros: number;
-  tainted: boolean;
-  error_code?: string;
-  error_message?: string;
-  failed_tool?: string;
-  steps?: RunStep[];
-  workers?: WorkerSummary[];
-  verification?: VerificationVerdict;
-  pending_action?: { kind: string; action_id: string; summary: string; expires_at?: string };
-  worktree_summary?: WorktreeSummary;
-  created_at: string;
-  updated_at: string;
-  completed_at?: string;
-}
-
-export interface StaffClarificationItem {
-  token_id: string;
-  child_id: string;
-  parent_session_id?: string;
-  specialist_id: string;
-  specialist_name: string;
-  question: string;
-  context_summary?: string;
-  state: string;
-  created_at: string;
-  expires_at: string;
-}
-
-export interface ActivityRunsResponse {
-  generated_at: string;
-  runs: ActivityRunItem[];
-  pending_staff_clarifications: StaffClarificationItem[];
-}
-
-export interface ActivityTraceEvent {
-  sequence: number;
-  kind: string;
-  phase?: string;
-  tool_name?: string;
-  is_error?: boolean;
-  summary: string;
-  untrusted?: boolean;
-  created_at: string;
-}
-
-export interface BoardMessage {
-  run_id: string;
-  seq: number;
-  sender_role: string;
-  sender_name: string;
-  mentions?: string[];
-  body: string;
-  tainted: boolean;
-  taint_source?: string;
-  created_at: string;
-}
-
-export interface ActivityTraceResponse {
-  kind: string;
-  id: string;
-  child_session_id?: string;
-  parent_session_id?: string;
-  state: string;
-  error_code?: string;
-  error_message?: string;
-  failed_tool?: string;
-  worktree_summary?: WorktreeSummary;
-  events: ActivityTraceEvent[];
-  board_messages?: BoardMessage[];
-}
-
 export interface A2UISelectOption {
   value: string;
   label: string;
@@ -2918,10 +2781,21 @@ export interface TeamGroupsResponse {
   groups: TeamGroup[];
 }
 
+export interface TeamTraceEvent {
+  sequence: number;
+  kind: string;
+  phase?: string;
+  tool_name?: string;
+  is_error?: boolean;
+  summary: string;
+  untrusted?: boolean;
+  created_at: string;
+}
+
 export interface TeamTaskDetailResponse {
   group_id: string;
   task: TeamTask;
   asked: string;
   output: string;
-  events: ActivityTraceEvent[];
+  events: TeamTraceEvent[];
 }

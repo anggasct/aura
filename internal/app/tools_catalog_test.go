@@ -10,7 +10,6 @@ import (
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/clarify"
 	"github.com/anggasct/aura/internal/modules/codemode"
-	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/federation"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/workflow"
@@ -46,12 +45,7 @@ func TestEveryOrchestrationToolIsFlagged(t *testing.T) {
 			name == child.SpawnToolName ||
 			name == child.WaitToolName ||
 			name == child.MessageToolName ||
-			name == codemode.ToolName ||
-			name == commandcenter.StartRunToolName ||
-			name == commandcenter.SpawnWorkerToolName ||
-			name == commandcenter.UpdateStepsToolName ||
-			name == commandcenter.VerifyProposalToolName ||
-			name == commandcenter.FinishRunToolName
+			name == codemode.ToolName
 		if builtins[i].Orchestration != want {
 			t.Errorf("%s Orchestration = %t, want %t", name, builtins[i].Orchestration, want)
 		}
@@ -60,10 +54,10 @@ func TestEveryOrchestrationToolIsFlagged(t *testing.T) {
 
 func TestStaticCatalogIgnoresTheCapabilitySet(t *testing.T) {
 	t.Parallel()
-	if got, want := len(definitionNames()), 53; got != want {
+	if got, want := len(definitionNames()), 46; got != want {
 		t.Fatalf("definitionNames() = %d names, want %d", got, want)
 	}
-	if got, want := len(catalogDefinitions()), 53; got != want {
+	if got, want := len(catalogDefinitions()), 46; got != want {
 		t.Fatalf("catalogDefinitions() = %d entries, want %d", got, want)
 	}
 }
@@ -88,19 +82,13 @@ func TestOnlyTheWorkflowAndChildDefinitionsAreOwnerOptIn(t *testing.T) {
 	} else {
 		ownerOptInNames = append(ownerOptInNames, definition.Name)
 	}
-	for _, definition := range commandcenter.ToolDefinitions() {
-		ownerOptInNames = append(ownerOptInNames, definition.Name)
-		if !definition.OwnerOptIn {
-			t.Errorf("%s OwnerOptIn = false, want true", definition.Name)
-		}
-	}
 	if definition := federation.ToolDefinition(); !definition.OwnerOptIn {
 		t.Errorf("%s OwnerOptIn = false, want true", definition.Name)
 	} else {
 		ownerOptInNames = append(ownerOptInNames, definition.Name)
 	}
-	if len(ownerOptInNames) != 16 {
-		t.Fatalf("owner opt-in definitions = %v, want 16", ownerOptInNames)
+	if len(ownerOptInNames) != 9 {
+		t.Fatalf("owner opt-in definitions = %v, want 9", ownerOptInNames)
 	}
 	if definition := handoff.ToolDefinition(); definition.OwnerOptIn {
 		t.Errorf("%s OwnerOptIn = true, want false", definition.Name)
@@ -129,8 +117,8 @@ func TestCatalogDefinitionsCarryTheOwnerOptInFlag(t *testing.T) {
 			ownerOptIn++
 		}
 	}
-	if ownerOptIn != 16 {
-		t.Fatalf("owner opt-in catalog definitions = %d, want 16", ownerOptIn)
+	if ownerOptIn != 9 {
+		t.Fatalf("owner opt-in catalog definitions = %d, want 9", ownerOptIn)
 	}
 }
 
