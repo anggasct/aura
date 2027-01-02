@@ -1504,7 +1504,6 @@ class MultiProjectWorkspacesMobileTest {
         req.url.encodedPath == "/v1/app/clarifications" -> respondJson("""{"clarifications":[]}""")
         req.url.encodedPath == "/v1/app/personas" -> respondJson("""{"default_agent_id":"main","personas":[{"id":"main","name":"Aura","is_default":true}]}""")
         req.url.encodedPath == "/v1/app/canvas/panels" -> respondJson("""{"panels":[]}""")
-        req.url.encodedPath == "/v1/app/activity/runs" -> respondJson("""{"runs":[],"pending_staff_clarifications":[]}""")
         req.url.encodedPath == "/v1/app/node/targets" -> respondJson("""{"targets":[]}""")
         req.url.encodedPath.endsWith("/events") -> respondJson("""{"session_id":"main/app/abc","events":[]}""")
         else -> respondJson("""{}""")

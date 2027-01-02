@@ -1,6 +1,5 @@
 package dev.aura.mobile.ui.state
 
-import dev.aura.mobile.domain.LlmProviderPreset
 import dev.aura.mobile.protocol.ConfigDocumentResponse
 import dev.aura.mobile.protocol.ConfigPatchPlan
 import dev.aura.mobile.protocol.ConfigProvenanceEntry
@@ -71,8 +70,8 @@ enum class ConfigSectionTab(
         domainId = "personas",
         group = SettingsGroupId.WORKSPACE,
         label = "Personas",
-        subtitle = "Personas, chat visibility, bindings, delegation & Command Center",
-        sectionKeys = listOf("agents", "bindings", "staff", "children", "command_center"),
+        subtitle = "Personas, chat visibility, bindings & delegation",
+        sectionKeys = listOf("agents", "bindings", "staff", "children"),
     ),
     MEMORY_KNOWLEDGE(
         domainId = "memory",

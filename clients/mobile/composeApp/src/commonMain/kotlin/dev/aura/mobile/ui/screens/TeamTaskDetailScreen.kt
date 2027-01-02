@@ -44,7 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import dev.aura.mobile.network.RealtimeConnectionState
-import dev.aura.mobile.protocol.ActivityTraceEvent
+import dev.aura.mobile.protocol.TeamTraceEvent
 import dev.aura.mobile.protocol.TeamGroup
 import dev.aura.mobile.protocol.TeamTask
 import dev.aura.mobile.ui.components.AttentionAction
@@ -511,7 +511,7 @@ private fun TeamDetailCheckBanner(
 @Composable
 private fun TeamDetailStepsSection(
     heading: String,
-    events: List<ActivityTraceEvent>,
+    events: List<TeamTraceEvent>,
     task: TeamTask,
     errorText: String?,
 ) {

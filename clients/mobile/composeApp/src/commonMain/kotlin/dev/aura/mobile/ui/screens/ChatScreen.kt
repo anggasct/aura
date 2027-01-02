@@ -33,7 +33,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -70,7 +69,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -108,13 +106,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aura.mobile.network.RealtimeConnectionState
-import dev.aura.mobile.protocol.ActivityRunItem
 import dev.aura.mobile.protocol.ApprovalCardView
 import dev.aura.mobile.protocol.CanvasPanel
 import dev.aura.mobile.protocol.BudgetLimitFailure
 import dev.aura.mobile.protocol.ClarificationView
 import dev.aura.mobile.protocol.FileAttachmentRef
-import dev.aura.mobile.protocol.sanitizeUntrustedDisplay
+import dev.aura.mobile.protocol.TeamGroup
 import dev.aura.mobile.storage.OutboxMessage
 import dev.aura.mobile.storage.OutboxState
 import dev.aura.mobile.ui.components.ActiveTurnOverridesStrip
@@ -158,23 +155,15 @@ import dev.aura.mobile.ui.state.DeliveryModeOptions
 import dev.aura.mobile.ui.state.InboxAskAboutDraft
 import dev.aura.mobile.ui.state.InboxCardFeedbackState
 import dev.aura.mobile.ui.state.InboxCopy
-import dev.aura.mobile.ui.state.InlineFailureGroup
-import dev.aura.mobile.ui.state.LiveActivityBannerState
-import dev.aura.mobile.ui.state.LiveBannerPriority
-import dev.aura.mobile.ui.state.RunDetailTab
 import dev.aura.mobile.ui.state.SlashCommandEngine
 import dev.aura.mobile.ui.state.buildChatTimeline
-import dev.aura.mobile.ui.state.computeElapsedSeconds
 import dev.aura.mobile.ui.state.extractDesktopApprovalPreviewArtifactId
 import dev.aura.mobile.ui.state.filterDeduplicatedSessionClarifications
 import dev.aura.mobile.ui.state.formatApprovalBadgeText
 import dev.aura.mobile.ui.state.formatElapsedCompact
-import dev.aura.mobile.ui.state.formatFailureDiagnosticsBundle
 import dev.aura.mobile.ui.state.formatRiskClassLabel
 import dev.aura.mobile.ui.state.followUpPlaceholder
 import dev.aura.mobile.ui.state.formatToolDisplayName
-import dev.aura.mobile.ui.state.groupTurnFailures
-import dev.aura.mobile.ui.state.isTerminalActivityState
 import dev.aura.mobile.ui.state.panelHudIsIndeterminate
 import dev.aura.mobile.ui.state.panelHudProgressFraction
 import dev.aura.mobile.ui.state.panelHudSubtitle
@@ -184,7 +173,6 @@ import dev.aura.mobile.ui.state.ProjectTargetStatus
 import dev.aura.mobile.ui.state.projectAccentColor
 import dev.aura.mobile.ui.state.projectIconVector
 import dev.aura.mobile.ui.state.resolveActiveProjectTargetState
-import dev.aura.mobile.ui.state.resolveLiveActivityBanner
 import dev.aura.mobile.ui.theme.AuraRadius
 import dev.aura.mobile.ui.theme.LocalAuraColors
 import dev.aura.mobile.ui.theme.LocalAuraMonoFont
@@ -232,9 +220,6 @@ data class ChatScreenCallbacks(
     val onOpenAddProject: () -> Unit = {},
     val onCheckProjectStatus: () -> Unit = {},
     val onOpenRewind: () -> Unit = {},
-    val onOpenLiveAgents: () -> Unit = {},
-    val onOpenRunDetail: (ActivityRunItem, RunDetailTab) -> Unit = { _, _ -> },
-    val onRetryFailedRun: (ActivityRunItem, Boolean) -> Unit = { _, _ -> },
     val onOpenSkillPicker: () -> Unit = {},
     val onClearSkill: () -> Unit = {},
     val onReviewAndConfirmCommand: (CommandTimelineEntry) -> Unit = {},
@@ -288,11 +273,11 @@ fun ChatScreen(
         }
     }
 
-    val sessionApprovals = remember(state.approvals, state.activeSessionId, state.activity.runs) {
+    val sessionApprovals = remember(state.approvals, state.activeSessionId, state.team.groups) {
         filterActiveSessionApprovals(
             approvals = state.approvals,
             activeSessionId = state.activeSessionId,
-            runs = state.activity.runs,
+            groups = state.team.groups,
         )
     }
     val sessionClarifications = remember(state.clarifications, state.activeSessionId, state.activeSessionInboxItems) {
@@ -304,24 +289,6 @@ fun ChatScreen(
     }
     val activeCanvasPanels = remember(state.canvasPanels, state.activeSessionId) {
         panelsForSession(state.canvasPanels, state.activeSessionId)
-    }
-    val liveBanner = remember(
-        state.activity.runs,
-        state.activity.pendingStaffClarifications,
-        state.activity.dismissedFailureRunKeys,
-        activeCanvasPanels,
-        state.activeSessionId,
-    ) {
-        resolveLiveActivityBanner(
-            runs = state.activity.runs,
-            pendingClarifications = state.activity.pendingStaffClarifications,
-            activeCanvasPanels = activeCanvasPanels,
-            activeSessionId = state.activeSessionId,
-            dismissedFailureRunKeys = state.activity.dismissedFailureRunKeys,
-        )
-    }
-    val turnFailures = remember(state.activity.runs, state.activeSessionId) {
-        groupTurnFailures(state.activity.runs, state.activeSessionId)
     }
     val reducedMotion = rememberReducedMotionEnabled()
 
@@ -466,8 +433,7 @@ fun ChatScreen(
 
         ChatStatusBanners(
             state = state,
-            liveBanner = liveBanner,
-            reducedMotion = reducedMotion,
+            canvasPanels = activeCanvasPanels,
             callbacks = callbacks,
         )
 
@@ -484,7 +450,6 @@ fun ChatScreen(
                 listState = listState,
                 timeline = timeline,
                 latestAssistantTurnKey = latestAssistantTurnKey,
-                turnFailures = turnFailures,
                 sessionClarifications = sessionClarifications,
                 showOlderHeader = showOlderHeader,
                 reducedMotion = reducedMotion,
@@ -815,8 +780,7 @@ private fun ChatActiveProjectPill(
 @Composable
 private fun ChatStatusBanners(
     state: AuraUiState,
-    liveBanner: LiveActivityBannerState?,
-    reducedMotion: Boolean,
+    canvasPanels: List<CanvasPanel>,
     callbacks: ChatScreenCallbacks,
 ) {
     val streamRefreshError = state.streamRefreshError
@@ -858,13 +822,10 @@ private fun ChatStatusBanners(
         onJumpToChat = callbacks.onJumpToTeamChatGroup,
     )
 
-    if (liveBanner != null && liveBanner.canvasPanels.isNotEmpty()) {
-        LiveActivityPillDock(
-            banner = liveBanner,
-            reducedMotion = reducedMotion,
-            onOpenLiveAgents = callbacks.onOpenLiveAgents,
-            onOpenRunDetail = { run -> callbacks.onOpenRunDetail(run, RunDetailTab.TIMELINE) },
-            onOpenCanvas = callbacks.onOpenCanvas,
+    if (canvasPanels.isNotEmpty()) {
+        LiveCanvasHudStrip(
+            panels = canvasPanels,
+            onOpenPanel = callbacks.onOpenCanvas,
         )
     }
 }
@@ -875,7 +836,6 @@ private fun ChatTimelineList(
     listState: androidx.compose.foundation.lazy.LazyListState,
     timeline: List<ChatTimelineItem>,
     latestAssistantTurnKey: String?,
-    turnFailures: Map<String, dev.aura.mobile.ui.state.InlineFailureGroup>,
     sessionClarifications: List<ClarificationView>,
     showOlderHeader: Boolean,
     reducedMotion: Boolean,
@@ -1003,7 +963,6 @@ private fun ChatTimelineList(
                     is ChatTimelineItem.AssistantTurn -> {
                         val retryText = item.retryPrompt
                         val isLatestAssistantTurn = item.key == latestAssistantTurnKey
-                        val failureGroup = item.turnId.takeIf { it.isNotBlank() }?.let { turnFailures[it] }
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             AssistantTurnItem(
                                 item = item,
@@ -1026,20 +985,6 @@ private fun ChatTimelineList(
                                     null
                                 },
                             )
-                            if (failureGroup != null) {
-                                InlineFailureDiagnosticCard(
-                                    group = failureGroup,
-                                    onInspectTrace = { run -> callbacks.onOpenRunDetail(run, RunDetailTab.TIMELINE) },
-                                    onCopyDiagnostics = { bundle ->
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        callbacks.onCopyText(bundle)
-                                    },
-                                    onRetry = { run ->
-                                        val higherBudget = run.errorCode.equals("budget_exceeded", ignoreCase = true)
-                                        callbacks.onRetryFailedRun(run, higherBudget)
-                                    },
-                                )
-                            }
                         }
                     }
 
@@ -2899,12 +2844,14 @@ private fun WorkingActivityBlock(
 fun filterActiveSessionApprovals(
     approvals: List<ApprovalCardView>,
     activeSessionId: String,
-    runs: List<ActivityRunItem> = emptyList(),
+    groups: List<TeamGroup> = emptyList(),
 ): List<ApprovalCardView> {
     if (activeSessionId.isBlank()) return emptyList()
-    val childSessionIds = runs.asSequence()
-        .filter { it.parentSessionId == activeSessionId && it.childSessionId.isNotBlank() }
-        .map { it.childSessionId }
+    val childSessionIds = groups.asSequence()
+        .filter { it.sessionId == activeSessionId }
+        .flatMap { it.tasks.asSequence() }
+        .filter { it.childId.isNotBlank() }
+        .map { "child:${it.childId}" }
         .toSet()
     return approvals.filter { card ->
         (card.state == "opening" || card.state == "pending") &&
@@ -3232,405 +3179,6 @@ private fun InlineClarificationBlock(
                     },
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun LiveActivityPillDock(
-    banner: LiveActivityBannerState,
-    reducedMotion: Boolean,
-    onOpenLiveAgents: () -> Unit,
-    onOpenRunDetail: (ActivityRunItem) -> Unit,
-    onOpenCanvas: (String) -> Unit,
-) {
-    val c = LocalAuraColors.current
-    val mono = LocalAuraMonoFont.current
-    var expanded by remember { mutableStateOf(false) }
-
-    if (banner.priority == LiveBannerPriority.ACTIVE_CANVAS && banner.canvasPanels.isNotEmpty()) {
-        LiveCanvasHudStrip(
-            panels = banner.canvasPanels,
-            onOpenPanel = onOpenCanvas,
-        )
-        return
-    }
-
-    val isFailure = banner.priority == LiveBannerPriority.FAILED
-    val isNeedsAction = banner.priority == LiveBannerPriority.NEEDS_ACTION
-    val containerBg = when {
-        isFailure -> c.dangerBg
-        isNeedsAction -> c.warnBg
-        else -> c.surface
-    }
-    val borderColor = when {
-        isFailure -> c.danger
-        isNeedsAction -> c.warn
-        else -> c.hairline
-    }
-    val dotColor = when {
-        isFailure -> c.danger
-        isNeedsAction -> c.warn
-        else -> c.ok
-    }
-    val dotAlpha = if (reducedMotion || isFailure) {
-        1f
-    } else {
-        val pulse = rememberInfiniteTransition(label = "activity-dot")
-        val a by pulse.animateFloat(
-            initialValue = 0.35f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1000, easing = LinearEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "activity-dot-alpha",
-        )
-        a
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(AuraRadius.Md))
-            .background(containerBg)
-            .border(1.dp, borderColor, RoundedCornerShape(AuraRadius.Md)),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp)
-                .clickable(role = Role.Button) {
-                    if (banner.runs.isNotEmpty()) {
-                        expanded = !expanded
-                    } else {
-                        onOpenLiveAgents()
-                    }
-                }
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .alpha(dotAlpha)
-                    .clip(CircleShape)
-                    .background(dotColor),
-            )
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text(
-                    text = banner.headline,
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (isFailure) c.danger else c.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (banner.detail.isNotBlank()) {
-                    Text(
-                        text = banner.detail,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
-                        color = c.ink2,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            if (banner.hasActiveRuns) {
-                val activeCreatedAt = banner.runs.firstOrNull { !isTerminalActivityState(it.state) }?.createdAt.orEmpty()
-                ElapsedTimeText(active = true, createdAt = activeCreatedAt)
-            }
-            if (banner.costLabel.isNotBlank()) {
-                Text(
-                    text = banner.costLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = mono,
-                        fontFeatureSettings = "tnum",
-                    ),
-                    color = c.ink3,
-                )
-            }
-            if (isFailure && banner.runs.isNotEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                        .clickable(role = Role.Button) { onOpenRunDetail(banner.runs.first()) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .height(30.dp)
-                            .clip(RoundedCornerShape(AuraRadius.Sm))
-                            .background(c.surface)
-                            .border(1.dp, c.danger.copy(alpha = 0.5f), RoundedCornerShape(AuraRadius.Sm))
-                            .padding(horizontal = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("Why?", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = c.danger)
-                    }
-                }
-            }
-            Icon(
-                imageVector = if (expanded) AuraIcons.ChevronUp else AuraIcons.ChevronDown,
-                contentDescription = if (expanded) "Collapse live agents" else "Expand live agents",
-                tint = c.ink3,
-                modifier = Modifier.size(16.dp),
-            )
-        }
-
-        AnimatedVisibility(visible = expanded && banner.runs.isNotEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(c.surface),
-            ) {
-                HorizontalDivider(color = c.hairline)
-                banner.runs.take(4).forEach { run ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clickable(role = Role.Button) { onOpenRunDetail(run) }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Text(
-                                text = run.displayName,
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                color = c.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val sub = when {
-                                run.errorCode.isNotBlank() -> sanitizeUntrustedDisplay("${run.errorCode}: ${run.errorMessage}".trimEnd(':', ' '))
-                                run.focusTool.isNotBlank() -> sanitizeUntrustedDisplay(run.focusTool, 128)
-                                else -> sanitizeUntrustedDisplay(run.taskSummary)
-                            }
-                            if (sub.isNotBlank()) {
-                                Text(
-                                    text = sub,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
-                                    color = if (run.errorCode.isNotBlank()) c.danger else c.ink3,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        RunStateChip(state = run.state)
-                    }
-                    HorizontalDivider(color = c.hairline)
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clickable(role = Role.Button, onClick = onOpenLiveAgents)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "Open Live Agents",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = c.ink,
-                    )
-                    Icon(AuraIcons.ChevronRight, contentDescription = null, tint = c.ink3, modifier = Modifier.size(15.dp))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ElapsedTimeText(
-    active: Boolean,
-    createdAt: String = "",
-) {
-    val c = LocalAuraColors.current
-    val mono = LocalAuraMonoFont.current
-    var seconds by remember(createdAt) {
-        mutableLongStateOf(computeElapsedSeconds(createdAt, currentEpochMillis()) ?: 0L)
-    }
-    LaunchedEffect(active, createdAt) {
-        if (!active) {
-            seconds = 0L
-            return@LaunchedEffect
-        }
-        val initial = computeElapsedSeconds(createdAt, currentEpochMillis())
-        if (initial != null) {
-            seconds = initial
-            while (true) {
-                delay(1_000L)
-                seconds = computeElapsedSeconds(createdAt, currentEpochMillis()) ?: (seconds + 1L)
-            }
-        } else {
-            while (true) {
-                delay(1_000L)
-                seconds++
-            }
-        }
-    }
-    if (seconds > 0L) {
-        Text(
-            text = formatElapsedCompact(seconds),
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = mono,
-                fontFeatureSettings = "tnum",
-            ),
-            color = c.ink3,
-        )
-    }
-}
-
-@Composable
-private fun InlineFailureDiagnosticCard(
-    group: InlineFailureGroup,
-    onInspectTrace: (ActivityRunItem) -> Unit,
-    onCopyDiagnostics: (String) -> Unit,
-    onRetry: (ActivityRunItem) -> Unit,
-) {
-    val c = LocalAuraColors.current
-    val mono = LocalAuraMonoFont.current
-    val primaryRun = group.runs.first()
-    var showBreakdown by remember(group.turnId) { mutableStateOf(false) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(AuraRadius.Md))
-            .background(c.dangerBg)
-            .border(1.dp, c.danger.copy(alpha = 0.5f), RoundedCornerShape(AuraRadius.Md))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(AuraIcons.AlertTriangle, contentDescription = null, tint = c.danger, modifier = Modifier.size(16.dp))
-            Text(
-                text = if (group.runs.size > 1) {
-                    "${group.runs.size}x · ${group.primarySpecialist}"
-                } else {
-                    group.primarySpecialist
-                },
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = c.ink,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(AuraRadius.Sm))
-                    .background(c.surface)
-                    .padding(horizontal = 7.dp, vertical = 3.dp),
-            ) {
-                Text(
-                    text = group.errorCode,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono, fontWeight = FontWeight.SemiBold),
-                    color = c.danger,
-                )
-            }
-        }
-
-        Text(
-            text = sanitizeUntrustedDisplay(group.primarySummary),
-            style = MaterialTheme.typography.bodySmall,
-            color = c.ink,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
-        )
-
-        if (group.primaryFailedTool.isNotBlank()) {
-            Text(
-                text = "Failed during: ${group.primaryFailedTool}",
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
-                color = c.ink2,
-            )
-        }
-
-        if (group.runs.size > 1) {
-            Box(
-                modifier = Modifier
-                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    .clickable(role = Role.Button) { showBreakdown = !showBreakdown },
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Text(
-                    text = if (showBreakdown) "Hide runs" else "Show all ${group.runs.size} runs",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = c.danger,
-                )
-            }
-            if (showBreakdown) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    group.runs.forEach { run ->
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp)
-                                .clickable(role = Role.Button) { onInspectTrace(run) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(34.dp)
-                                    .clip(RoundedCornerShape(AuraRadius.Sm))
-                                    .background(c.surface)
-                                    .padding(horizontal = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = sanitizeUntrustedDisplay(run.displayName, 64),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = c.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    text = run.errorCode.ifBlank { run.state },
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = mono),
-                                    color = c.danger,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            AuraActionButton(
-                label = "Trace",
-                compact = true,
-                fullWidth = true,
-                onClick = { onInspectTrace(primaryRun) },
-                modifier = Modifier.weight(1f),
-            )
-            AuraActionButton(
-                label = "Copy",
-                compact = true,
-                fullWidth = true,
-                onClick = { onCopyDiagnostics(formatFailureDiagnosticsBundle(group)) },
-                modifier = Modifier.weight(1f),
-            )
-            AuraActionButton(
-                label = "Retry",
-                variant = AuraButtonVariant.Primary,
-                compact = true,
-                onClick = { onRetry(primaryRun) },
-            )
         }
     }
 }

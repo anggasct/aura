@@ -82,7 +82,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.aura.mobile.network.RealtimeConnectionState
 import dev.aura.mobile.protocol.CanvasPanel
 import kotlinx.serialization.json.JsonObject
 import dev.aura.mobile.protocol.FileAttachmentRef
@@ -109,8 +108,6 @@ import dev.aura.mobile.ui.components.OperationDetailSheet
 import dev.aura.mobile.ui.components.PlatformBackHandler
 import dev.aura.mobile.ui.components.PlatformSystemBarEffect
 import dev.aura.mobile.ui.components.RewindSheetContent
-import dev.aura.mobile.ui.components.RunDetailSheetCallbacks
-import dev.aura.mobile.ui.components.RunDetailSheetContent
 import dev.aura.mobile.ui.components.TeamDiffSheet
 import dev.aura.mobile.ui.components.TeamWorkCardCallbacks
 import dev.aura.mobile.ui.components.SkillPickerSheet
@@ -136,8 +133,7 @@ import dev.aura.mobile.ui.state.visibleChatPersonas
 import dev.aura.mobile.ui.state.panelsForSession
 import dev.aura.mobile.ui.state.projectAccentColor
 import dev.aura.mobile.ui.state.projectIconVector
-import dev.aura.mobile.ui.state.resolveLinkedApproval
-import dev.aura.mobile.ui.state.resolvePendingClarification
+import dev.aura.mobile.ui.state.runningTeamTaskCount
 import dev.aura.mobile.ui.state.sortCanvasPanels
 import dev.aura.mobile.ui.state.sortProjectsForDisplay
 import dev.aura.mobile.ui.theme.AuraRadius
@@ -334,7 +330,6 @@ fun AuraAppRoot(
             state.addNodeWizard.visible ||
             state.linkWebSessionSheet.visible ||
             state.showPairedDevicesSheet ||
-            state.activity.detail != null ||
             state.rewindSheet != null ||
             state.inspectingApproval != null ||
             state.inspectingCanvasPanelId != null ||
@@ -392,7 +387,6 @@ fun AuraAppRoot(
             state.addNodeWizard.visible -> controller.dismissAddNodeWizard()
             state.linkWebSessionSheet.visible -> controller.dismissLinkWebSessionSheet()
             state.showPairedDevicesSheet -> controller.dismissPairedDevicesSheet()
-            state.activity.detail != null -> controller.dismissRunDetail()
             state.rewindSheet != null -> controller.dismissRewindSheet()
             state.inspectingApproval != null -> controller.dismissApprovalSheet()
             state.inspectingCanvasPanelId != null -> controller.dismissCanvasSheet()
@@ -746,69 +740,6 @@ fun AuraAppRoot(
                         controller.switchPersona(p)
                     },
                 )
-            }
-
-            AuraModalBottomSheet(
-                visible = state.activity.detail != null,
-                onDismiss = { controller.dismissRunDetail() },
-            ) {
-                val detail = state.activity.detail
-                if (detail != null) {
-                    val pendingCl = resolvePendingClarification(
-                        clarifications = state.activity.pendingStaffClarifications,
-                        run = detail.run,
-                    )
-                    val linkedApproval = resolveLinkedApproval(
-                        approvals = state.approvals,
-                        run = detail.run,
-                    )
-                    val sheetCallbacks = remember(controller, callbacks, detail.run.kind, detail.run.id) {
-                        RunDetailSheetCallbacks(
-                            onSelectTab = { controller.selectRunDetailTab(it) },
-                            onSelectHarvestStrategy = { controller.selectHarvestStrategy(it) },
-                            onCopyDiagnostics = { bundle ->
-                                callbacks.onCopyText(bundle)
-                                controller.showToast("Diagnostics copied")
-                            },
-                            onRetry = { run, higherBudget -> controller.retryFailedRun(run, higherBudget) },
-                            onCancelRun = { run -> controller.cancelActivityRun(run.kind, run.id) },
-                            onCancelWorker = { runId, workerName -> controller.cancelActivityRun("center", runId, worker = workerName) },
-                            onSteerCommandRun = { runId, msg, target -> controller.steerCommandRun(runId, msg, target) },
-                            onSteerDelegation = { childId, msg, interrupt -> controller.steerDelegatedRun(childId, msg, interrupt) },
-                            onSelectSteerTarget = { target, switchToBoard -> controller.selectSteerTarget(target, switchToBoard) },
-                            onOpenWorkerDetail = { parent, worker -> controller.openWorkerDetail(parent, worker) },
-                            onBackToParentRun = { controller.backToParentRun() },
-                            onAnswerClarification = { tokenId, answer, onSuccess ->
-                                controller.answerStaffClarification(tokenId, answer, onSuccess)
-                            },
-                            onReviewApproval = { tokenId ->
-                                controller.dismissRunDetail()
-                                if (tokenId.isNotBlank()) {
-                                    controller.inspectApproval(tokenId)
-                                } else {
-                                    controller.navigate(AppRoute.INBOX)
-                                }
-                            },
-                            onRequestMerge = { childId, strategy -> controller.requestMergeWorktree(childId, strategy) },
-                            onRequestDiscard = { childId -> controller.requestDiscardWorktree(childId) },
-                            onOpenParentSession = { sid ->
-                                controller.dismissRunDetail()
-                                controller.openSession(sid)
-                                controller.navigate(AppRoute.CHAT)
-                            },
-                            onRefreshTrace = { controller.refreshRunTrace(detail.run.kind, detail.run.id) },
-                            onDismissActionMessage = { controller.clearRunDetailActionMessage() },
-                            onDismiss = { controller.dismissRunDetail() },
-                        )
-                    }
-                    RunDetailSheetContent(
-                        detail = detail,
-                        pendingClarification = pendingCl,
-                        linkedApproval = linkedApproval,
-                        offline = state.connectionState == RealtimeConnectionState.DISCONNECTED,
-                        callbacks = sheetCallbacks,
-                    )
-                }
             }
 
             TeamDiffSheet(
@@ -1907,7 +1838,7 @@ private fun AuraNodesAndEdgeRouteScreen(
                 loading = state.nodeTargetsLoading,
                 error = state.nodeTargetsError,
                 busyNodeId = state.busyNodeTargetId,
-                activeTasksCount = state.activity.activeRunCount,
+                activeTasksCount = runningTeamTaskCount(state.team.groups),
                 ambientFleetAvailable = state.ambientFleetAvailable,
                 ambientFleetState = state.ambientFleet,
                 deviceState = state.nodeUiState,
@@ -2174,9 +2105,6 @@ private fun AuraChatRouteScreen(
                     controller.refreshNodeTargets()
                 },
                 onOpenRewind = { controller.openRewindSheet() },
-                onOpenLiveAgents = { controller.openTeam(returnTo = AppRoute.CHAT) },
-                onOpenRunDetail = { run, tab -> controller.openRunDetail(run, tab) },
-                onRetryFailedRun = { run, higherBudget -> controller.retryFailedRun(run, higherBudget) },
                 onOpenSkillPicker = onOpenSkillSheet,
                 onClearSkill = { controller.selectSkill(null) },
                 onLoadOlderEvents = { controller.loadOlderEvents() },

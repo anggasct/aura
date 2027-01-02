@@ -123,12 +123,25 @@ data class TeamGroupsResponse(
 
 @Immutable
 @Serializable
+data class TeamTraceEvent(
+    val sequence: Long = 0L,
+    val kind: String = "",
+    val phase: String = "",
+    @SerialName("tool_name") val toolName: String = "",
+    @SerialName("is_error") val isError: Boolean = false,
+    val summary: String = "",
+    val untrusted: Boolean = false,
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Immutable
+@Serializable
 data class TeamTaskDetailResponse(
     @SerialName("group_id") val groupId: String = "",
     val task: TeamTask = TeamTask(),
     val asked: String = "",
     val output: String = "",
-    val events: List<ActivityTraceEvent> = emptyList(),
+    val events: List<TeamTraceEvent> = emptyList(),
 )
 
 @Immutable

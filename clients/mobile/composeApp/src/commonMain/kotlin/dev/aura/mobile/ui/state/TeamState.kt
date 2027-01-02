@@ -299,6 +299,10 @@ fun reconcileTeamGroups(
 fun isSettledTeamGroup(group: TeamGroup): Boolean =
     group.state.trim().lowercase() in SETTLED_GROUP_STATES
 
+/** Tasks a worker is doing right now, over all chats. */
+fun runningTeamTaskCount(groups: List<TeamGroup>): Int =
+    groups.sumOf { group -> group.tasks.count { it.state.equals("running", ignoreCase = true) } }
+
 fun isActiveTeamGroup(group: TeamGroup): Boolean =
     group.state.trim().lowercase() in ACTIVE_GROUP_STATES
 
@@ -351,6 +355,15 @@ fun formatTeamMicrosUsd(micros: Long): String {
     val dollars = cents / 100L
     val remCents = (cents % 100L).toString().padStart(2, '0')
     return "$$dollars.$remCents"
+}
+
+fun formatElapsedCompact(seconds: Int): String = formatElapsedCompact(seconds.toLong())
+
+fun formatElapsedCompact(seconds: Long): String = when {
+    seconds >= 3600L -> "${seconds / 3600L}h ${((seconds % 3600L) / 60L).toString().padStart(2, '0')}m"
+    seconds >= 60L -> "${seconds / 60L}m ${(seconds % 60L).toString().padStart(2, '0')}s"
+    seconds > 0L -> "${seconds}s"
+    else -> "0s"
 }
 
 fun formatTeamDuration(
