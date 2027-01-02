@@ -236,7 +236,11 @@ describe('Staff delegation wakeup notices and live Inbox clarifications', () => 
       expires_at: '2026-12-25T02:10:00Z',
     };
 
-    const questionGroup = (open: boolean, updatedAt: string) => ({
+    let finishSlow: (item: ClarificationItem) => void = () => undefined;
+    const slowAnswer = new Promise<ClarificationItem>((resolve) => {
+      finishSlow = resolve;
+    });
+    const questionGroup = (open: boolean, updatedAt: string, token = tokenId) => ({
       id: 'sg-1',
       session_id: sessionId,
       title: 'Write the letter',
@@ -254,7 +258,7 @@ describe('Staff delegation wakeup notices and live Inbox clarifications', () => 
           child_id: 'ch-writer-1',
           changes: { state: 'none', branch: '', files: 0 },
           question: open
-            ? { token_id: tokenId, text: 'Should the tone be formal or casual?', expires_at: '2026-12-25T02:10:00Z' }
+            ? { token_id: token, text: 'Should the tone be formal or casual?', expires_at: '2026-12-25T02:10:00Z' }
             : null,
           approval: null,
           error: null,
@@ -288,6 +292,9 @@ describe('Staff delegation wakeup notices and live Inbox clarifications', () => 
         }
         if (path === `/v1/app/clarifications/${tokenId}`) {
           return currentClarification;
+        }
+        if (path === '/v1/app/clarifications/sc-slow') {
+          return slowAnswer;
         }
         return undefined;
       }),
@@ -339,6 +346,29 @@ describe('Staff delegation wakeup notices and live Inbox clarifications', () => 
     });
     expect(screen.queryByText('Should the tone be formal or casual?')).not.toBeInTheDocument();
     expect(screen.queryByTestId('inbox-badge')).not.toBeInTheDocument();
+
+    // Answered on another device while this page still loads the question.
+    const notices = notifySpy.mock.calls.length;
+    for (const [seq, open] of [
+      [22, true],
+      [23, false],
+    ] as const) {
+      act(() => {
+        bridge.emitFrame({
+          ws_seq: seq,
+          stream: 'activity',
+          type: 'team.group.updated',
+          session_id: sessionId,
+          payload: questionGroup(open, `2026-12-25T02:${seq}:00Z`, 'sc-slow'),
+        });
+      });
+    }
+    await act(async () => {
+      finishSlow({ ...currentClarification, token_id: 'sc-slow', state: 'pending' });
+      await slowAnswer;
+    });
+    expect(screen.queryByTestId('inbox-badge')).not.toBeInTheDocument();
+    expect(notifySpy.mock.calls.length).toBe(notices);
   });
 
   it('reads worker questions from a group and can build one without the server', () => {

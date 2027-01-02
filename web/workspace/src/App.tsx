@@ -1490,7 +1490,7 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   meRef.current = me;
   const settledApprovalsRef = useRef<Set<string>>(new Set());
   const settledClarificationsRef = useRef<Set<string>>(new Set());
-  const openingQuestionsRef = useRef<Set<string>>(new Set());
+  const openingQuestionsRef = useRef<Map<string, string>>(new Map());
   const handledCommandModalsRef = useRef<Set<string>>(new Set());
   const pendingDeltasRef = useRef<Map<string, { sessionId: string; turnId: string; delta: string }>>(new Map());
   const deltaFlushRafRef = useRef<number | null>(null);
@@ -2118,6 +2118,13 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
   const syncWorkerQuestions = useCallback(
     (group: TeamGroup) => {
       const { opened, closed } = workerQuestionChanges(group, clarificationsRef.current);
+      // A question can be answered while it is still being loaded.
+      const stillOpen = new Set((group.tasks || []).map((t) => t.question?.token_id));
+      for (const [tokenId, groupId] of openingQuestionsRef.current) {
+        if (groupId === group.id && !stillOpen.has(tokenId)) {
+          recordBoundedToken(settledClarificationsRef.current, tokenId);
+        }
+      }
       for (const tokenId of closed) recordBoundedToken(settledClarificationsRef.current, tokenId);
       if (closed.length > 0) {
         setClarifications((prev) => prev.filter((c) => !closed.includes(c.token_id)));
@@ -2125,12 +2132,11 @@ export function App({ initialClient }: { initialClient?: AuraWorkspaceClient }) 
       for (const task of opened) {
         const tokenId = task.question?.token_id || '';
         if (openingQuestionsRef.current.has(tokenId) || settledClarificationsRef.current.has(tokenId)) continue;
-        openingQuestionsRef.current.add(tokenId);
+        openingQuestionsRef.current.set(tokenId, group.id);
         void client
           .getClarification(tokenId)
-          .catch(() => client.listClarifications().then((list) => list.find((c) => c.token_id === tokenId)))
-          .catch(() => undefined)
-          .then((item) => item ?? workerQuestionItem(group, task))
+          .catch(() => client.listClarifications().then((list) => list.find((c) => c.token_id === tokenId) ?? null))
+          .catch(() => workerQuestionItem(group, task))
           .then((item) => {
             if (!item?.token_id || (item.state && TERMINAL_CLARIFICATION_STATES.has(item.state))) return;
             if (settledClarificationsRef.current.has(tokenId)) return;
