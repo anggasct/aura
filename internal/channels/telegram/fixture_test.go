@@ -71,7 +71,7 @@ type fakeBotAPI struct {
 
 func newFakeBotAPI(t *testing.T) *fakeBotAPI {
 	t.Helper()
-	api := &fakeBotAPI{t: t, nextID: 700, polled: make(chan int64, 64), meName: testBotName, files: map[string]*fakeFile{}}
+	api := &fakeBotAPI{t: t, nextID: 700, polled: make(chan int64, 4096), meName: testBotName, files: map[string]*fakeFile{}}
 	api.srv = httptest.NewServer(http.HandlerFunc(api.serve))
 	t.Cleanup(api.srv.Close)
 	return api
@@ -114,11 +114,7 @@ func (f *fakeBotAPI) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.mu.Lock()
-		var batch []update
-		if len(f.batches) > 0 {
-			batch = f.batches[0]
-			f.batches = f.batches[1:]
-		}
+		batch := f.nextBatch(int64(offset))
 		hold := f.hold && batch == nil
 		f.mu.Unlock()
 		if hold {
@@ -287,6 +283,25 @@ func visibleHTMLText(markup string) (string, error) {
 		}
 	}
 	return visible.String(), nil
+}
+
+// nextBatch keeps a batch until a poll asks for a later offset, as Telegram
+// does. A poll whose client has already gone can therefore not take updates
+// away from the next one, and a failed batch comes back by itself.
+func (f *fakeBotAPI) nextBatch(offset int64) []update {
+	for len(f.batches) > 0 {
+		var open []update
+		for i := range f.batches[0] {
+			if f.batches[0][i].UpdateID >= offset {
+				open = append(open, f.batches[0][i])
+			}
+		}
+		if len(open) > 0 {
+			return open
+		}
+		f.batches = f.batches[1:]
+	}
+	return nil
 }
 
 func (f *fakeBotAPI) queue(batch ...update) {
