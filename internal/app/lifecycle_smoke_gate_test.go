@@ -1163,8 +1163,8 @@ func waitForHTTPStatus(t *testing.T, client *http.Client, method, targetURL stri
 	return nil
 }
 
-// TestRealBinary builds the program once for everything that runs it. A build
-// without a warm cache takes minutes on a CI machine.
+// TestRealBinary builds the program once for both of its scenarios. A build without
+// a warm cache is slow on a CI machine.
 func TestRealBinary(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the server build needs Linux: the filesystem adapters refuse other systems")
