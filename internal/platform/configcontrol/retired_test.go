@@ -33,7 +33,6 @@ func TestRetiredNamesNeverWidenAPersona(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			tc.in["tools"] = slices.Clone(tc.in["tools"].([]any))
 			found := StripDeprecatedConfigFields(persona(tc.in))
 			effects := make([]string, 0, len(found))
 			for _, r := range found {
@@ -42,7 +41,7 @@ func TestRetiredNamesNeverWidenAPersona(t *testing.T) {
 			if !slices.Equal(effects, tc.wantEffects) {
 				t.Errorf("effects = %v, want %v", effects, tc.wantEffects)
 			}
-			if got := tc.in["tools"].([]any); !slices.Equal(got, tc.wantTools) {
+			if got, _ := tc.in["tools"].([]any); !slices.Equal(got, tc.wantTools) {
 				t.Errorf("tools = %v, want %v", got, tc.wantTools)
 			}
 			if tc.in["tools_policy"] != tc.wantPolicy {

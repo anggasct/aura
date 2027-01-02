@@ -94,6 +94,20 @@ func (p *AccessPolicy) AllowsOwnerTool(agentID string, definition *tools.Definit
 	return false, true
 }
 
+// AcceptsGrantedTool reports whether a worker with this persona can take an opt-in
+// tool that its task was given. A persona without tools takes none, and the tools
+// of a coordinator are never handed down.
+func (p *AccessPolicy) AcceptsGrantedTool(agentID string, definition *tools.Definition) bool {
+	if p == nil || p.registry == nil || definition == nil {
+		return false
+	}
+	persona, ok := p.registry.Lookup(agentID)
+	if !ok || persona.Audience != AudienceOwner || persona.EffectiveToolsPolicy() == ToolsPolicyNone {
+		return false
+	}
+	return definition.OptIn && !definition.Orchestration && definition.Operation == "" && definition.Server == "" && definition.Plugin == nil
+}
+
 func (p *AccessPolicy) StandingGrant(ctx context.Context, principalID, agentID, toolName, server string) (bool, error) {
 	return p.StandingGrantForVersion(ctx, principalID, agentID, "", toolName, server)
 }

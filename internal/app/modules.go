@@ -43760,7 +43760,6 @@ var estateRestTables = []string{
 	"meeting_segment", "meeting_speaker", "meeting",
 	"telephony_transcript_turn", "telephony_call",
 	"inbox_update", "broadcast_item",
-	"command_run_message", "command_run_outbox", "command_run_step", "command_run_worker", "command_run",
 	"canvas_interaction", "canvas_panel",
 	"purchase_receipt", "purchase_dispute", "purchase_virtual_card", "purchase_order", "purchase_spend_ledger",
 	"smarthome_event_log", "ambient_event_log", "home_dismissed",

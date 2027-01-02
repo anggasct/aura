@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -552,6 +553,7 @@ func TestSchemaOwnersRegisteredAndForeignKeysValid(t *testing.T) {
 		for _, tbl := range currentTables {
 			present[tbl] = true
 		}
+		maps.DeleteFunc(tableOwners, func(tbl, _ string) bool { return !slices.Contains(currentTables, tbl) })
 		for _, tbl := range currentTables {
 			if _, seen := tableOwners[tbl]; !seen {
 				tableOwners[tbl] = m.Owner

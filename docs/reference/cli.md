@@ -73,7 +73,6 @@ These flags work with any `aura` command:
 | `aura bot` | `test <id> [--version <n>]`, `use-version <id> <version> [--allow-wrong] [--apply]` — run isolated safety, document, and owner tests for a bot version and activate or roll back tested versions |
 | `aura persona` | Inspect personas and run persona behavior evaluations |
 | `aura bindings` | Inspect which channels and accounts route to each persona |
-| `aura center` | Inspect, steer, and cancel Live Agent (Command Center) runs |
 | `aura children` | Inspect background worker runs and diff, merge, or discard isolated Git worktrees |
 | `aura staff` | `specialists`, `list`, `show`, `message --session-id`, `cancel`, `retry`, `finish`, `extend`, `answer` — delegate team work groups with per-task `access` (`read` default, `write` ceiling), optional `done_when` criteria, automatic Git worktree isolation or pinned pre-task snapshots for shared/non-Git folders, and one-writer folder serialization; inspect outputs, access, tool counts, workspace modes, and checks; steer workers, extend limits, and manage clarifications (also usable via `/staff answer <token_id>` during live `aura chat` sessions with live group checklists) |
 | `aura handoff` | Inspect, reply to, and release handed-off conversations |

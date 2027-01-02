@@ -209,6 +209,12 @@ type OwnerToolAccessPolicy interface {
 	AllowsOwnerTool(agentID string, definition *tools.Definition) (allowed, known bool)
 }
 
+// WorkerToolAccessPolicy says whether a persona can take a tool that only the
+// grants of its task name.
+type WorkerToolAccessPolicy interface {
+	AcceptsGrantedTool(agentID string, definition *tools.Definition) bool
+}
+
 type ApprovalGuard func(ctx context.Context, request *ToolRequest) (required bool, err error)
 
 type ApprovalScope struct {
@@ -2400,6 +2406,20 @@ func requestClass(request *ToolRequest) principal.Class {
 	return principal.ParseClass(string(request.PrincipalClass))
 }
 
+// grantedToWorker reports whether a worker's task was given this tool. Such tools,
+// like the question to the coordinator, are not part of the persona's own list.
+func (b *Broker) grantedToWorker(ctx context.Context, request *ToolRequest, definition *tools.Definition) bool {
+	if request.Origin != turn.OriginChild {
+		return false
+	}
+	restriction := turn.ToolRestrictionFrom(ctx)
+	if restriction == nil || !slices.Contains(restriction.Allowed, definition.Name) {
+		return false
+	}
+	workerAccess, ok := b.access.(WorkerToolAccessPolicy)
+	return ok && workerAccess.AcceptsGrantedTool(request.AgentID, definition)
+}
+
 func (b *Broker) enforceToolTier(ctx context.Context, request *ToolRequest, class principal.Class, definition *tools.Definition) error {
 	if class == principal.ClassOwner {
 		if b.access == nil || request.AgentID == "" {
@@ -2407,6 +2427,9 @@ func (b *Broker) enforceToolTier(ctx context.Context, request *ToolRequest, clas
 		}
 		if ownerAccess, ok := b.access.(OwnerToolAccessPolicy); ok {
 			allowed, known := ownerAccess.AllowsOwnerTool(request.AgentID, definition)
+			if known && !allowed {
+				allowed = b.grantedToWorker(ctx, request, definition)
+			}
 			if !known || !allowed {
 				return errorf(ResultToolTierDenied, "tool %q is not available to persona %q", request.ToolName, request.AgentID)
 			}

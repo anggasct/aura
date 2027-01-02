@@ -58,7 +58,7 @@ describe('Zero-YAML Full Config Parity Gate (All Mutable + 4 Tier-3 Bootstrap Se
   const mutableSections = allSectionNames.filter((name) => topProps[name]?.['x-aura-tier'] !== 3);
 
   it('reaches 100% of all mutable sections across SettingsHub domains and separates all 4 Tier-3 bootstrap sections', () => {
-    expect(allSectionNames.length).toBe(71);
+    expect(allSectionNames.length).toBe(70);
     expect(tier3Sections.sort()).toEqual([...TIER3_BOOTSTRAP_SECTIONS].sort());
     expect(mutableSections.length).toBe(67);
     expect(mutableSections).toContain('diagnostics');

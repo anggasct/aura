@@ -19,7 +19,6 @@ internal/platform/
   internal/platform/capability/capabilitytest
   internal/platform/clikit
   internal/platform/command
-  internal/platform/commandcenter
   internal/platform/configcontrol
   internal/platform/configkit
   internal/platform/delegation
@@ -116,7 +115,6 @@ internal/modules/
   internal/modules/codeexec
   internal/modules/codeexec/interpreter
   internal/modules/codemode
-  internal/modules/commandcenter
   internal/modules/compaction
   internal/modules/constitution
   internal/modules/desktop
