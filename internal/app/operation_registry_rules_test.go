@@ -31,7 +31,6 @@ import (
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
-	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/constitution"
 	"github.com/anggasct/aura/internal/modules/desktop"
 	"github.com/anggasct/aura/internal/modules/devices"
@@ -1522,7 +1521,6 @@ func newRegistryRig(t *testing.T, answer func(context.Context, *toolbroker.Appro
 				canvasMod.Bindings(),
 				viewsBindings,
 				imagegenmod.UnavailableOperations().Bindings(),
-				commandcenter.UnavailableOperations().Bindings(),
 				staff.UnavailableOperations().Bindings(),
 				childOperations.Bindings(),
 				configBindings(nil, "", capability.Report{}),
@@ -1883,9 +1881,6 @@ var registrySampleInput = map[string]string{
 	"aura_home_rules_list":               `{}`,
 	"aura_home_security_actuate":         `{"entity_id":"lock.front_door","service":"unlock"}`,
 	"aura_home_status":                   `{}`,
-	"aura_center_cancel":                 `{"run_id":"cc-1"}`,
-	"aura_center_log":                    `{"run_id":"cc-1"}`,
-	"aura_center_status":                 `{}`,
 	"aura_children_cancel":               `{"id":"ch-1"}`,
 	"aura_children_diff":                 `{"id":"ch-wt-1"}`,
 	"aura_children_discard":              `{"id":"ch-wt-1","force":true}`,

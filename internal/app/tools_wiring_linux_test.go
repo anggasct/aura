@@ -21,7 +21,6 @@ import (
 	"github.com/anggasct/aura/internal/modules/clarify"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codemode"
-	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/handoff"
 	"github.com/anggasct/aura/internal/modules/knowledge"
 	"github.com/anggasct/aura/internal/modules/search"
@@ -69,7 +68,6 @@ func registerFullCatalogProviders(t *testing.T, broker *toolbroker.Broker) {
 	for _, provider := range []toolbroker.ToolProvider{
 		codeexec.NewToolProvider(noop, nil),
 		cmProvider,
-		commandcenter.NewToolProvider(nil, nil, nil),
 		staff.NewToolProvider(nil),
 		knowledge.NewToolProvider(nil),
 		handoff.NewToolProvider(nil),
@@ -145,7 +143,7 @@ func offered(executor *harness.BrokerExecutor) []string {
 }
 
 var ungatedTools = []string{
-	"ask_coordinator", "ask_question", "cc_finish_run", "cc_post_message", "cc_read_board", "cc_spawn_worker", "cc_start_run", "cc_update_steps", "cc_verify_proposal",
+	"ask_coordinator", "ask_question",
 	"email_send", "handoff_to_owner", "kb_read", "kb_search", "workflow_cancel", "workflow_list", "workflow_start", "workflow_status",
 }
 
@@ -343,7 +341,7 @@ func TestBuiltinToolExecutorComposesBrokerAdapters(t *testing.T) {
 	if len(definitions) != 33 {
 		t.Fatalf("builtin definitions = %d, want 33", len(definitions))
 	}
-	wantDefinitions := []string{"ask_coordinator@v1", "ask_question@v1", "cc_finish_run@v1", "cc_post_message@v1", "cc_read_board@v1", "cc_spawn_worker@v1", "cc_start_run@v1", "cc_update_steps@v1", "cc_verify_proposal@v1", "code_execute@v1", "code_mode_run@v1", "delete_file@v1", "edit_file@v1", "email_send@v1", "exec@v1", "find_files@v1", "grep_search@v1", "handoff_to_owner@v1", "inspect_image@v1", "kb_read@v1", "kb_search@v1", "list_dir@v1", "move_file@v1", "multi_edit@v1", "read_file@v1", "skill_run_script@v1", "web_fetch@v1", "web_search@v1", "workflow_cancel@v1", "workflow_list@v1", "workflow_start@v1", "workflow_status@v1", "write_file@v1"}
+	wantDefinitions := []string{"ask_coordinator@v1", "ask_question@v1", "code_execute@v1", "code_mode_run@v1", "delete_file@v1", "edit_file@v1", "email_send@v1", "exec@v1", "find_files@v1", "grep_search@v1", "handoff_to_owner@v1", "inspect_image@v1", "kb_read@v1", "kb_search@v1", "list_dir@v1", "move_file@v1", "multi_edit@v1", "read_file@v1", "skill_run_script@v1", "web_fetch@v1", "web_search@v1", "workflow_cancel@v1", "workflow_list@v1", "workflow_start@v1", "workflow_status@v1", "write_file@v1"}
 	for i, definition := range definitions {
 		if key := definition.Name + "@" + definition.Version; key != wantDefinitions[i] {
 			t.Errorf("definition[%d] = %q, want %q", i, key, wantDefinitions[i])

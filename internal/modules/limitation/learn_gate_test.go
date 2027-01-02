@@ -49,12 +49,6 @@ func TestObserveToolAndFailureRecordersSkipLearnDisabledSessions(t *testing.T) {
 		TurnID:         "turn-off-1",
 		AgentID:        "main",
 	})
-	mod.RecordVerifierFailure(ctx, &limitation.VerifierFailureInput{
-		RunID:      "run-off-1",
-		SessionID:  "sess-learn-off",
-		AgentID:    "main",
-		ReasonCode: "invalid_format",
-	})
 	mod.RecordStaffCheckFailure(ctx, &limitation.StaffCheckFailureInput{
 		GroupID:    "grp-off-1",
 		SessionID:  "sess-learn-off",

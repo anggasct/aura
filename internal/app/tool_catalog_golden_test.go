@@ -29,7 +29,6 @@ import (
 	"github.com/anggasct/aura/internal/modules/clarify"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codemode"
-	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/constitution"
 	"github.com/anggasct/aura/internal/modules/desktop"
 	"github.com/anggasct/aura/internal/modules/devices"
@@ -233,7 +232,6 @@ func registerAllBuiltinToolProviders(t *testing.T, broker *toolbroker.Broker) {
 		skills.NewToolProvider(noop),
 		workflowProvider,
 		childProvider,
-		commandcenter.NewToolProvider(nil, nil, nil),
 		staff.NewToolProvider(nil),
 		plan.NewToolProvider(nil),
 		lsptools.NewToolProvider(nil),
@@ -533,7 +531,6 @@ func registerOperationToolProvider(t *testing.T, broker *toolbroker.Broker) {
 		canvasMod.Bindings(),
 		canvasMod.ViewsBindings(),
 		imagegenmod.UnavailableOperations().Bindings(),
-		commandcenter.UnavailableOperations().Bindings(),
 		child.UnavailableOperations().Bindings(),
 		configBindings(nil, "", capability.Report{}),
 		constitutionMod.Bindings(),

@@ -693,7 +693,6 @@ func TestTriggerPayloadGetsNoTaintReliefOnSchedule(t *testing.T) {
 		turn.TaintSourceWorkflowInput,
 		turn.TaintSourceParentChild,
 		turn.TaintSourceExecBackground,
-		turn.TaintSourceCommandCenter,
 		turn.TaintSourceScheduleOrigin,
 		turn.TaintSourceWebOnly,
 		turn.TaintSourceKnowledgeScope,

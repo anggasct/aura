@@ -134,7 +134,7 @@ func TestTeamHTTPAuthSkipSlotsValidationAndSSE(t *testing.T) {
 	team.groups["sg-1"] = json.RawMessage(`{"id":"sg-1","session_id":"sess-1","state":"working","round":1}`)
 	team.groups["child:ch-solo"] = json.RawMessage(`{"id":"child:ch-solo","session_id":"sess-1","state":"working","round":1}`)
 
-	blocker := &ccBlockingChatHandler{entered: make(chan struct{}), release: make(chan struct{})}
+	blocker := &blockingChatHandler{entered: make(chan struct{}), release: make(chan struct{})}
 	h, err := NewHandler(&Options{
 		Keys:                keys,
 		Chat:                blocker,

@@ -15681,6 +15681,24 @@ func (b *teamPresenceBridge) recordEnd(turnID string) {
 	}
 }
 
+// showChecklist updates the running turn of a chat. An ended turn is never
+// touched again.
+func (b *teamPresenceBridge) showChecklist(ctx context.Context, sessionID string, checklist func() *runtimechannelhost.ChecklistUpdate) {
+	b.mu.RLock()
+	active, ok := b.bySession[sessionID]
+	b.mu.RUnlock()
+	if !ok || active == nil || active.port == nil || active.req == nil {
+		return
+	}
+	update := runtimechannelhost.PresenceUpdate{Checklist: checklist()}
+	active.mu.Lock()
+	defer active.mu.Unlock()
+	if active.ended {
+		return
+	}
+	_ = active.port.PresenceUpdated(ctx, active.req, update)
+}
+
 func (b *teamPresenceBridge) AttachStaff(staffMod *staff.Module, childMod *child.Module, registry *auraagent.Registry, vault *secret.Vault) func() {
 	if b == nil || staffMod == nil || staffMod.GroupBus() == nil || staffMod.Store() == nil {
 		return func() {}
@@ -15700,20 +15718,8 @@ func (b *teamPresenceBridge) AttachStaff(staffMod *staff.Module, childMod *child
 		if tErr != nil {
 			return
 		}
-		b.mu.RLock()
-		active, ok := b.bySession[group.SessionID]
-		b.mu.RUnlock()
-		if !ok || active == nil || active.port == nil || active.req == nil {
-			return
-		}
-		checklist := checklistUpdateFromStaffGroup(ctx, &group, tasks, staffMod.Store(), registry, vault)
-		active.mu.Lock()
-		defer active.mu.Unlock()
-		if active.ended {
-			return
-		}
-		_ = active.port.PresenceUpdated(ctx, active.req, runtimechannelhost.PresenceUpdate{
-			Checklist: checklist,
+		b.showChecklist(ctx, group.SessionID, func() *runtimechannelhost.ChecklistUpdate {
+			return checklistUpdateFromStaffGroup(ctx, &group, tasks, staffMod.Store(), registry, vault)
 		})
 	}
 	unsubs = append(unsubs, staffMod.GroupBus().Subscribe(notifyGroup))

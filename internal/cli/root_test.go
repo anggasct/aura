@@ -11,7 +11,7 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 	root := NewRootCommand()
 
 	wantTop := []string{
-		"agents", "ambient", "apikey", "approvals", "archive", "attachments", "automation", "avatar", "backup", "benchmarks", "bindings", "bot", "broadcast", "browser", "canvas", "center", "chat", "children", "config", "constitution", "cron", "delegation", "desktop", "devices", "diagnostics", "doctor",
+		"agents", "ambient", "apikey", "approvals", "archive", "attachments", "automation", "avatar", "backup", "benchmarks", "bindings", "bot", "broadcast", "browser", "canvas", "chat", "children", "config", "constitution", "cron", "delegation", "desktop", "devices", "diagnostics", "doctor",
 		"effects", "estate", "evals", "exec", "federation", "goals", "grants", "handoff", "home", "hooks", "images", "improve", "interpreter", "kb", "limitations", "limits", "mcp", "meetings", "memory", "mesh",
 		"models", "node", "nodes", "owner", "pairing", "persona", "plan", "plugin", "principal", "privacy", "proactive", "profile", "projects", "purchases", "reminder", "resume", "reviewer", "safety",
 		"secrets", "security", "server", "sessions", "setup", "skills", "staff", "status", "stop", "storage", "sync", "talk", "telephony", "todo", "update", "usage", "version", "views", "voice", "web", "workflow", "workspace",
@@ -48,7 +48,6 @@ func TestRootCommandMountsEverySubcommand(t *testing.T) {
 		"broadcast":    {"notify", "reconcile", "status"},
 		"browser":      {"close", "install", "remove", "status"},
 		"canvas":       {"dismiss", "interact", "list", "present", "present-a2ui", "present-mcp-app", "update"},
-		"center":       {"cancel", "log", "status", "steer"},
 		"children":     {"cancel", "diff", "discard", "list", "merge", "show"},
 		"config":       {"check", "export", "init", "inspect", "rollback", "schema"},
 		"constitution": {"estate-checkin", "halt", "resume", "set", "show", "trust-promote", "trust-status"},

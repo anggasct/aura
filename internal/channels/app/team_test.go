@@ -486,20 +486,17 @@ func TestTeamLiveGroupFrameStaffClarificationAndDelegateCommandData(t *testing.T
 		t.Fatalf("onInboxChanged owners = %+v, want [%s]", gotOwners, principal.OwnerID)
 	}
 
-	var sawClar, sawTeamGroup bool
+	sawTeamGroup := false
 	readCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	for !sawClar || !sawTeamGroup {
+	for !sawTeamGroup {
 		_, msg, rErr := conn.Read(readCtx)
 		if rErr != nil {
-			t.Fatalf("ws read frames (sawClar=%v sawTeamGroup=%v): %v", sawClar, sawTeamGroup, rErr)
+			t.Fatalf("ws read until team.group.updated: %v", rErr)
 		}
 		var frame turn.HubFrame
 		if uErr := json.Unmarshal(msg, &frame); uErr != nil {
 			t.Fatalf("unmarshal frame: %v", uErr)
-		}
-		if frame.Stream == turn.HubStreamActivity && frame.Type == appchannel.ActivityFrameStaffClarification {
-			sawClar = true
 		}
 		if frame.Stream == turn.HubStreamActivity && frame.Type == appchannel.TeamFrameGroupUpdated {
 			var g appchannel.TeamGroup
