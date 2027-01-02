@@ -197,7 +197,8 @@ jobs:
           - packages-1of2
           - packages-2of2
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Above the 15 minutes of `go test -timeout`, so a test that hangs is named.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
