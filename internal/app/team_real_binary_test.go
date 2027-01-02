@@ -12,7 +12,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -115,17 +114,13 @@ func (m *teamGateModel) reported() []string {
 	return append([]string(nil), m.reports...)
 }
 
-// The released program hands two tasks to workers, is restarted while one of them
-// waits for the owner, and still gives exactly one answer. Its config file names a
-// section that no longer exists.
-func TestRealBinaryTeamWorkSurvivesARestartAndAnswersOnce(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("the server build needs Linux: the filesystem adapters refuse other systems")
-	}
+// The program hands two tasks to workers, is restarted while one of them waits for
+// the owner, and still gives exactly one answer. Its config file names a section
+// that no longer exists.
+func runTeamWorkSurvivesARestartAndAnswersOnce(t *testing.T, binPath string) {
 	script := &teamGateModel{}
 	llm := httptest.NewServer(http.HandlerFunc(script.serve))
 	t.Cleanup(llm.Close)
-	binPath := buildRealAuraBinaryForGate(t)
 	home := t.TempDir()
 	dataDir := filepath.Join(home, "data")
 	listen := reserveLoopbackAddr(t)

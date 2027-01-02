@@ -1163,12 +1163,19 @@ func waitForHTTPStatus(t *testing.T, client *http.Client, method, targetURL stri
 	return nil
 }
 
-func TestZeroYAMLRealBinaryFreshBootClaimRestartAndWebLogin(t *testing.T) {
+// TestRealBinary builds the program once for both of its scenarios. A build without
+// a warm cache is slow on a CI machine.
+func TestRealBinary(t *testing.T) {
 	if runtime.GOOS != "linux" {
-		t.Skip("Build(SurfaceServer) requires Linux: the filesystem adapters refuse other systems")
+		t.Skip("the server build needs Linux: the filesystem adapters refuse other systems")
 	}
-	ctx := t.Context()
 	binPath := buildRealAuraBinaryForGate(t)
+	t.Run("fresh boot, claim, restart and web login", func(t *testing.T) { runZeroYAMLFreshBootClaimRestartAndWebLogin(t, binPath) })
+	t.Run("team work survives a restart and answers once", func(t *testing.T) { runTeamWorkSurvivesARestartAndAnswersOnce(t, binPath) })
+}
+
+func runZeroYAMLFreshBootClaimRestartAndWebLogin(t *testing.T, binPath string) {
+	ctx := t.Context()
 	llmStub := newLifecycleGateLLMStub(t)
 
 	home := t.TempDir()
