@@ -6,90 +6,15 @@ import (
 	"sync"
 	"time"
 
-	cc "github.com/anggasct/aura/internal/platform/commandcenter"
 	"github.com/anggasct/aura/internal/platform/turn"
 )
 
 const (
-	ActivityFrameChildUpdated       = "activity.child.updated"
-	ActivityFrameCenterSnapshot     = "activity.center.snapshot"
-	ActivityFrameCenterMessage      = "activity.center.message"
-	ActivityFrameStaffClarification = "activity.staff.clarification"
 	ActivityFrameBroadcastDelivered = "broadcast.delivered"
 	TeamFrameGroupUpdated           = "team.group.updated"
 
 	defaultActivityCoalesceWindow = 250 * time.Millisecond
 )
-
-type ActivityWorktreeSummary struct {
-	Branch       string `json:"branch"`
-	CommitsAhead int    `json:"commits_ahead"`
-	Dirty        bool   `json:"dirty"`
-	HarvestState string `json:"harvest_state"`
-}
-
-type ActivityChildUpdatedPayload struct {
-	ChildID         string                   `json:"child_id"`
-	ChildSessionID  string                   `json:"child_session_id,omitempty"`
-	ParentSessionID string                   `json:"parent_session_id,omitempty"`
-	ParentTurnID    string                   `json:"parent_turn_id,omitempty"`
-	Kind            string                   `json:"kind"`
-	AgentID         string                   `json:"agent_id,omitempty"`
-	Name            string                   `json:"name,omitempty"`
-	TaskSummary     string                   `json:"task_summary,omitempty"`
-	State           string                   `json:"state"`
-	Background      bool                     `json:"background"`
-	FocusTool       string                   `json:"focus_tool,omitempty"`
-	TokensUsed      int64                    `json:"tokens_used"`
-	BudgetTokens    int64                    `json:"budget_tokens,omitempty"`
-	CostMicros      int64                    `json:"cost_micros"`
-	Tainted         bool                     `json:"tainted"`
-	ErrorCode       string                   `json:"error_code,omitempty"`
-	ErrorMessage    string                   `json:"error_message,omitempty"`
-	FailedTool      string                   `json:"failed_tool,omitempty"`
-	WorktreeSummary *ActivityWorktreeSummary `json:"worktree_summary,omitempty"`
-	UpdatedAt       time.Time                `json:"updated_at"`
-}
-
-type ActivityCenterSnapshotPayload struct {
-	RunID           string                  `json:"run_id"`
-	ParentSessionID string                  `json:"parent_session_id,omitempty"`
-	Title           string                  `json:"title,omitempty"`
-	State           cc.RunState             `json:"state"`
-	Focus           string                  `json:"focus,omitempty"`
-	Tainted         bool                    `json:"tainted"`
-	Steps           []cc.RunStep            `json:"steps"`
-	Workers         []cc.WorkerSummary      `json:"workers"`
-	Verification    *cc.VerificationVerdict `json:"verification,omitempty"`
-	PendingAction   *cc.PendingAction       `json:"pending_action,omitempty"`
-	LastSeq         int64                   `json:"last_seq"`
-	TokensUsed      int64                   `json:"tokens_used"`
-	CostMicros      int64                   `json:"cost_micros"`
-	UpdatedAt       time.Time               `json:"updated_at"`
-}
-
-type ActivityCenterMessagePayload struct {
-	RunID      string    `json:"run_id"`
-	Seq        int64     `json:"seq"`
-	Sender     string    `json:"sender"`
-	SenderRole string    `json:"sender_role,omitempty"`
-	Recipients []string  `json:"recipients,omitempty"`
-	Body       string    `json:"body"`
-	Tainted    bool      `json:"tainted"`
-	CreatedAt  time.Time `json:"created_at"`
-}
-
-type ActivityStaffClarificationPayload struct {
-	TokenID         string    `json:"token_id"`
-	ChildID         string    `json:"child_id"`
-	ParentSessionID string    `json:"parent_session_id,omitempty"`
-	SpecialistID    string    `json:"specialist_id"`
-	SpecialistName  string    `json:"specialist_name"`
-	Question        string    `json:"question"`
-	ContextSummary  string    `json:"context_summary,omitempty"`
-	ExpiresAt       time.Time `json:"expires_at"`
-	State           string    `json:"state"`
-}
 
 type BroadcastDeliveredPayload struct {
 	ID               string    `json:"id"`
@@ -134,38 +59,6 @@ func NewActivityEmitter(hub *turn.SessionHub, coalesceWindow time.Duration) *Act
 	}
 }
 
-func isImmediateChildState(state string) bool {
-	switch strings.ToLower(strings.TrimSpace(state)) {
-	case "succeeded", "failed", "cancelled", "deadline_exceeded", "interrupted", "awaiting_clarification", "awaiting_approval":
-		return true
-	default:
-		return false
-	}
-}
-
-func (e *ActivityEmitter) PublishChildUpdated(ownerID string, payload *ActivityChildUpdatedPayload, immediate bool) {
-	if e == nil || e.hub == nil || payload == nil || strings.TrimSpace(ownerID) == "" || strings.TrimSpace(payload.ChildID) == "" {
-		return
-	}
-	cp := *payload
-	key := "child:" + cp.ChildID
-	e.publishCoalesced(ownerID, key, ActivityFrameChildUpdated, cp.ParentSessionID, cp.State, &cp, immediate || isImmediateChildState(cp.State))
-}
-
-func (e *ActivityEmitter) PublishCenterSnapshot(ownerID string, payload *ActivityCenterSnapshotPayload, immediate bool) {
-	if e == nil || e.hub == nil || payload == nil || strings.TrimSpace(ownerID) == "" || strings.TrimSpace(payload.RunID) == "" {
-		return
-	}
-	cp := *payload
-	key := "center:" + cp.RunID
-	urgent := immediate ||
-		cp.State.IsTerminal() ||
-		cp.State == cc.RunStateAwaitingClarification ||
-		cp.State == cc.RunStateAwaitingApproval ||
-		cp.PendingAction != nil
-	e.publishCoalesced(ownerID, key, ActivityFrameCenterSnapshot, cp.ParentSessionID, string(cp.State), &cp, urgent)
-}
-
 func isSettledTeamGroupState(state string) bool {
 	switch strings.ToLower(strings.TrimSpace(state)) {
 	case "done", "partial", "failed", "cancelled":
@@ -192,32 +85,6 @@ func isTerminalActivityState(state string) bool {
 	default:
 		return false
 	}
-}
-
-func (e *ActivityEmitter) PublishCenterMessage(ownerID string, payload *ActivityCenterMessagePayload) {
-	if e == nil || e.hub == nil || payload == nil || strings.TrimSpace(ownerID) == "" || strings.TrimSpace(payload.RunID) == "" {
-		return
-	}
-	e.mu.Lock()
-	closed := e.closed
-	e.mu.Unlock()
-	if closed {
-		return
-	}
-	e.publishNow(ownerID, ActivityFrameCenterMessage, "", payload)
-}
-
-func (e *ActivityEmitter) PublishStaffClarification(ownerID string, payload *ActivityStaffClarificationPayload) {
-	if e == nil || e.hub == nil || payload == nil || strings.TrimSpace(ownerID) == "" || strings.TrimSpace(payload.TokenID) == "" {
-		return
-	}
-	e.mu.Lock()
-	closed := e.closed
-	e.mu.Unlock()
-	if closed {
-		return
-	}
-	e.publishNow(ownerID, ActivityFrameStaffClarification, payload.ParentSessionID, payload)
 }
 
 func (e *ActivityEmitter) Close() {

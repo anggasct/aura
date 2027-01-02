@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	cc "github.com/anggasct/aura/internal/platform/commandcenter"
 	"github.com/anggasct/aura/internal/platform/delegation"
 	"github.com/anggasct/aura/internal/platform/durable"
 	"github.com/anggasct/aura/internal/platform/fault"
@@ -89,26 +88,24 @@ type ChatHandler interface {
 }
 
 type Options struct {
-	Keys                   KeyStore
-	Capabilities           CapabilityVerifier
-	Chat                   ChatHandler
-	Replies                RepliesHandler
-	DurableApprovals       DurableApprovalsHandler
-	ClarificationStore     durable.ClarificationStore
-	ClarificationResolver  durable.ClarificationResolver
-	CommandCenter          cc.ControlService
-	CommandCenterKeepalive time.Duration
-	Team                   TeamService
-	TeamKeepalive          time.Duration
-	MCP                    MCPHandler
-	A2A                    A2AHandler
-	A2ATokens              A2ATokenExchanger
-	HaltGate               halt.Gate
-	MaxBodyBytes           int64
-	RequestsPerMinute      int
-	MaxConcurrentPerKey    int
-	Now                    func() time.Time
-	Logger                 *slog.Logger
+	Keys                  KeyStore
+	Capabilities          CapabilityVerifier
+	Chat                  ChatHandler
+	Replies               RepliesHandler
+	DurableApprovals      DurableApprovalsHandler
+	ClarificationStore    durable.ClarificationStore
+	ClarificationResolver durable.ClarificationResolver
+	Team                  TeamService
+	TeamKeepalive         time.Duration
+	MCP                   MCPHandler
+	A2A                   A2AHandler
+	A2ATokens             A2ATokenExchanger
+	HaltGate              halt.Gate
+	MaxBodyBytes          int64
+	RequestsPerMinute     int
+	MaxConcurrentPerKey   int
+	Now                   func() time.Time
+	Logger                *slog.Logger
 }
 
 type route struct {
@@ -120,23 +117,21 @@ type route struct {
 }
 
 type Handler struct {
-	keys                   KeyStore
-	capabilities           CapabilityVerifier
-	routes                 map[string]route
-	durableApprovals       DurableApprovalsHandler
-	clarificationStore     durable.ClarificationStore
-	clarificationResolver  durable.ClarificationResolver
-	commandCenter          cc.ControlService
-	commandCenterKeepalive time.Duration
-	team                   TeamService
-	teamKeepalive          time.Duration
-	haltGate               halt.Gate
-	sseSlots               *slotTable
-	maxBodyBytes           int64
-	now                    func() time.Time
-	limiter                *rateLimiter
-	slots                  *slotTable
-	logger                 *slog.Logger
+	keys                  KeyStore
+	capabilities          CapabilityVerifier
+	routes                map[string]route
+	durableApprovals      DurableApprovalsHandler
+	clarificationStore    durable.ClarificationStore
+	clarificationResolver durable.ClarificationResolver
+	team                  TeamService
+	teamKeepalive         time.Duration
+	haltGate              halt.Gate
+	sseSlots              *slotTable
+	maxBodyBytes          int64
+	now                   func() time.Time
+	limiter               *rateLimiter
+	slots                 *slotTable
+	logger                *slog.Logger
 }
 
 func NewHandler(opts *Options) (*Handler, error) {
@@ -154,10 +149,6 @@ func NewHandler(opts *Options) (*Handler, error) {
 	case opts.Logger == nil:
 		return nil, fault.New(ErrorCodeInvalidArgument, "logger must not be nil")
 	}
-	ccKeepalive := opts.CommandCenterKeepalive
-	if ccKeepalive <= 0 {
-		ccKeepalive = defaultCommandCenterKeepalive
-	}
 	teamKeepalive := opts.TeamKeepalive
 	if teamKeepalive <= 0 {
 		teamKeepalive = defaultTeamKeepalive
@@ -167,22 +158,20 @@ func NewHandler(opts *Options) (*Handler, error) {
 		nowFn = time.Now
 	}
 	h := &Handler{
-		keys:                   opts.Keys,
-		capabilities:           opts.Capabilities,
-		routes:                 map[string]route{routeModels: {method: http.MethodGet, serve: serveModels}},
-		clarificationStore:     opts.ClarificationStore,
-		clarificationResolver:  opts.ClarificationResolver,
-		commandCenter:          opts.CommandCenter,
-		commandCenterKeepalive: ccKeepalive,
-		team:                   opts.Team,
-		teamKeepalive:          teamKeepalive,
-		haltGate:               opts.HaltGate,
-		sseSlots:               newSlotTable(maxSSEStreamsPerKey),
-		maxBodyBytes:           opts.MaxBodyBytes,
-		now:                    nowFn,
-		limiter:                newRateLimiter(opts.RequestsPerMinute),
-		slots:                  newSlotTable(opts.MaxConcurrentPerKey),
-		logger:                 opts.Logger,
+		keys:                  opts.Keys,
+		capabilities:          opts.Capabilities,
+		routes:                map[string]route{routeModels: {method: http.MethodGet, serve: serveModels}},
+		clarificationStore:    opts.ClarificationStore,
+		clarificationResolver: opts.ClarificationResolver,
+		team:                  opts.Team,
+		teamKeepalive:         teamKeepalive,
+		haltGate:              opts.HaltGate,
+		sseSlots:              newSlotTable(maxSSEStreamsPerKey),
+		maxBodyBytes:          opts.MaxBodyBytes,
+		now:                   nowFn,
+		limiter:               newRateLimiter(opts.RequestsPerMinute),
+		slots:                 newSlotTable(opts.MaxConcurrentPerKey),
+		logger:                opts.Logger,
 	}
 	if opts.Chat != nil {
 		chat := opts.Chat
@@ -247,11 +236,6 @@ func (h *Handler) matchRoute(path string) (route, bool) {
 	}
 	if target, ok := h.matchClarificationRoute(path); ok {
 		return target, true
-	}
-	if h.commandCenter != nil {
-		if target, ok := h.matchCommandCenterRoute(path); ok {
-			return target, true
-		}
 	}
 	if h.team != nil {
 		if target, ok := h.matchTeamRoute(path); ok {

@@ -14,7 +14,6 @@ import (
 	"github.com/anggasct/aura/internal/modules/broadcast"
 	"github.com/anggasct/aura/internal/modules/canvas"
 	"github.com/anggasct/aura/internal/modules/child"
-	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/constitution"
 	"github.com/anggasct/aura/internal/modules/desktop"
 	benchmark "github.com/anggasct/aura/internal/modules/eval/benchmark"
@@ -98,7 +97,7 @@ func Schemas() []sqlite.SchemaOwner {
 		limitation.Schema(),
 		shellexec.Schema(),
 		capabilityeval.Schema(),
-		commandcenter.Schema(),
+		retiredCommandCenterSchema(),
 		security.Schema(),
 		halt.Schema(),
 		proactive.Schema(),

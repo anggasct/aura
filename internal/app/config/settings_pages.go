@@ -732,7 +732,6 @@ var (
 		"bindings":         "feature:team",
 		"staff":            "feature:team",
 		"children":         "feature:team",
-		"command_center":   "feature:team",
 		"memory":           "feature:memory",
 		"profile":          "feature:memory",
 		"knowledge":        "feature:memory",

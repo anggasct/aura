@@ -1,16 +1,18 @@
-package commandcenter
+package app
 
 import "github.com/anggasct/aura/internal/platform/sqlite"
 
-const schemaVersion = 52
-const workerWorktreeVersion = 80
+// The schemas in this file belong to modules that no longer exist. Released steps
+// never change, so a database of any age still migrates; the last step of each
+// owner drops its tables.
 
-const workerWorktreeSQL = `
-ALTER TABLE command_run_worker ADD COLUMN workspace_root TEXT NOT NULL DEFAULT '';
-ALTER TABLE command_run_worker ADD COLUMN worktree_branch TEXT NOT NULL DEFAULT '';
-`
+const (
+	retiredCommandCenterVersion         = 52
+	retiredCommandCenterWorktreeVersion = 80
+	retiredCommandCenterDropVersion     = 195
+)
 
-const schemaSQL = `
+const retiredCommandCenterSQL = `
 CREATE TABLE command_run (
     id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE,
@@ -107,12 +109,26 @@ CREATE TABLE command_run_outbox (
 CREATE INDEX command_run_outbox_pending_idx ON command_run_outbox(delivered_at, attempts, created_at);
 `
 
-func Schema() sqlite.SchemaOwner {
+const retiredCommandCenterWorktreeSQL = `
+ALTER TABLE command_run_worker ADD COLUMN workspace_root TEXT NOT NULL DEFAULT '';
+ALTER TABLE command_run_worker ADD COLUMN worktree_branch TEXT NOT NULL DEFAULT '';
+`
+
+const retiredCommandCenterDropSQL = `
+DROP TABLE command_run_outbox;
+DROP TABLE command_run_message;
+DROP TABLE command_run_step;
+DROP TABLE command_run_worker;
+DROP TABLE command_run;
+`
+
+func retiredCommandCenterSchema() sqlite.SchemaOwner {
 	return sqlite.StaticSchema{
 		Name: "commandcenter",
 		Steps: []sqlite.Step{
-			{Version: schemaVersion, SQL: schemaSQL},
-			{Version: workerWorktreeVersion, SQL: workerWorktreeSQL},
+			{Version: retiredCommandCenterVersion, SQL: retiredCommandCenterSQL},
+			{Version: retiredCommandCenterWorktreeVersion, SQL: retiredCommandCenterWorktreeSQL},
+			{Version: retiredCommandCenterDropVersion, SQL: retiredCommandCenterDropSQL},
 		},
 	}
 }

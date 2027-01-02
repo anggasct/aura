@@ -165,7 +165,6 @@ type HandlerOptions struct {
 	CommandEffects        chatcommand.Effects
 	Skills                command.Skills
 	Operations            OperationProjection
-	Activity              ActivityService
 	Team                  TeamService
 	StaffClarifications   StaffClarificationService
 	Inbox                 InboxService
@@ -298,7 +297,6 @@ type Handler struct {
 	commandEffects        chatcommand.Effects
 	skills                command.Skills
 	operations            OperationProjection
-	activity              ActivityService
 	team                  TeamService
 	staffClarifications   StaffClarificationService
 	inbox                 InboxService
@@ -441,7 +439,6 @@ func NewHandler(opts *HandlerOptions) (*Handler, error) {
 		skills:                   opts.Skills,
 		operations:               opts.Operations,
 		async:                    newAsyncCommands(),
-		activity:                 opts.Activity,
 		team:                     opts.Team,
 		staffClarifications:      opts.StaffClarifications,
 		inbox:                    opts.Inbox,
@@ -1043,12 +1040,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.routeClarifications(w, r, dev, strings.TrimPrefix(path, "/v1/app/clarifications/"))
-		return
-	case strings.HasPrefix(path, "/v1/app/activity/"):
-		if !requireCap(w, dev, appdevice.CapabilityChat) {
-			return
-		}
-		h.routeActivity(w, r, dev, strings.TrimPrefix(path, "/v1/app/activity/"))
 		return
 	case path == "/v1/app/team/groups" && r.Method == http.MethodGet:
 		if !requireCap(w, dev, appdevice.CapabilityChat) {

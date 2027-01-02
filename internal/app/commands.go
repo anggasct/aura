@@ -34,7 +34,6 @@ import (
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
-	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/modules/constitution"
 	"github.com/anggasct/aura/internal/modules/desktop"
@@ -276,7 +275,6 @@ func operationCatalogs() []operation.Catalog {
 		browser.Catalog(),
 		canvas.Catalog(),
 		canvas.ViewsCatalog(),
-		commandcenter.Catalog(),
 		child.Catalog(),
 		configCatalog(),
 		constitution.Catalog(),
@@ -348,8 +346,6 @@ func operationGroupEnabled(cfg *appconfig.Config, group string) bool {
 	switch group {
 	case child.GroupName:
 		return cfg.Children != nil && cfg.Children.Enabled
-	case commandcenter.GroupName:
-		return cfg.CommandCenter != nil && cfg.CommandCenter.Enabled
 	case goals.GroupName:
 		return cfg.Goals.Enabled
 	case purchases.GroupName:
@@ -1105,37 +1101,7 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		return nil, err
 	}
 	childOperations := child.UnavailableOperations()
-	commandCenterOperations := commandcenter.UnavailableOperations()
 	staffOperations := staff.UnavailableOperations()
-	if operationGroupEnabled(cfg, commandcenter.GroupName) {
-		ccStore, err := commandcenter.NewSQLiteStore(a.db)
-		if err != nil {
-			return nil, err
-		}
-		cliChildStore, err := child.NewSQLiteStore(a.db)
-		if err != nil {
-			return nil, err
-		}
-		var cliChildCanceller child.Canceller
-		if a.runtime != nil {
-			cliChildCanceller, err = child.NewDurableCanceller(a.runtime)
-			if err != nil {
-				return nil, err
-			}
-		}
-		ccMgr, err := commandcenter.NewManager(&commandcenter.ManagerDeps{
-			Config:                 cfg.CommandCenter,
-			Store:                  ccStore,
-			Launcher:               &childCommandCenterLauncher{childStore: cliChildStore, canceller: cliChildCanceller},
-			ClarificationCanceller: newCommandCenterClarificationCanceller(a.db, a.runtime),
-			Vault:                  resolvedAllSecrets(cfg),
-			Logger:                 a.logger,
-		})
-		if err != nil {
-			return nil, err
-		}
-		commandCenterOperations = commandcenter.NewOperations(ccMgr)
-	}
 	if operationGroupEnabled(cfg, child.GroupName) {
 		childStore, err := child.NewSQLiteStore(a.db)
 		if err != nil {
@@ -1880,7 +1846,6 @@ func (a *App) commandOperations(ctx context.Context) (*operation.Registry, error
 		broadcastOperations.Bindings(),
 		canvasMod.Bindings(),
 		canvasMod.ViewsBindings(),
-		commandCenterOperations.Bindings(),
 		childOperations.Bindings(),
 		configBindings(cfg, a.result.Path, a.result.CapabilityReport),
 		constitutionMod.Bindings(),

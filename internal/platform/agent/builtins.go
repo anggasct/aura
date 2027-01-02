@@ -46,6 +46,11 @@ var builtins = []Definition{
 	},
 }
 
+// MainReadOnlyTools are the built-in tools of the default persona that only look.
+func MainReadOnlyTools() []string {
+	return []string{"read_file", "list_dir", "grep_search", "find_files", "web_fetch", "web_search"}
+}
+
 func IsBuiltinID(id string) bool {
 	_, ok := builtinByID(id)
 	return ok

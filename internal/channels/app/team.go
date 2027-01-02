@@ -118,12 +118,23 @@ type TeamGroupsResponse struct {
 	Groups      []TeamGroup `json:"groups"`
 }
 
+type TeamTraceEvent struct {
+	Sequence  uint64    `json:"sequence"`
+	Kind      string    `json:"kind"`
+	Phase     string    `json:"phase,omitempty"`
+	ToolName  string    `json:"tool_name,omitempty"`
+	IsError   bool      `json:"is_error,omitempty"`
+	Summary   string    `json:"summary"`
+	Untrusted bool      `json:"untrusted,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 type TeamTaskDetailResponse struct {
-	GroupID string               `json:"group_id"`
-	Task    TeamTask             `json:"task"`
-	Asked   string               `json:"asked"`
-	Output  string               `json:"output"`
-	Events  []ActivityTraceEvent `json:"events"`
+	GroupID string           `json:"group_id"`
+	Task    TeamTask         `json:"task"`
+	Asked   string           `json:"asked"`
+	Output  string           `json:"output"`
+	Events  []TeamTraceEvent `json:"events"`
 }
 
 type SessionTeamCounts struct {
@@ -276,7 +287,7 @@ func (h *Handler) handleGetTeamTask(w http.ResponseWriter, r *http.Request, dev 
 		return
 	}
 	if detail.Events == nil {
-		detail.Events = []ActivityTraceEvent{}
+		detail.Events = []TeamTraceEvent{}
 	}
 	writeJSON(w, http.StatusOK, detail)
 }
@@ -320,23 +331,10 @@ func (h *Handler) tryAnswerStaffClarification(ctx context.Context, dev *appdevic
 	if err != nil {
 		return clarificationView{}, true, err
 	}
-	if h.activityEmitter != nil {
-		h.activityEmitter.PublishStaffClarification(dev.OwnerID, &ActivityStaffClarificationPayload{
-			TokenID:         resolved.TokenID,
-			ChildID:         resolved.ChildID,
-			ParentSessionID: resolved.ParentSessionID,
-			SpecialistID:    resolved.SpecialistID,
-			SpecialistName:  resolved.SpecialistName,
-			Question:        resolved.Question,
-			ContextSummary:  resolved.ContextSummary,
-			ExpiresAt:       resolved.ExpiresAt,
-			State:           "answered",
-		})
-		if h.team != nil && strings.TrimSpace(resolved.ChildID) != "" {
-			if detail, ok, tErr := h.team.GetTaskDetail(ctx, dev.OwnerID, resolved.ChildID, 1); tErr == nil && ok {
-				if group, gOK, gErr := h.team.GetGroup(ctx, dev.OwnerID, detail.GroupID); gErr == nil && gOK {
-					h.activityEmitter.PublishTeamGroupUpdated(dev.OwnerID, &group, true)
-				}
+	if h.activityEmitter != nil && h.team != nil && strings.TrimSpace(resolved.ChildID) != "" {
+		if detail, ok, tErr := h.team.GetTaskDetail(ctx, dev.OwnerID, resolved.ChildID, 1); tErr == nil && ok {
+			if group, gOK, gErr := h.team.GetGroup(ctx, dev.OwnerID, detail.GroupID); gErr == nil && gOK {
+				h.activityEmitter.PublishTeamGroupUpdated(dev.OwnerID, &group, true)
 			}
 		}
 	}

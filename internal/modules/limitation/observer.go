@@ -177,67 +177,6 @@ func (m *Module) RecordDependencyQuarantine(ctx context.Context, kind, id, reaso
 	}
 }
 
-type VerifierFailureInput struct {
-	RunID       string
-	SessionID   string
-	AgentID     string
-	Round       int
-	ReasonCode  string
-	Tainted     bool
-	TaintSource string
-}
-
-func (m *Module) RecordVerifierFailure(ctx context.Context, in *VerifierFailureInput) {
-	if m == nil || m.store == nil || m.cfg == nil || !m.cfg.Enabled || in == nil {
-		return
-	}
-	if !m.isSessionLearnEnabled(ctx, in.SessionID) {
-		return
-	}
-	reason := sanitizeMetaString(in.ReasonCode, 64)
-	if reason == "" {
-		reason = "invalid_format"
-	}
-	runID := sanitizeMetaString(in.RunID, 128)
-	var idemKey string
-	if runID != "" {
-		idemKey = sanitizeMetaString(fmt.Sprintf("cc-verify-fail:%s:r%d", runID, in.Round), 256)
-	}
-	taintSource := ""
-	if in.Tainted {
-		taintSource = sanitizeMetaString(in.TaintSource, MaxTaintBytes)
-		if taintSource == "" {
-			taintSource = "command_center"
-		}
-	}
-	res, err := m.store.Record(ctx, &RecordInput{
-		Category:          CategoryToolFailure,
-		CapabilityGroup:   "center",
-		SignalKind:        SignalToolError,
-		SubjectKey:        sanitizeMetaString("cc_verify_proposal:"+reason, MaxSubjectKeyBytes),
-		Origin:            OriginObserved,
-		Status:            StatusOpen,
-		Severity:          SeverityMedium,
-		Summary:           sanitizeMetaString(fmt.Sprintf("Command center verifier failed closed (%s)", reason), MaxSummaryBytes),
-		OccurrenceTainted: in.Tainted,
-		OccurrenceTaint:   taintSource,
-		PrincipalClass:    principal.ClassOwner,
-		AgentID:           sanitizeMetaString(in.AgentID, 64),
-		SessionID:         in.SessionID,
-		ToolName:          "cc_verify_proposal",
-		ErrorCode:         reason,
-		IdempotencyKey:    idemKey,
-		MaxOccurrences:    m.cfg.MaxOccurrencesPerEntry,
-	})
-	if err != nil {
-		m.logger.WarnContext(ctx, "limitation verifier failure record failed", "component", "limitation", "reason_code", reason, "error", err)
-		return
-	}
-	if !res.Deduplicated {
-		m.telemetry.RecordLimitation(ctx, OriginObserved, CategoryToolFailure, res.Status, false)
-	}
-}
-
 type StaffCheckFailureInput struct {
 	GroupID     string
 	SessionID   string

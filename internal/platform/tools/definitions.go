@@ -386,7 +386,6 @@ func IsForbiddenChildCapability(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	switch lower {
 	case "spawn_child", "wait_children", "message_child",
-		"cc_start_run", "cc_spawn_worker", "cc_update_steps", "cc_verify_proposal", "cc_finish_run",
 		"plan_submit", "plan_step", "plan_begin", "plan_finish",
 		"ask_question", "todo_update", "handoff_to_owner":
 		return true

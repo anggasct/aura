@@ -69,6 +69,7 @@ type EffectiveConfig struct {
 	EnvVars        map[string]string
 	Provenance     map[string]FieldProvenance
 	BaseConfigPath string
+	Retired        []configcontrol.RetiredSetting
 }
 
 func LoadEffective(opts *EffectiveOptions) (*EffectiveConfig, error) {
@@ -102,7 +103,7 @@ func LoadEffective(opts *EffectiveOptions) (*EffectiveConfig, error) {
 		yamlMap = parsed
 		yamlLines = collectYAMLLineNumbers(yamlBytes)
 	}
-	configcontrol.StripDeprecatedConfigFields(yamlMap)
+	retired := configcontrol.StripDeprecatedConfigFields(yamlMap)
 	yamlPaths := collectLeafPaths(yamlMap)
 
 	configMode := ConfigModeUI
@@ -117,7 +118,10 @@ func LoadEffective(opts *EffectiveOptions) (*EffectiveConfig, error) {
 	if overlayMap == nil {
 		overlayMap = map[string]any{}
 	}
-	configcontrol.StripDeprecatedConfigFields(overlayMap)
+	overlayRetired := configcontrol.StripDeprecatedConfigFields(overlayMap)
+	if !opts.SafeMode {
+		retired = append(retired, overlayRetired...)
+	}
 
 	merged := cloneAnyMap(defaultMap)
 	switch {
@@ -307,6 +311,7 @@ func LoadEffective(opts *EffectiveOptions) (*EffectiveConfig, error) {
 		EnvVars:        envVars,
 		Provenance:     provenance,
 		BaseConfigPath: opts.BaseYAMLPath,
+		Retired:        retired,
 	}, nil
 }
 

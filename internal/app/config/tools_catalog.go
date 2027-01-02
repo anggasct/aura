@@ -8,7 +8,6 @@ import (
 	"github.com/anggasct/aura/internal/modules/clarify"
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codemode"
-	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/federation"
 	"github.com/anggasct/aura/internal/modules/fetch"
 	"github.com/anggasct/aura/internal/modules/filesystem"
@@ -49,7 +48,6 @@ func BuiltinToolDefinitions() []tools.Definition {
 	)
 	definitions = append(definitions, workflow.ToolDefinitions()...)
 	definitions = append(definitions, child.ToolDefinitions()...)
-	definitions = append(definitions, commandcenter.ToolDefinitions()...)
 	definitions = append(definitions, staff.ToolDefinitions()...)
 	definitions = append(definitions, plan.ToolDefinitions()...)
 	definitions = append(definitions, browser.ToolDefinitions()...)

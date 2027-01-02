@@ -8,6 +8,7 @@ import (
 	yamlv3 "gopkg.in/yaml.v3"
 
 	auraagent "github.com/anggasct/aura/internal/platform/agent"
+	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	"github.com/anggasct/aura/internal/platform/fault"
 )
@@ -24,6 +25,7 @@ type document struct {
 	data          []byte
 	root          *yamlv3.Node
 	explicitPaths map[string]bool
+	retired       []configcontrol.RetiredSetting
 }
 
 func parseDocument(data []byte) (*document, error) {

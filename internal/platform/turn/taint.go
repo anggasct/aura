@@ -30,7 +30,6 @@ const (
 	TaintSourceWorkflowInput      TaintSource = "workflow_input"
 	TaintSourceParentChild        TaintSource = "parent_child"
 	TaintSourceExecBackground     TaintSource = "exec_background"
-	TaintSourceCommandCenter      TaintSource = "command_center"
 	TaintSourceScheduleOrigin     TaintSource = "schedule_origin"
 	TaintSourceWebOnly            TaintSource = "web_only"
 	TaintSourceKnowledgeScope     TaintSource = "knowledge_scope"
@@ -64,6 +63,20 @@ const (
 
 const MaxTaintDetailBytes = 120
 
+// retiredTaintSources names stored sources whose feature no longer exists, with
+// the source that is treated the same way. A stored mark never loses its effect.
+var retiredTaintSources = map[TaintSource]TaintSource{
+	"command_center": TaintSourceParentChild,
+}
+
+// CurrentTaintSource returns the source that stands for a stored one.
+func CurrentTaintSource(source TaintSource) TaintSource {
+	if current, retired := retiredTaintSources[source]; retired {
+		return current
+	}
+	return source
+}
+
 type TaintMark struct {
 	Source     TaintSource
 	Detail     string
@@ -93,8 +106,6 @@ func (m TaintMark) label() string {
 		return "parent conversation"
 	case TaintSourceExecBackground:
 		return "a background exec job"
-	case TaintSourceCommandCenter:
-		return "a command center coordination message"
 	case TaintSourceScheduleOrigin:
 		return "a schedule created in a conversation with untrusted content"
 	case TaintSourceWebOnly:
@@ -110,7 +121,7 @@ func (m TaintMark) label() string {
 	case TaintSourceOtherPrincipal:
 		return "a message from someone else in this conversation"
 	case TaintSourceSession:
-		inner := TaintSource(m.Detail)
+		inner := CurrentTaintSource(TaintSource(m.Detail))
 		if inner == "" || inner == TaintSourceSession {
 			return "earlier in this conversation: content from outside your control"
 		}
@@ -211,7 +222,6 @@ func IsValidTaintSource(source TaintSource) bool {
 		TaintSourceWorkflowInput,
 		TaintSourceParentChild,
 		TaintSourceExecBackground,
-		TaintSourceCommandCenter,
 		TaintSourceScheduleOrigin,
 		TaintSourceWebOnly,
 		TaintSourceKnowledgeScope,
@@ -254,7 +264,6 @@ func IsRequestTaintSource(source TaintSource) bool {
 		TaintSourceWorkflowInput,
 		TaintSourceParentChild,
 		TaintSourceExecBackground,
-		TaintSourceCommandCenter,
 		TaintSourceScheduleOrigin,
 		TaintSourceWebOnly,
 		TaintSourceKnowledgeScope,
@@ -308,6 +317,7 @@ func DecodeTaintMark(raw json.RawMessage) (TaintMark, bool) {
 	if err := dec.Decode(&payload); err != nil {
 		return TaintMark{}, false
 	}
+	payload.Source = CurrentTaintSource(payload.Source)
 	if !IsValidTaintSource(payload.Source) {
 		return TaintMark{}, false
 	}

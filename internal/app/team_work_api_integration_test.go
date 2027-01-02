@@ -866,7 +866,7 @@ func TestTeamWorkAPIServiceBridgePushAndClarifications(t *testing.T) {
 	}
 
 	stubChan := &stubPresenceChannel{name: "telegram"}
-	pb := newCommandCenterPresenceBridge()
+	pb := newTeamPresenceBridge()
 	wrapped := pb.WrapChannels([]runtimechannelhost.ChannelPort{stubChan})
 	pb.AttachStaff(staffMod, childMod, registry, rig.notifier.vault)
 	presence, ok := wrapped[0].(runtimechannelhost.PresencePort)

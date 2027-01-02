@@ -8,7 +8,6 @@ import (
 	"github.com/anggasct/aura/internal/modules/canvas"
 	"github.com/anggasct/aura/internal/modules/child"
 	"github.com/anggasct/aura/internal/modules/codeexec"
-	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/desktop"
 	"github.com/anggasct/aura/internal/modules/devices"
 	capabilityeval "github.com/anggasct/aura/internal/modules/eval/capability"
@@ -62,7 +61,6 @@ func OperationDescriptors() map[string]operation.Descriptor {
 		browser.Catalog(),
 		canvas.Catalog(),
 		canvas.ViewsCatalog(),
-		commandcenter.Catalog(),
 		child.Catalog(),
 		delegation.Catalog(),
 		desktop.Catalog(),

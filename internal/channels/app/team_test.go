@@ -218,7 +218,7 @@ func TestTeamEndpointsPermissionsBoundsAndSessionCounts(t *testing.T) {
 				},
 				Asked:  "Inspect local notes",
 				Output: "Private local draft summary",
-				Events: []appchannel.ActivityTraceEvent{{
+				Events: []appchannel.TeamTraceEvent{{
 					Sequence:  1,
 					Kind:      "message",
 					Summary:   "Read local note",

@@ -23,6 +23,7 @@ const (
 	defaultTeamListLimit  = 20
 	teamEventQueueSize    = 64
 	defaultTeamKeepalive  = 15 * time.Second
+	maxSSEStreamsPerKey   = 4
 )
 
 type TeamGroupFilter struct {

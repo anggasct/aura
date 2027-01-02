@@ -76,7 +76,6 @@ import (
 	"github.com/anggasct/aura/internal/modules/codeexec"
 	"github.com/anggasct/aura/internal/modules/codeexec/interpreter"
 	"github.com/anggasct/aura/internal/modules/codemode"
-	"github.com/anggasct/aura/internal/modules/commandcenter"
 	"github.com/anggasct/aura/internal/modules/compaction"
 	"github.com/anggasct/aura/internal/modules/constitution"
 	"github.com/anggasct/aura/internal/modules/desktop"
@@ -128,7 +127,6 @@ import (
 	policyapproval "github.com/anggasct/aura/internal/platform/approval"
 	"github.com/anggasct/aura/internal/platform/capability"
 	"github.com/anggasct/aura/internal/platform/command"
-	cc "github.com/anggasct/aura/internal/platform/commandcenter"
 	"github.com/anggasct/aura/internal/platform/configcontrol"
 	"github.com/anggasct/aura/internal/platform/configkit"
 	platformdelegation "github.com/anggasct/aura/internal/platform/delegation"
@@ -269,7 +267,6 @@ func (b *build) buildModules(ctx context.Context) error {
 		b.buildLimitation,
 		b.buildServerWorkflows,
 		b.buildServerChildren,
-		b.buildServerCommandCenter,
 		b.buildServerStaff,
 		b.buildPersonaEval,
 		b.buildGoalsContext,
@@ -849,81 +846,6 @@ func (b *build) buildServerChildren(_ context.Context) error {
 	}
 	b.childMod = childMod
 	return b.registerModule("child", childMod)
-}
-
-func (b *build) buildServerCommandCenter(_ context.Context) error {
-	if !b.onServer() || !operationGroupEnabled(b.cfg, commandcenter.GroupName) {
-		return nil
-	}
-	runtime, err := b.durableRuntime()
-	if err != nil {
-		return err
-	}
-	var launcher commandcenter.WorkerLauncher
-	if b.childMod != nil {
-		svc, err := child.NewService(b.childMod.Registry())
-		if err != nil {
-			return err
-		}
-		durableLauncher, err := child.AdaptRuntime(runtime)
-		if err != nil {
-			return err
-		}
-		starter, err := child.NewStarter(svc, durableLauncher, nil)
-		if err != nil {
-			return err
-		}
-		canceller, err := child.NewDurableCanceller(runtime)
-		if err != nil {
-			return err
-		}
-		var extraChildTools []string
-		if operationGroupEnabled(b.cfg, staff.GroupName) {
-			extraChildTools = []string{staff.AskCoordinatorToolName}
-		}
-		var unconfinedFunc child.UnconfinedFunc
-		if b.securityPolicy != nil {
-			unconfinedFunc = b.securityPolicy.UnconfinedFor
-		}
-		launcher = &childCommandCenterLauncher{
-			childMod:        b.childMod,
-			childStore:      b.childMod.Store(),
-			starter:         starter,
-			canceller:       canceller,
-			taintReader:     turnstore.NewTaintReader(b.db),
-			vault:           b.sharedSecretVault(),
-			extraChildTools: extraChildTools,
-			cfg:             b.cfg.Children,
-			worktrees:       b.childWorktreeManager(),
-			unconfined:      unconfinedFunc,
-		}
-	}
-	var activeCaps []string
-	if b.result != nil {
-		activeCaps = b.result.CapabilityReport.Active()
-	}
-	var observer commandcenter.VerificationObserver
-	if b.limitationMod != nil {
-		observer = commandCenterVerificationObserver{limitation: b.limitationMod}
-	}
-	mod, err := commandcenter.New(&commandcenter.ModuleDeps{
-		Config:                 b.cfg.CommandCenter,
-		DB:                     b.db,
-		Launcher:               launcher,
-		Wakeups:                &commandCenterWakeupAdmitter{build: b},
-		ClarificationCanceller: newCommandCenterClarificationCanceller(b.db, runtime),
-		LiveChecker:            newCommandCenterLiveChecker(b.db),
-		Inspector:              commandCenterToolInspector{broker: b.broker, activeCapabilities: activeCaps},
-		Observer:               observer,
-		AgentTools:             childAgentToolResolver{registry: b.registry, broker: b.broker},
-		Vault:                  b.sharedSecretVault(),
-		Logger:                 b.logger,
-	})
-	if err != nil {
-		return err
-	}
-	b.commandCenterMod = mod
-	return b.registerModule("commandcenter", mod)
 }
 
 func (b *build) buildServerStaff(_ context.Context) error {
@@ -1690,7 +1612,7 @@ func (b *staffDelegationBackend) Spawn(ctx context.Context, req *staff.SpawnDele
 	childID := strings.TrimSpace(req.ChildID)
 	if childID == "" {
 		var err error
-		childID, err = newCommandCenterChildID()
+		childID, err = newDelegationChildID()
 		if err != nil {
 			return staff.SpawnedDelegation{}, staff.Wrapf(staff.ErrorCodeUnavailable, err, "generate delegation child id")
 		}
@@ -2078,194 +2000,6 @@ func (b *staffDelegationBackend) WaitMessage(ctx context.Context, outcome *staff
 	return b.toDelegationRecord(ctx, &run), timedOut, nil
 }
 
-type commandCenterLiveChecker struct {
-	db             *sql.DB
-	clarifications *durablesqlite.ClarificationStore
-	approvals      *durablesqlite.ApprovalCardStore
-}
-
-func newCommandCenterLiveChecker(db *sql.DB) commandcenter.LiveTurnChecker {
-	if db == nil {
-		return nil
-	}
-	return &commandCenterLiveChecker{
-		db:             db,
-		clarifications: durablesqlite.NewClarificationStore(db),
-		approvals:      durablesqlite.NewApprovalCardStore(db),
-	}
-}
-
-func (c *commandCenterLiveChecker) IsTurnLive(ctx context.Context, _, turnID string) bool {
-	if c == nil || c.db == nil || strings.TrimSpace(turnID) == "" {
-		return false
-	}
-	running, err := durablesqlite.RunningKeys(ctx, c.db, []string{strings.TrimSpace(turnID)})
-	if err != nil {
-		return false
-	}
-	return running[strings.TrimSpace(turnID)]
-}
-
-func (c *commandCenterLiveChecker) IsWaitActive(ctx context.Context, kind, actionID string) bool {
-	if c == nil || strings.TrimSpace(actionID) == "" {
-		return false
-	}
-	now := time.Now().UTC()
-	id := strings.TrimSpace(actionID)
-	switch strings.TrimSpace(kind) {
-	case "clarification":
-		if c.clarifications == nil {
-			return false
-		}
-		rec, ok, err := c.clarifications.GetByClarificationID(ctx, id)
-		if err != nil || !ok {
-			rec, ok, err = c.clarifications.GetByToken(ctx, id)
-		}
-		if err != nil || !ok || rec == nil {
-			return false
-		}
-		if rec.State != durable.ClarificationStateOpening && rec.State != durable.ClarificationStatePending {
-			return false
-		}
-		return rec.ExpiresAt.IsZero() || rec.ExpiresAt.After(now)
-	case "approval":
-		if c.approvals == nil {
-			return false
-		}
-		card, ok, err := c.approvals.GetCardByApprovalID(ctx, id)
-		if err != nil || !ok {
-			card, ok, err = c.approvals.GetCardByToken(ctx, id)
-		}
-		if err != nil || !ok || card == nil {
-			return false
-		}
-		if card.State != durable.ApprovalCardStateOpening && card.State != durable.ApprovalCardStatePending {
-			return false
-		}
-		return card.ExpiresAt.IsZero() || card.ExpiresAt.After(now)
-	default:
-		return false
-	}
-}
-
-type commandCenterClarificationCanceller struct {
-	store    *durablesqlite.ClarificationStore
-	resolver *durablesqlite.ClarificationResolver
-}
-
-func newCommandCenterClarificationCanceller(db *sql.DB, rt durable.Runtime) commandcenter.ClarificationCanceller {
-	if db == nil {
-		return nil
-	}
-	c := &commandCenterClarificationCanceller{
-		store: durablesqlite.NewClarificationStore(db),
-	}
-	if rt != nil {
-		c.resolver = durablesqlite.NewClarificationResolver(db, rt, nil, nil, nil)
-	}
-	return c
-}
-
-func (c *commandCenterClarificationCanceller) Cancel(ctx context.Context, clarificationID string) error {
-	if c == nil || c.store == nil {
-		return errors.New("command center clarification canceller is not initialized")
-	}
-	if strings.TrimSpace(clarificationID) == "" {
-		return nil
-	}
-	id := strings.TrimSpace(clarificationID)
-	rec, ok, err := c.store.GetByClarificationID(ctx, id)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		rec, ok, err = c.store.GetByToken(ctx, id)
-		if err != nil || !ok || rec == nil {
-			return err
-		}
-	}
-	if durable.IsTerminalClarificationState(rec.State) {
-		return nil
-	}
-	if c.resolver != nil {
-		_, err = c.resolver.ResolveComplete(ctx, &durable.ResolveClarificationRequest{
-			TokenID:    rec.TokenID,
-			Status:     durable.ClarificationStateCancelled,
-			ResolvedBy: principal.OwnerID,
-		})
-		return err
-	}
-	_, _, err = c.store.TransitionTerminal(ctx, rec.TokenID, durable.ClarificationStateCancelled, principal.OwnerID, time.Now().UTC())
-	return err
-}
-
-type commandCenterToolInspector struct {
-	broker             *toolbroker.Broker
-	activeCapabilities []string
-}
-
-func (i commandCenterToolInspector) ReadOnlyTools(names []string) []string {
-	if i.broker == nil {
-		return nil
-	}
-	return commandcenter.FilterReadOnlyDefinitions(i.broker.Definitions(), names, i.activeCapabilities)
-}
-
-type commandCenterVerificationObserver struct {
-	limitation *limitation.Module
-}
-
-func (o commandCenterVerificationObserver) ObserveVerificationFailure(ctx context.Context, event *commandcenter.VerificationFailureEvent) {
-	if o.limitation == nil || event == nil {
-		return
-	}
-	o.limitation.RecordVerifierFailure(ctx, &limitation.VerifierFailureInput{
-		RunID:       event.RunID,
-		SessionID:   event.SessionID,
-		AgentID:     event.AgentID,
-		Round:       event.Round,
-		ReasonCode:  string(event.ReasonCode),
-		Tainted:     event.Tainted,
-		TaintSource: event.TaintSource,
-	})
-}
-
-type commandCenterWakeupAdmitter struct {
-	build *build
-}
-
-func (a *commandCenterWakeupAdmitter) AdmitCommandCenterWakeup(ctx context.Context, req *commandcenter.WakeupRequest) error {
-	if a == nil || a.build == nil || a.build.engine == nil || req == nil {
-		return commandcenter.Errorf(commandcenter.ErrorCodeUnavailable, "command center wakeup admitter is not configured")
-	}
-	ownerID := principal.OwnerID
-	if a.build.sessions != nil && strings.TrimSpace(req.SessionID) != "" {
-		if sess, err := a.build.sessions.Get(ctx, strings.TrimSpace(req.SessionID)); err == nil && strings.TrimSpace(sess.OwnerID) != "" {
-			ownerID = strings.TrimSpace(sess.OwnerID)
-		}
-	}
-	turnReq := &turn.TurnRequest{
-		SessionID:        req.SessionID,
-		PrincipalID:      ownerID,
-		PrincipalClass:   principal.ClassOwner,
-		Origin:           req.Origin,
-		Parts:            []runtimeingress.InputPart{{Text: req.Body}},
-		ReplyContext:     json.RawMessage(req.ReplyContextJSON),
-		IdempotencyKey:   req.IdempotencyKey,
-		AgentID:          req.AgentID,
-		WakeupDepth:      req.WakeupDepth,
-		InputTainted:     req.InputTainted,
-		InputTaintSource: req.InputTaintSource,
-	}
-	_, err := a.build.engine.Admit(ctx, turnReq)
-	return err
-}
-
-const (
-	defaultCommandCenterWorkerTokens = 32000
-	defaultCommandCenterWorkerTools  = 16
-)
-
 func (b *build) childWorktreeManager() *child.WorktreeManager {
 	if b == nil || b.cfg == nil {
 		return nil
@@ -2279,33 +2013,7 @@ func (b *build) childWorktreeManager() *child.WorktreeManager {
 	}
 }
 
-type childCommandCenterLauncher struct {
-	childMod        *child.Module
-	childStore      *child.SQLiteStore
-	starter         *child.Starter
-	canceller       child.Canceller
-	taintReader     turnstore.TaintReader
-	vault           *secret.Vault
-	extraChildTools []string
-	cfg             *child.Config
-	worktrees       *child.WorktreeManager
-	unconfined      child.UnconfinedFunc
-}
-
-func (l *childCommandCenterLauncher) store() *child.SQLiteStore {
-	if l == nil {
-		return nil
-	}
-	if l.childStore != nil {
-		return l.childStore
-	}
-	if l.childMod != nil {
-		return l.childMod.Store()
-	}
-	return nil
-}
-
-func newCommandCenterChildID() (string, error) {
+func newDelegationChildID() (string, error) {
 	var raw [8]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", err
@@ -2320,236 +2028,6 @@ func appendUniqueGrant(grants []child.Grant, capName string) []child.Grant {
 		}
 	}
 	return append(grants, child.Grant{Capability: capName})
-}
-
-func (l *childCommandCenterLauncher) SpawnWorker(ctx context.Context, req *commandcenter.WorkerSpawnRequest) (commandcenter.WorkerSpawnResult, error) {
-	if l == nil || l.starter == nil || req == nil {
-		return commandcenter.WorkerSpawnResult{}, commandcenter.Errorf(commandcenter.ErrorCodeUnavailable, "child worker launcher is unavailable")
-	}
-	if l.cfg == nil || !l.cfg.Enabled {
-		return commandcenter.WorkerSpawnResult{}, commandcenter.Errorf(commandcenter.ErrorCodeUnavailable, "child workers are disabled")
-	}
-	childID, err := newCommandCenterChildID()
-	if err != nil {
-		return commandcenter.WorkerSpawnResult{}, commandcenter.Wrapf(commandcenter.ErrorCodeUnavailable, err, "generate child worker id")
-	}
-	parentGrants := make([]child.Grant, 0, len(req.ParentCapabilities)+2)
-	for _, capName := range req.ParentCapabilities {
-		parentGrants = appendUniqueGrant(parentGrants, capName)
-	}
-	requestedGrants := make([]child.Grant, 0, len(req.RequestedCapabilities)+2)
-	for _, capName := range req.RequestedCapabilities {
-		requestedGrants = appendUniqueGrant(requestedGrants, capName)
-	}
-	if req.Role == cc.WorkerRoleSpecialist {
-		for _, boardTool := range []string{commandcenter.PostMessageToolName, commandcenter.ReadBoardToolName} {
-			parentGrants = appendUniqueGrant(parentGrants, boardTool)
-			requestedGrants = appendUniqueGrant(requestedGrants, boardTool)
-		}
-		for _, extraTool := range l.extraChildTools {
-			if trimmed := strings.TrimSpace(extraTool); trimmed != "" {
-				parentGrants = appendUniqueGrant(parentGrants, trimmed)
-				requestedGrants = appendUniqueGrant(requestedGrants, trimmed)
-			}
-		}
-	}
-	timeout := req.Timeout
-	if timeout <= 0 {
-		timeout = time.Duration(l.cfg.DefaultTimeout)
-	}
-	if maxTimeout := time.Duration(l.cfg.MaxTimeout); maxTimeout > 0 && timeout > maxTimeout {
-		timeout = maxTimeout
-	}
-	budgetTokens := req.BudgetTokens
-	if budgetTokens <= 0 {
-		budgetTokens = defaultCommandCenterWorkerTokens
-	}
-	budgetTools := req.BudgetTools
-	if budgetTools <= 0 {
-		budgetTools = defaultCommandCenterWorkerTools
-	}
-	parentTurnID := strings.TrimSpace(req.ParentTurnID)
-	parentInvocation := strings.TrimSpace(req.ParentInvocation)
-	if parentInvocation == "" {
-		parentInvocation = cmp.Or(parentTurnID, strings.TrimSpace(req.IdempotencyKey), childID)
-	}
-	if parentTurnID == "" {
-		parentTurnID = parentInvocation
-	}
-	idemKey := strings.TrimSpace(req.IdempotencyKey)
-	if idemKey == "" {
-		idemKey = childID
-	}
-	ownerID := strings.TrimSpace(req.OwnerID)
-	if ownerID == "" {
-		ownerID = principal.OwnerID
-	}
-	var wtInfo workspace.WorktreeInfo
-	if strings.TrimSpace(req.WorkspaceMode) == child.WorkspaceModeWorktree {
-		if l.worktrees == nil || !l.worktrees.Enabled() {
-			return commandcenter.WorkerSpawnResult{}, commandcenter.Errorf(commandcenter.ErrorCodeUnavailable, "worktree isolation is unavailable")
-		}
-		unconfined := l.unconfined != nil && security.OwnerEligible(req.PrincipalClass, req.ParentOrigin) && l.unconfined(ctx, req.PrincipalClass, req.ParentOrigin)
-		var wtErr error
-		wtInfo, wtErr = l.worktrees.Provision(ctx, childID, child.WorktreeRequest{
-			WorkspaceMode: req.WorkspaceMode,
-			RepoPath:      req.RepoPath,
-			BaseRef:       req.BaseRef,
-			Unconfined:    unconfined,
-		})
-		if wtErr != nil {
-			return commandcenter.WorkerSpawnResult{}, commandcenter.Errorf(commandcenter.ErrorCodeInvalidArgument, "%v", wtErr)
-		}
-	}
-	spec := &child.Spec{
-		ID:                       childID,
-		ChildSessionID:           "child:" + childID,
-		IdempotencyKey:           idemKey,
-		ParentSessionID:          req.ParentSessionID,
-		ParentTurnID:             parentTurnID,
-		ParentInvocation:         parentInvocation,
-		OwnerID:                  ownerID,
-		ParentGrants:             parentGrants,
-		RequestedGrants:          requestedGrants,
-		Task:                     req.Task,
-		AgentID:                  req.TargetAgentID,
-		Background:               req.Background,
-		SuppressCompletionWakeup: req.SuppressCompletionWakeup,
-		ParentOrigin:             string(req.ParentOrigin),
-		ParentReplyContextJSON:   req.ParentReplyContextJSON,
-		ParentWakeupDepth:        req.ParentWakeupDepth,
-		ParentTainted:            req.ParentTainted,
-		ParentTaintSource:        req.ParentTaintSource,
-		ParentAgentID:            req.ParentAgentID,
-		TaskSummary:              child.SummarizeTask(req.Task, l.vault),
-		WorkspaceRoot:            wtInfo.Path,
-		WorktreeBranch:           wtInfo.Branch,
-		WorktreeRepo:             wtInfo.RepoRoot,
-		WorktreeBaseCommit:       wtInfo.BaseCommit,
-		Budget: child.Budget{
-			MaxTokens: budgetTokens,
-			MaxCost:   req.BudgetCostMicros,
-			MaxTools:  budgetTools,
-			Timeout:   timeout,
-		},
-	}
-	spawn, created, err := l.starter.StartChild(ctx, spec, time.Now().UTC())
-	if err != nil {
-		if wtInfo.Path != "" {
-			_ = workspace.RemoveWorktree(context.WithoutCancel(ctx), wtInfo.RepoRoot, wtInfo.Path, wtInfo.Branch, true)
-		}
-		return commandcenter.WorkerSpawnResult{}, err
-	}
-	if !created && wtInfo.Path != "" {
-		_ = workspace.RemoveWorktree(context.WithoutCancel(ctx), wtInfo.RepoRoot, wtInfo.Path, wtInfo.Branch, true)
-	}
-	return commandcenter.WorkerSpawnResult{
-		ChildID:        spawn.ID,
-		ChildSessionID: spawn.SessionID,
-		AgentID:        spawn.AgentID,
-		State:          child.StatusQueued,
-		WorkspaceRoot:  spawn.WorkspaceRoot,
-		WorktreeBranch: spawn.WorktreeBranch,
-	}, nil
-}
-
-func (l *childCommandCenterLauncher) MessageWorker(ctx context.Context, childID, idempotencyKey, body string, interrupt, tainted bool, taintSource string) error {
-	st := l.store()
-	if l == nil || l.childMod == nil || l.childMod.Messages() == nil || st == nil {
-		return commandcenter.Errorf(commandcenter.ErrorCodeUnavailable, "child message service is unavailable")
-	}
-	run, found, err := st.GetRun(ctx, childID)
-	if err != nil {
-		return err
-	}
-	if !found {
-		return commandcenter.Errorf(commandcenter.ErrorCodeWorkerNotBound, "child worker %q not found", childID)
-	}
-	_, err = l.childMod.Messages().Send(ctx, &child.MessageRequest{
-		ChildID:           childID,
-		ParentSessionID:   run.ParentSessionID,
-		IdempotencyKey:    idempotencyKey,
-		Body:              body,
-		Interrupt:         interrupt,
-		Background:        true,
-		ParentTainted:     tainted,
-		ParentTaintSource: taintSource,
-	})
-	return err
-}
-
-func (l *childCommandCenterLauncher) CancelWorker(ctx context.Context, childID string) (string, error) {
-	st := l.store()
-	if st == nil {
-		return "", commandcenter.Errorf(commandcenter.ErrorCodeUnavailable, "child store is unavailable")
-	}
-	run, found, err := st.GetRun(ctx, childID)
-	if err != nil || !found {
-		return "", err
-	}
-	if l.canceller != nil && run.DurableKey != "" {
-		if err := l.canceller.CancelRun(ctx, run.DurableKey); err != nil && !errors.Is(err, durable.ErrUnknownRun) {
-			return "", err
-		}
-	}
-	if err := st.SetState(ctx, childID, child.StatusCancelled, time.Now().UTC()); err != nil {
-		return "", err
-	}
-	if l.worktrees != nil {
-		_ = l.worktrees.CleanupAfterCancel(ctx, &run)
-	}
-	return child.StatusCancelled, nil
-}
-
-func (l *childCommandCenterLauncher) CleanupWorkerWorktree(ctx context.Context, childID string) error {
-	st := l.store()
-	if st == nil || l.worktrees == nil {
-		return nil
-	}
-	run, found, err := st.GetRun(ctx, childID)
-	if err != nil || !found {
-		return err
-	}
-	return l.worktrees.CleanupAfterFinish(ctx, &run)
-}
-
-func (l *childCommandCenterLauncher) GetWorker(ctx context.Context, childID string) (commandcenter.WorkerStateView, bool, error) {
-	st := l.store()
-	if st == nil {
-		return commandcenter.WorkerStateView{}, false, nil
-	}
-	run, found, err := st.GetRun(ctx, childID)
-	if err != nil || !found {
-		return commandcenter.WorkerStateView{}, found, err
-	}
-	tainted := run.ParentTainted
-	if !tainted && l.taintReader != nil && run.ChildSessionID != "" {
-		_, hasTaint, tErr := l.taintReader.SessionTaint(ctx, run.ChildSessionID, "", "")
-		if tErr != nil || hasTaint {
-			tainted = true
-		}
-	}
-	return commandcenter.WorkerStateView{
-		ChildID:        run.ID,
-		ChildSessionID: run.ChildSessionID,
-		State:          run.State,
-		Generation:     max(run.Generation, 1),
-		Tainted:        tainted,
-		TokensUsed:     run.TokensUsed,
-		CostMicros:     run.CostMicros,
-		ResultOutput:   run.ResultOutput,
-		ErrorCode:      run.ErrorCode,
-		ErrorMessage:   run.ErrorMessage,
-		FailedTool:     run.FailedTool,
-		CompletedAt:    run.CompletedAt,
-	}, true, nil
-}
-
-func (l *childCommandCenterLauncher) SubscribeSettlements(fn func(childID string)) func() {
-	if l == nil || l.childMod == nil || l.childMod.Bus() == nil {
-		return func() {}
-	}
-	return l.childMod.Bus().SubscribeAll(fn)
 }
 
 type childAgentToolResolver struct {
@@ -7706,8 +7184,6 @@ func describeBuiltinCatalogTool(name, fallbackDesc string) (label, description, 
 	switch {
 	case strings.HasPrefix(name, "browser_"):
 		return humanizeToolSlug(name), cmp.Or(strings.TrimSpace(fallbackDesc), "Interact with web pages inside an isolated headless browser."), "browser", "Browser Automation"
-	case strings.HasPrefix(name, "cc_"):
-		return humanizeToolSlug(name), cmp.Or(strings.TrimSpace(fallbackDesc), "Coordinate multi-agent Command Center runs."), "orchestration", "Workflows & Multi-Agent"
 	case strings.HasPrefix(name, "spawn_child"), strings.HasPrefix(name, "wait_children"), strings.HasPrefix(name, "message_child"), strings.HasPrefix(name, "staff_"):
 		return humanizeToolSlug(name), cmp.Or(strings.TrimSpace(fallbackDesc), "Delegate or coordinate tasks with specialist personas."), "orchestration", "Workflows & Multi-Agent"
 	case strings.HasPrefix(name, "artifact_"):
@@ -8881,7 +8357,6 @@ func buildAppChannel(
 	nodesSvc *nodes.Service,
 	purchasesSvc *purchases.Service,
 	desktopSvc *desktop.Service,
-	activitySvc appchannel.ActivityService,
 	teamSvc appchannel.TeamService,
 	staffClarifications appchannel.StaffClarificationService,
 	activityEmitter *appchannel.ActivityEmitter,
@@ -9186,7 +8661,6 @@ func buildAppChannel(
 			CommandEffects:      commands.effects,
 			Skills:              commands.skills,
 			Operations:          commands.operations,
-			Activity:            activitySvc,
 			Team:                teamSvc,
 			StaffClarifications: staffClarifications,
 			Inbox:               inboxSvc,
@@ -16102,20 +15576,20 @@ type activePresence struct {
 	startedAt time.Time
 }
 
-type commandCenterPresenceBridge struct {
+type teamPresenceBridge struct {
 	mu        sync.RWMutex
 	bySession map[string]*activePresence
 	byTurn    map[string]string
 }
 
-func newCommandCenterPresenceBridge() *commandCenterPresenceBridge {
-	return &commandCenterPresenceBridge{
+func newTeamPresenceBridge() *teamPresenceBridge {
+	return &teamPresenceBridge{
 		bySession: make(map[string]*activePresence),
 		byTurn:    make(map[string]string),
 	}
 }
 
-func (b *commandCenterPresenceBridge) WrapChannels(ports []runtimechannelhost.ChannelPort) []runtimechannelhost.ChannelPort {
+func (b *teamPresenceBridge) WrapChannels(ports []runtimechannelhost.ChannelPort) []runtimechannelhost.ChannelPort {
 	if b == nil || len(ports) == 0 {
 		return ports
 	}
@@ -16135,7 +15609,7 @@ func (b *commandCenterPresenceBridge) WrapChannels(ports []runtimechannelhost.Ch
 	return wrapped
 }
 
-func (b *commandCenterPresenceBridge) recordStart(req *runtimechannelhost.DeliveryRequest, port runtimechannelhost.PresencePort) {
+func (b *teamPresenceBridge) recordStart(req *runtimechannelhost.DeliveryRequest, port runtimechannelhost.PresencePort) {
 	if b == nil || req == nil || port == nil {
 		return
 	}
@@ -16182,7 +15656,7 @@ func (b *commandCenterPresenceBridge) recordStart(req *runtimechannelhost.Delive
 	}
 }
 
-func (b *commandCenterPresenceBridge) recordEnd(turnID string) {
+func (b *teamPresenceBridge) recordEnd(turnID string) {
 	if b == nil {
 		return
 	}
@@ -16207,66 +15681,7 @@ func (b *commandCenterPresenceBridge) recordEnd(turnID string) {
 	}
 }
 
-func (b *commandCenterPresenceBridge) OnSnapshot(ctx context.Context, snap *cc.CommandCenterSnapshot) {
-	if b == nil || snap == nil || strings.TrimSpace(snap.SessionID) == "" {
-		return
-	}
-	b.mu.RLock()
-	active, ok := b.bySession[snap.SessionID]
-	b.mu.RUnlock()
-	if !ok || active == nil || active.port == nil || active.req == nil {
-		return
-	}
-	checklist := checklistUpdateFromSnapshot(snap)
-	active.mu.Lock()
-	defer active.mu.Unlock()
-	if active.ended {
-		return
-	}
-	_ = active.port.PresenceUpdated(ctx, active.req, runtimechannelhost.PresenceUpdate{
-		Checklist: checklist,
-	})
-}
-
-func (b *commandCenterPresenceBridge) OnBoardMessage(context.Context, *cc.BoardMessage) {}
-
-func checklistUpdateFromSnapshot(snap *cc.CommandCenterSnapshot) *runtimechannelhost.ChecklistUpdate {
-	steps := make([]runtimechannelhost.ChecklistStep, 0, len(snap.Steps))
-	for i := range snap.Steps {
-		s := &snap.Steps[i]
-		steps = append(steps, runtimechannelhost.ChecklistStep{
-			Title:       s.Title,
-			Status:      string(s.Status),
-			OwnerWorker: s.OwnerWorker,
-		})
-	}
-	activeWorkers := 0
-	for i := range snap.Workers {
-		switch snap.Workers[i].State {
-		case "queued", "running":
-			activeWorkers++
-		}
-	}
-	verification := ""
-	if snap.Verification != nil {
-		verification = string(snap.Verification.Status)
-	}
-	pendingAction := ""
-	if snap.PendingAction != nil {
-		pendingAction = strings.TrimSpace(snap.PendingAction.Kind + ": " + snap.PendingAction.Summary)
-	}
-	return &runtimechannelhost.ChecklistUpdate{
-		Title:         snap.Title,
-		Focus:         snap.Focus,
-		State:         string(snap.State),
-		Steps:         steps,
-		ActiveWorkers: activeWorkers,
-		Verification:  verification,
-		PendingAction: pendingAction,
-	}
-}
-
-func (b *commandCenterPresenceBridge) AttachStaff(staffMod *staff.Module, childMod *child.Module, registry *auraagent.Registry, vault *secret.Vault) func() {
+func (b *teamPresenceBridge) AttachStaff(staffMod *staff.Module, childMod *child.Module, registry *auraagent.Registry, vault *secret.Vault) func() {
 	if b == nil || staffMod == nil || staffMod.GroupBus() == nil || staffMod.Store() == nil {
 		return func() {}
 	}
@@ -16422,7 +15837,7 @@ func checklistUpdateFromStaffGroup(
 type bridgedPresenceChannel struct {
 	runtimechannelhost.ChannelPort
 	presence runtimechannelhost.PresencePort
-	bridge   *commandCenterPresenceBridge
+	bridge   *teamPresenceBridge
 }
 
 func (c *bridgedPresenceChannel) Start(ctx context.Context, sink runtimeingress.IngressSink) error {
@@ -23213,79 +22628,15 @@ func (s *smarthomeProactiveSource) Observe(ctx context.Context, since time.Time)
 	return out, nil
 }
 
-const (
-	activityTerminalWindow   = 24 * time.Hour
-	maxActivityTraceTextByte = 1024
-)
+const maxTraceTextBytes = 1024
 
-type appActivityService struct {
-	db        *sql.DB
-	sessions  turnstore.SessionService
-	turnStore *turnstore.TurnStore
-	childMod  *child.Module
-	staffMod  *staff.Module
-	centerMod *commandcenter.Module
-	registry  *auraagent.Registry
-	vault     *secret.Vault
-	clock     func() time.Time
+// traceSummarizer turns a worker's stored events into the short, redacted lines
+// the owner reads on a Team task.
+type traceSummarizer struct {
+	vault *secret.Vault
 }
 
-func newAppActivityService(
-	db *sql.DB,
-	childMod *child.Module,
-	staffMod *staff.Module,
-	centerMod *commandcenter.Module,
-	registry *auraagent.Registry,
-	vault *secret.Vault,
-	clock func() time.Time,
-) *appActivityService {
-	if clock == nil {
-		clock = func() time.Time { return time.Now().UTC() }
-	}
-	var sessions turnstore.SessionService
-	var ts *turnstore.TurnStore
-	if db != nil {
-		sessions = turnstore.NewSessionService(db)
-		ts = turnstore.NewTurnStore(db)
-	}
-	return &appActivityService{
-		db:        db,
-		sessions:  sessions,
-		turnStore: ts,
-		childMod:  childMod,
-		staffMod:  staffMod,
-		centerMod: centerMod,
-		registry:  registry,
-		vault:     vault,
-		clock:     clock,
-	}
-}
-
-func (s *appActivityService) sessionOwner(ctx context.Context, sessionID string) string {
-	if s == nil || s.sessions == nil || strings.TrimSpace(sessionID) == "" {
-		return ""
-	}
-	sess, err := s.sessions.Get(ctx, strings.TrimSpace(sessionID))
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(sess.OwnerID)
-}
-
-func (s *appActivityService) agentDisplayName(agentID string) string {
-	id := strings.TrimSpace(agentID)
-	if id == "" {
-		return ""
-	}
-	if s != nil && s.registry != nil {
-		if def, ok := s.registry.Lookup(id); ok && strings.TrimSpace(def.Name) != "" {
-			return strings.TrimSpace(def.Name)
-		}
-	}
-	return id
-}
-
-func (s *appActivityService) redact(text string) string {
+func (s *traceSummarizer) redact(text string) string {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
 		return ""
@@ -23302,109 +22653,7 @@ func (s *appActivityService) redact(text string) string {
 	if _, matched := secret.MatchSensitive(out, screen); matched {
 		return "[REDACTED]"
 	}
-	return truncateActivityUTF8(out, maxActivityTraceTextByte)
-}
-
-func (s *appActivityService) redactSnapshot(snap *cc.CommandCenterSnapshot) (steps []cc.RunStep, workers []cc.WorkerSummary, verification *cc.VerificationVerdict, pending *cc.PendingAction) {
-	if snap == nil {
-		return nil, nil, nil, nil
-	}
-	if len(snap.Steps) > 0 {
-		steps = make([]cc.RunStep, len(snap.Steps))
-		for i := range snap.Steps {
-			st := snap.Steps[i]
-			st.Title = s.redact(st.Title)
-			steps[i] = st
-		}
-	}
-	if len(snap.Workers) > 0 {
-		workers = make([]cc.WorkerSummary, len(snap.Workers))
-		for i := range snap.Workers {
-			w := snap.Workers[i]
-			w.ErrorMessage = s.redact(w.ErrorMessage)
-			workers[i] = w
-		}
-	}
-	if snap.Verification != nil {
-		v := *snap.Verification
-		v.Summary = s.redact(v.Summary)
-		if len(v.Findings) > 0 {
-			findings := make([]cc.VerificationFinding, len(v.Findings))
-			for i := range v.Findings {
-				f := v.Findings[i]
-				f.Location = s.redact(f.Location)
-				f.Issue = s.redact(f.Issue)
-				f.Suggestion = s.redact(f.Suggestion)
-				findings[i] = f
-			}
-			v.Findings = findings
-		}
-		verification = &v
-	}
-	if snap.PendingAction != nil {
-		pa := *snap.PendingAction
-		pa.Summary = s.redact(pa.Summary)
-		pending = &pa
-	}
-	return steps, workers, verification, pending
-}
-
-func (s *appActivityService) workerParentRunID(ctx context.Context, childID string) string {
-	if s == nil || s.centerMod == nil || s.centerMod.Manager() == nil || strings.TrimSpace(childID) == "" {
-		return ""
-	}
-	snaps, err := s.centerMod.Control().ListRuns(ctx, "", 100)
-	if err != nil {
-		return ""
-	}
-	for i := range snaps {
-		for j := range snaps[i].Workers {
-			if snaps[i].Workers[j].ChildID == childID {
-				return snaps[i].RunID
-			}
-		}
-	}
-	return ""
-}
-
-func (s *appActivityService) worktreeSummary(ctx context.Context, run *child.Run) *appchannel.ActivityWorktreeSummary {
-	if run == nil || strings.TrimSpace(run.WorktreeBranch) == "" {
-		return nil
-	}
-	summary := &appchannel.ActivityWorktreeSummary{
-		Branch:       run.WorktreeBranch,
-		HarvestState: "cleaned",
-	}
-	if strings.TrimSpace(run.WorkspaceRoot) == "" {
-		return summary
-	}
-	inspected, err := workspace.InspectWorktree(ctx, run.WorkspaceRoot, run.WorktreeBaseCommit)
-	if err != nil {
-		return summary
-	}
-	summary.CommitsAhead = inspected.CommitsAhead
-	summary.Dirty = inspected.Dirty
-	if inspected.CommitsAhead > 0 || inspected.Dirty {
-		if run.State == child.StatusSucceeded {
-			summary.HarvestState = "ready"
-		} else {
-			summary.HarvestState = "active"
-		}
-	} else {
-		summary.HarvestState = "clean"
-	}
-	return summary
-}
-
-func parseChildBudgetTokens(budgetJSON string) int64 {
-	if strings.TrimSpace(budgetJSON) == "" {
-		return 0
-	}
-	var b child.Budget
-	if json.Unmarshal([]byte(budgetJSON), &b) == nil && b.MaxTokens > 0 {
-		return b.MaxTokens
-	}
-	return 0
+	return truncateTraceUTF8(out, maxTraceTextBytes)
 }
 
 func isTerminalChildRunState(state string) bool {
@@ -23416,257 +22665,8 @@ func isTerminalChildRunState(state string) bool {
 	}
 }
 
-func (s *appActivityService) ListRuns(ctx context.Context, filter *appchannel.ActivityRunFilter) ([]appchannel.ActivityRunItem, error) {
-	if s == nil {
-		return nil, errors.New("activity service is not initialized")
-	}
-	if filter == nil {
-		return []appchannel.ActivityRunItem{}, nil
-	}
-	ownerID := strings.TrimSpace(filter.OwnerID)
-	if ownerID == "" {
-		return []appchannel.ActivityRunItem{}, nil
-	}
-	now := s.clock().UTC()
-	cutoff := now.Add(-activityTerminalWindow)
-	sessionFilter := strings.TrimSpace(filter.SessionID)
-	kindFilter := strings.ToLower(strings.TrimSpace(filter.Kind))
-	if kindFilter == "" {
-		kindFilter = "all"
-	}
-	limit := filter.Limit
-	if limit <= 0 || limit > 100 {
-		limit = 50
-	}
-
-	items := make([]appchannel.ActivityRunItem, 0)
-	workerChildRunIDs := map[string]string{}
-
-	if s.centerMod != nil && s.centerMod.Manager() != nil {
-		snaps, err := s.centerMod.Control().ListRuns(ctx, "", 100)
-		if err == nil {
-			for i := range snaps {
-				snap := &snaps[i]
-				if s.sessionOwner(ctx, snap.SessionID) != ownerID {
-					continue
-				}
-				for j := range snap.Workers {
-					if snap.Workers[j].ChildID != "" {
-						workerChildRunIDs[snap.Workers[j].ChildID] = snap.RunID
-					}
-				}
-				if kindFilter != "all" && kindFilter != "center" {
-					continue
-				}
-				if sessionFilter != "" && snap.SessionID != sessionFilter {
-					continue
-				}
-				if snap.State.IsTerminal() {
-					if !filter.IncludeTerminal || snap.UpdatedAt.Before(cutoff) {
-						continue
-					}
-				}
-				steps, workers, verification, pending := s.redactSnapshot(snap)
-				items = append(items, appchannel.ActivityRunItem{
-					Kind:            "center",
-					ID:              snap.RunID,
-					ParentSessionID: snap.SessionID,
-					Title:           s.redact(snap.Title),
-					State:           string(snap.State),
-					Focus:           s.redact(snap.Focus),
-					Background:      true,
-					TokensUsed:      snap.TokensUsed,
-					CostMicros:      snap.CostMicros,
-					Tainted:         snap.Tainted,
-					Steps:           steps,
-					Workers:         workers,
-					Verification:    verification,
-					PendingAction:   pending,
-					CreatedAt:       snap.UpdatedAt,
-					UpdatedAt:       snap.UpdatedAt,
-				})
-			}
-		}
-	}
-
-	if (kindFilter == "all" || kindFilter == "staff" || kindFilter == "child") && s.childMod != nil && s.childMod.Store() != nil {
-		var runs []child.Run
-		var err error
-		if sessionFilter != "" {
-			runs, err = s.childMod.Store().ListByParentSession(ctx, sessionFilter, "", 200)
-		} else {
-			runs, err = s.childMod.Store().List(ctx, "", 200)
-		}
-		if err == nil {
-			for i := range runs {
-				run := &runs[i]
-				if s.sessionOwner(ctx, run.ParentSessionID) != ownerID && s.sessionOwner(ctx, run.ChildSessionID) != ownerID {
-					continue
-				}
-				parentRunID := workerChildRunIDs[run.ID]
-				runKind := classifyChildRunKind(run, parentRunID, s.staffMod != nil)
-				if kindFilter == "staff" && runKind != "staff" && runKind != "child" {
-					continue
-				}
-				if kindFilter == "child" && runKind != "child" && runKind != "worker" {
-					continue
-				}
-				if isTerminalChildRunState(run.State) {
-					ts := run.UpdatedAt
-					if !run.CompletedAt.IsZero() {
-						ts = run.CompletedAt
-					}
-					if !filter.IncludeTerminal || ts.Before(cutoff) {
-						continue
-					}
-				}
-				var completedAt *time.Time
-				if !run.CompletedAt.IsZero() {
-					t := run.CompletedAt.UTC()
-					completedAt = &t
-				}
-				items = append(items, appchannel.ActivityRunItem{
-					Kind:            runKind,
-					ID:              run.ID,
-					ChildSessionID:  run.ChildSessionID,
-					ParentSessionID: run.ParentSessionID,
-					ParentTurnID:    run.ParentTurnID,
-					ParentRunID:     parentRunID,
-					AgentID:         run.AgentID,
-					Name:            s.agentDisplayName(run.AgentID),
-					TaskSummary:     s.redact(run.TaskSummary),
-					State:           run.State,
-					Background:      run.Background,
-					TokensUsed:      run.TokensUsed,
-					BudgetTokens:    parseChildBudgetTokens(run.BudgetJSON),
-					CostMicros:      run.CostMicros,
-					Tainted:         run.ParentTainted,
-					ErrorCode:       run.ErrorCode,
-					ErrorMessage:    s.redact(run.ErrorMessage),
-					FailedTool:      run.FailedTool,
-					WorktreeSummary: s.worktreeSummary(ctx, run),
-					CreatedAt:       run.CreatedAt,
-					UpdatedAt:       run.UpdatedAt,
-					CompletedAt:     completedAt,
-				})
-			}
-		}
-	}
-
-	slices.SortStableFunc(items, func(a, b appchannel.ActivityRunItem) int {
-		if a.UpdatedAt.After(b.UpdatedAt) {
-			return -1
-		}
-		if b.UpdatedAt.After(a.UpdatedAt) {
-			return 1
-		}
-		return 0
-	})
-	if len(items) > limit {
-		items = items[:limit]
-	}
-	return items, nil
-}
-
-func classifyChildRunKind(run *child.Run, parentRunID string, staffEnabled bool) string {
-	if parentRunID != "" {
-		return "worker"
-	}
-	if staffEnabled && run != nil && strings.TrimSpace(run.ParentAgentID) != "" && strings.TrimSpace(run.AgentID) != "" {
-		return "staff"
-	}
-	return "child"
-}
-
-func (s *appActivityService) GetTrace(ctx context.Context, ownerID, kind, id string, limit int) (appchannel.ActivityTraceResponse, bool, error) {
-	if s == nil {
-		return appchannel.ActivityTraceResponse{}, false, errors.New("activity service is not initialized")
-	}
-	if strings.TrimSpace(ownerID) == "" || strings.TrimSpace(id) == "" {
-		return appchannel.ActivityTraceResponse{}, false, nil
-	}
-	if limit <= 0 || limit > 200 {
-		limit = 50
-	}
-	if kind == "center" {
-		if s.centerMod == nil || s.centerMod.Manager() == nil {
-			return appchannel.ActivityTraceResponse{}, false, nil
-		}
-		snap, err := s.centerMod.Control().GetSnapshot(ctx, id, false)
-		if err != nil {
-			if fault.HasCode(err, commandcenter.ErrorCodeRunNotFound) {
-				return appchannel.ActivityTraceResponse{}, false, nil
-			}
-			return appchannel.ActivityTraceResponse{}, false, err
-		}
-		if snap == nil {
-			return appchannel.ActivityTraceResponse{}, false, nil
-		}
-		if s.sessionOwner(ctx, snap.SessionID) != ownerID {
-			return appchannel.ActivityTraceResponse{}, false, nil
-		}
-		sinceSeq := max(int64(0), snap.LastSeq-int64(limit))
-		msgs, _ := s.centerMod.Control().ListMessages(ctx, id, sinceSeq, limit)
-		redactedMsgs := make([]cc.BoardMessage, 0, len(msgs))
-		for i := range msgs {
-			m := msgs[i]
-			m.Body = s.redact(m.Body)
-			redactedMsgs = append(redactedMsgs, m)
-		}
-		return appchannel.ActivityTraceResponse{
-			Kind:            "center",
-			ID:              snap.RunID,
-			ParentSessionID: snap.SessionID,
-			State:           string(snap.State),
-			Events:          []appchannel.ActivityTraceEvent{},
-			BoardMessages:   redactedMsgs,
-		}, true, nil
-	}
-
-	if s.childMod == nil || s.childMod.Store() == nil {
-		return appchannel.ActivityTraceResponse{}, false, nil
-	}
-	run, found, err := s.childMod.Store().GetRun(ctx, id)
-	if err != nil || !found {
-		return appchannel.ActivityTraceResponse{}, false, err
-	}
-	if s.sessionOwner(ctx, run.ParentSessionID) != ownerID && s.sessionOwner(ctx, run.ChildSessionID) != ownerID {
-		return appchannel.ActivityTraceResponse{}, false, nil
-	}
-
-	traceEvents := []appchannel.ActivityTraceEvent{}
-	if s.sessions != nil && strings.TrimSpace(run.ChildSessionID) != "" {
-		var afterSeq uint64
-		if s.turnStore != nil {
-			if latestSeq, seqErr := s.turnStore.LatestSessionSequence(ctx, run.ChildSessionID); seqErr == nil && latestSeq > uint64(limit) {
-				afterSeq = latestSeq - uint64(limit)
-			}
-		}
-		rawEvents, evErr := s.sessions.ListEvents(ctx, run.ChildSessionID, afterSeq, limit)
-		if evErr == nil {
-			traceEvents = make([]appchannel.ActivityTraceEvent, 0, len(rawEvents))
-			for i := range rawEvents {
-				traceEvents = append(traceEvents, s.summarizeTraceEvent(&rawEvents[i]))
-			}
-		}
-	}
-
-	return appchannel.ActivityTraceResponse{
-		Kind:            kind,
-		ID:              run.ID,
-		ChildSessionID:  run.ChildSessionID,
-		ParentSessionID: run.ParentSessionID,
-		State:           run.State,
-		ErrorCode:       run.ErrorCode,
-		ErrorMessage:    s.redact(run.ErrorMessage),
-		FailedTool:      run.FailedTool,
-		WorktreeSummary: s.worktreeSummary(ctx, &run),
-		Events:          traceEvents,
-	}, true, nil
-}
-
-func (s *appActivityService) summarizeTraceEvent(ev *turn.Event) appchannel.ActivityTraceEvent {
-	out := appchannel.ActivityTraceEvent{
+func (s *traceSummarizer) summarizeTraceEvent(ev *turn.Event) appchannel.TeamTraceEvent {
+	out := appchannel.TeamTraceEvent{
 		Sequence:  ev.Sequence,
 		Kind:      ev.Kind,
 		Untrusted: true,
@@ -23747,7 +22747,7 @@ func traceToolResponseIsError(resp map[string]any) bool {
 	return false
 }
 
-func truncateActivityUTF8(s string, maxBytes int) string {
+func truncateTraceUTF8(s string, maxBytes int) string {
 	if maxBytes <= 0 || len(s) <= maxBytes {
 		return s
 	}
@@ -23894,234 +22894,108 @@ func (a *appStaffClarificationAdapter) AnswerForOwner(ctx context.Context, owner
 	return a.toItem(ctx, &rec), nil
 }
 
-type appActivityBridge struct {
-	svc      *appActivityService
-	emitter  *appchannel.ActivityEmitter
+// childNotifyBridge tells the owner about background work that no group reports
+// on, and about a worker's open question.
+type childNotifyBridge struct {
+	sessions turnstore.SessionService
+	childMod *child.Module
+	staffMod *staff.Module
 	notifier *ownerNotifier
 
 	mu     sync.Mutex
 	unsubs []func()
-	closed bool
 }
 
-func newAppActivityBridge(
-	svc *appActivityService,
-	emitter *appchannel.ActivityEmitter,
-	notifier *ownerNotifier,
-) *appActivityBridge {
-	b := &appActivityBridge{
-		svc:      svc,
-		emitter:  emitter,
-		notifier: notifier,
-	}
-	if svc == nil || emitter == nil {
+func newChildNotifyBridge(sessions turnstore.SessionService, childMod *child.Module, staffMod *staff.Module, notifier *ownerNotifier) *childNotifyBridge {
+	b := &childNotifyBridge{sessions: sessions, childMod: childMod, staffMod: staffMod, notifier: notifier}
+	if sessions == nil || notifier == nil {
 		return b
 	}
-	if svc.childMod != nil && svc.childMod.ActivityBus() != nil {
-		unsub := svc.childMod.ActivityBus().Subscribe(func(ev child.ActivityEvent) {
-			if ev.Progress {
-				b.onChildProgress(ev.ChildID, ev.FocusTool, ev.TokensUsed, ev.CostMicros)
-			} else {
-				b.onChildStateChange(ev.ChildID, ev.State)
+	if childMod != nil && childMod.Store() != nil && childMod.ActivityBus() != nil {
+		b.unsubs = append(b.unsubs, childMod.ActivityBus().Subscribe(func(ev child.ActivityEvent) {
+			if !ev.Progress {
+				b.onChildState(ev.ChildID)
 			}
-		})
-		b.unsubs = append(b.unsubs, unsub)
+		}))
 	}
-	if svc.staffMod != nil && svc.staffMod.Clarifications() != nil && svc.staffMod.Clarifications().Bus() != nil {
-		unsub := svc.staffMod.Clarifications().Bus().SubscribeLifecycle(b.onStaffClarificationLifecycle)
-		b.unsubs = append(b.unsubs, unsub)
-	}
-	if svc.centerMod != nil && svc.centerMod.Manager() != nil {
-		unsub := svc.centerMod.Control().Subscribe("", b)
-		b.unsubs = append(b.unsubs, unsub)
+	if staffMod != nil && staffMod.Clarifications() != nil && staffMod.Clarifications().Bus() != nil {
+		b.unsubs = append(b.unsubs, staffMod.Clarifications().Bus().SubscribeLifecycle(b.onClarification))
 	}
 	return b
 }
 
-func (b *appActivityBridge) Close() {
-	if b == nil {
-		return
-	}
+func (b *childNotifyBridge) Close() {
 	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
-		return
-	}
-	b.closed = true
 	unsubs := b.unsubs
 	b.unsubs = nil
 	b.mu.Unlock()
-
-	for _, fn := range unsubs {
-		if fn != nil {
-			fn()
-		}
-	}
-	if b.emitter != nil {
-		b.emitter.Close()
+	for _, unsubscribe := range unsubs {
+		unsubscribe()
 	}
 }
 
-func (b *appActivityBridge) onChildStateChange(childID, _ string) {
-	b.emitChild(childID, "", -1, -1, true)
-}
-
-func (b *appActivityBridge) onChildProgress(childID, focusTool string, tokensUsed, costMicros int64) {
-	b.emitChild(childID, focusTool, tokensUsed, costMicros, false)
-}
-
-func (b *appActivityBridge) emitChild(childID, focusTool string, overrideTokens, overrideCost int64, immediate bool) {
-	if b == nil || b.svc == nil || b.svc.childMod == nil || b.svc.childMod.Store() == nil || b.emitter == nil {
-		return
+func (b *childNotifyBridge) sessionOwner(ctx context.Context, sessionID string) string {
+	if strings.TrimSpace(sessionID) == "" {
+		return ""
 	}
+	sess, err := b.sessions.Get(ctx, strings.TrimSpace(sessionID))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(sess.OwnerID)
+}
+
+func (b *childNotifyBridge) onChildState(childID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-
-	run, found, err := b.svc.childMod.Store().GetRun(ctx, childID)
-	if err != nil || !found {
+	run, found, err := b.childMod.Store().GetRun(ctx, childID)
+	if err != nil || !found || run.GroupBound {
 		return
 	}
-	ownerID := b.svc.sessionOwner(ctx, run.ParentSessionID)
-	if ownerID == "" {
-		ownerID = b.svc.sessionOwner(ctx, run.ChildSessionID)
-	}
+	ownerID := cmp.Or(b.sessionOwner(ctx, run.ParentSessionID), b.sessionOwner(ctx, run.ChildSessionID))
 	if ownerID == "" {
 		return
 	}
-	tokens := run.TokensUsed
-	if overrideTokens >= 0 {
-		tokens = overrideTokens
+	kind := "child"
+	if b.staffMod != nil && strings.TrimSpace(run.ParentAgentID) != "" && strings.TrimSpace(run.AgentID) != "" {
+		kind = "staff"
 	}
-	cost := run.CostMicros
-	if overrideCost >= 0 {
-		cost = overrideCost
-	}
-	parentRunID := b.svc.workerParentRunID(ctx, run.ID)
-	kind := classifyChildRunKind(&run, parentRunID, b.svc.staffMod != nil)
-	wt := b.svc.worktreeSummary(ctx, &run)
-
-	b.emitter.PublishChildUpdated(ownerID, &appchannel.ActivityChildUpdatedPayload{
-		ChildID:         run.ID,
-		ChildSessionID:  run.ChildSessionID,
-		ParentSessionID: run.ParentSessionID,
-		ParentTurnID:    run.ParentTurnID,
-		Kind:            kind,
-		AgentID:         run.AgentID,
-		Name:            b.svc.agentDisplayName(run.AgentID),
-		TaskSummary:     b.svc.redact(run.TaskSummary),
-		State:           run.State,
-		Background:      run.Background,
-		FocusTool:       focusTool,
-		TokensUsed:      tokens,
-		BudgetTokens:    parseChildBudgetTokens(run.BudgetJSON),
-		CostMicros:      cost,
-		Tainted:         run.ParentTainted,
-		ErrorCode:       run.ErrorCode,
-		ErrorMessage:    b.svc.redact(run.ErrorMessage),
-		FailedTool:      run.FailedTool,
-		WorktreeSummary: wt,
-		UpdatedAt:       b.svc.clock().UTC(),
-	}, immediate)
-
-	if b.notifier != nil && immediate && !run.GroupBound {
-		switch run.State {
-		case child.StatusFailed, child.StatusDeadline, child.StatusInterrupted:
-			if run.Background {
-				_ = b.notifier.NotifyBackgroundWorkFailed(ctx, ownerID, &run, kind)
-			}
-		case child.StatusSucceeded:
-			if wt != nil && (wt.CommitsAhead > 0 || wt.Dirty) {
-				hasParentWakeup := !run.SuppressCompletionWakeup && strings.TrimSpace(run.ParentSessionID) != ""
-				if !hasParentWakeup {
-					_ = b.notifier.NotifyWorkChangesReady(ctx, ownerID, &run, kind)
-				}
-			}
+	switch run.State {
+	case child.StatusFailed, child.StatusDeadline, child.StatusInterrupted:
+		if run.Background {
+			_ = b.notifier.NotifyBackgroundWorkFailed(ctx, ownerID, &run, kind)
+		}
+	case child.StatusSucceeded:
+		reported := !run.SuppressCompletionWakeup && strings.TrimSpace(run.ParentSessionID) != ""
+		if !reported && hasWorktreeChanges(ctx, &run) {
+			_ = b.notifier.NotifyWorkChangesReady(ctx, ownerID, &run, kind)
 		}
 	}
 }
 
-func (b *appActivityBridge) onStaffClarificationLifecycle(rec *staff.ClarificationRecord) {
-	if b == nil || b.svc == nil || b.emitter == nil || rec == nil || strings.TrimSpace(rec.TokenID) == "" {
+func hasWorktreeChanges(ctx context.Context, run *child.Run) bool {
+	if strings.TrimSpace(run.WorktreeBranch) == "" || strings.TrimSpace(run.WorkspaceRoot) == "" {
+		return false
+	}
+	inspected, err := workspace.InspectWorktree(ctx, run.WorkspaceRoot, run.WorktreeBaseCommit)
+	return err == nil && (inspected.CommitsAhead > 0 || inspected.Dirty)
+}
+
+func (b *childNotifyBridge) onClarification(rec *staff.ClarificationRecord) {
+	if rec == nil || strings.TrimSpace(rec.TokenID) == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-
-	ownerID := b.svc.sessionOwner(ctx, rec.ParentSessionID)
+	ownerID := b.sessionOwner(ctx, rec.ParentSessionID)
 	if ownerID == "" {
-		return
-	}
-	b.emitter.PublishStaffClarification(ownerID, &appchannel.ActivityStaffClarificationPayload{
-		TokenID:         rec.TokenID,
-		ChildID:         rec.ChildID,
-		ParentSessionID: rec.ParentSessionID,
-		SpecialistID:    rec.SpecialistAgentID,
-		SpecialistName:  b.svc.agentDisplayName(rec.SpecialistAgentID),
-		Question:        b.svc.redact(rec.Question),
-		ContextSummary:  b.svc.redact(rec.ContextSummary),
-		ExpiresAt:       rec.ExpiresAt,
-		State:           rec.State,
-	})
-	if b.notifier == nil {
 		return
 	}
 	if rec.State == staff.ClarificationStatePending {
 		_ = b.notifier.NotifyStaffClarification(ctx, ownerID, rec, "")
-	} else {
-		_ = b.notifier.ResolveRef(ctx, ownerID, appdevice.PushEventClarification, rec.TokenID)
-	}
-}
-
-func (b *appActivityBridge) OnSnapshot(ctx context.Context, snap *cc.CommandCenterSnapshot) {
-	if b == nil || b.svc == nil || b.emitter == nil || snap == nil {
 		return
 	}
-	ownerID := b.svc.sessionOwner(ctx, snap.SessionID)
-	if ownerID == "" {
-		return
-	}
-	steps, workers, verification, pending := b.svc.redactSnapshot(snap)
-	b.emitter.PublishCenterSnapshot(ownerID, &appchannel.ActivityCenterSnapshotPayload{
-		RunID:           snap.RunID,
-		ParentSessionID: snap.SessionID,
-		Title:           b.svc.redact(snap.Title),
-		State:           snap.State,
-		Focus:           b.svc.redact(snap.Focus),
-		Tainted:         snap.Tainted,
-		Steps:           steps,
-		Workers:         workers,
-		Verification:    verification,
-		PendingAction:   pending,
-		LastSeq:         snap.LastSeq,
-		TokensUsed:      snap.TokensUsed,
-		CostMicros:      snap.CostMicros,
-		UpdatedAt:       snap.UpdatedAt,
-	}, false)
-}
-
-func (b *appActivityBridge) OnBoardMessage(ctx context.Context, msg *cc.BoardMessage) {
-	if b == nil || b.svc == nil || b.emitter == nil || msg == nil {
-		return
-	}
-	var ownerID string
-	if b.svc.centerMod != nil && b.svc.centerMod.Manager() != nil {
-		if snap, err := b.svc.centerMod.Control().GetSnapshot(ctx, msg.RunID, false); err == nil && snap != nil {
-			ownerID = b.svc.sessionOwner(ctx, snap.SessionID)
-		}
-	}
-	if ownerID == "" {
-		return
-	}
-	b.emitter.PublishCenterMessage(ownerID, &appchannel.ActivityCenterMessagePayload{
-		RunID:      msg.RunID,
-		Seq:        msg.Seq,
-		Sender:     msg.SenderName,
-		SenderRole: msg.SenderRole,
-		Recipients: msg.Mentions,
-		Body:       b.svc.redact(msg.Body),
-		Tainted:    msg.Tainted,
-		CreatedAt:  msg.CreatedAt,
-	})
+	_ = b.notifier.ResolveRef(ctx, ownerID, appdevice.PushEventClarification, rec.TokenID)
 }
 
 type liveConfigReloadHook struct {
@@ -25239,6 +24113,7 @@ func applyStartupConfigOverlay(ctx context.Context, loaded *appconfig.LoadResult
 		return noop, fmt.Errorf("resolve capabilities after startup config overlay revision %d: %w", rev.Revision, capErr)
 	}
 	loaded.Config = eff.Config
+	loaded.Retired = eff.Retired
 	loaded.CapabilityReport = report
 	loaded.CapabilityStateError = stateErr
 	return cleanup, nil
@@ -25317,6 +24192,7 @@ func applyReadOnlyConfigOverlay(ctx context.Context, loaded *appconfig.LoadResul
 		loaded.CapabilityStateError = stateErr
 	}
 	loaded.Config = eff.Config
+	loaded.Retired = eff.Retired
 	return cleanup
 }
 
@@ -33659,8 +32535,8 @@ func (s *appTeamService) GetGroup(ctx context.Context, ownerID, groupID string) 
 	return built, true, nil
 }
 
-func (s *appTeamService) childTraceEvents(ctx context.Context, childSessionID string, limit int) []appchannel.ActivityTraceEvent {
-	traceEvents := []appchannel.ActivityTraceEvent{}
+func (s *appTeamService) childTraceEvents(ctx context.Context, childSessionID string, limit int) []appchannel.TeamTraceEvent {
+	traceEvents := []appchannel.TeamTraceEvent{}
 	if s.sessions == nil || strings.TrimSpace(childSessionID) == "" {
 		return traceEvents
 	}
@@ -33677,8 +32553,8 @@ func (s *appTeamService) childTraceEvents(ctx context.Context, childSessionID st
 	if evErr != nil {
 		return traceEvents
 	}
-	summarizer := &appActivityService{vault: s.vault}
-	traceEvents = make([]appchannel.ActivityTraceEvent, 0, len(rawEvents))
+	summarizer := &traceSummarizer{vault: s.vault}
+	traceEvents = make([]appchannel.TeamTraceEvent, 0, len(rawEvents))
 	for i := range rawEvents {
 		traceEvents = append(traceEvents, summarizer.summarizeTraceEvent(&rawEvents[i]))
 	}

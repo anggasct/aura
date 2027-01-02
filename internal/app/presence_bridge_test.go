@@ -63,7 +63,7 @@ func (s *stubPresenceChannel) PresenceEnded(_ context.Context, turnID string, _ 
 func TestCommandCenterPresenceBridgeRoutesSnapshotsToActiveTurn(t *testing.T) {
 	t.Parallel()
 	inner := &stubPresenceChannel{name: "telegram"}
-	bridge := newCommandCenterPresenceBridge()
+	bridge := newTeamPresenceBridge()
 	wrapped := bridge.WrapChannels([]runtimechannelhost.ChannelPort{inner})
 	if len(wrapped) != 1 {
 		t.Fatalf("len(wrapped) = %d, want 1", len(wrapped))
@@ -116,7 +116,7 @@ func TestCommandCenterPresenceBridgeRoutesSnapshotsToActiveTurn(t *testing.T) {
 func TestCommandCenterPresenceBridgeConcurrentEndPreventsZombieUpdates(t *testing.T) {
 	t.Parallel()
 	inner := &stubPresenceChannel{name: "telegram"}
-	bridge := newCommandCenterPresenceBridge()
+	bridge := newTeamPresenceBridge()
 	wrapped := bridge.WrapChannels([]runtimechannelhost.ChannelPort{inner})
 	presence, ok := wrapped[0].(runtimechannelhost.PresencePort)
 	if !ok {

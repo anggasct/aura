@@ -98,7 +98,7 @@ func ValidateAndClassifyPatchWithBaselines(current *EffectiveConfig, patch, doma
 		return nil, err
 	}
 	sanitizedPatch := cloneAnyMap(patch)
-	configcontrol.StripDeprecatedConfigFields(sanitizedPatch)
+	_ = configcontrol.StripDeprecatedConfigFields(sanitizedPatch)
 
 	plan := &PatchPlan{
 		Valid:                true,

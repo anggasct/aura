@@ -110,7 +110,6 @@ const (
 	MessageCommandSummaryCanvas        = "command_summary_canvas"
 	MessageCommandSummaryViews         = "command_summary_views"
 	MessageCommandSummaryImages        = "command_summary_images"
-	MessageCommandSummaryCenter        = "command_summary_center"
 	MessageCommandSummaryChildren      = "command_summary_children"
 	MessageCommandSummaryStaff         = "command_summary_staff"
 	MessageCommandSummaryEffects       = "command_summary_effects"
@@ -331,7 +330,6 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryCanvas:        "Present, update, list, and dismiss native interactive canvas panels",
 		MessageCommandSummaryViews:         "Keep, inspect, renew, and manage saved views",
 		MessageCommandSummaryImages:        "Generate, edit, list, and inspect AI-generated image artifacts",
-		MessageCommandSummaryCenter:        "Inspect, steer, and cancel Command Center runs",
 		MessageCommandSummaryChildren:      "Inspect and manage durable child agent runs",
 		MessageCommandSummaryStaff:         "Delegate tasks to specialist personas and manage clarifications",
 		MessageCommandSummaryEffects:       "Inspect and resolve durable external effects",
@@ -494,7 +492,6 @@ var messageBundles = map[string]map[string]string{
 		MessageCommandSummaryCanvas:        "Tampilkan, perbarui, lihat, dan tutup panel kanvas interaktif native",
 		MessageCommandSummaryViews:         "Simpan, periksa, perbarui, dan kelola tampilan tersimpan",
 		MessageCommandSummaryImages:        "Buat, edit, lihat daftar, dan periksa artefak gambar buatan AI",
-		MessageCommandSummaryCenter:        "Periksa, arahkan, dan batalkan run Command Center",
 		MessageCommandSummaryChildren:      "Periksa dan kelola run child agent",
 		MessageCommandSummaryStaff:         "Delegasikan tugas ke persona spesialis dan kelola klarifikasi",
 		MessageCommandSummaryEffects:       "Periksa dan selesaikan efek eksternal",

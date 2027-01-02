@@ -70,7 +70,7 @@ func IsNodeLocalPath(dotPath string) bool {
 		section = head
 	}
 	switch section {
-	case "agents", "bindings", "staff", "children", "command_center",
+	case "agents", "bindings", "staff", "children",
 		"models", "model_routes", "usage",
 		"owner", "memory", "profile", "context", "knowledge", "plan", "limitations", "skills",
 		"broadcast", "scheduler", "proactive", "goals",
@@ -85,17 +85,20 @@ func IsNodeLocalPath(dotPath string) bool {
 	}
 }
 
-func StripDeprecatedConfigFields(root map[string]any) {
+// StripDeprecatedConfigFields removes settings that no longer exist and returns
+// those the owner should hear about.
+func StripDeprecatedConfigFields(root map[string]any) []RetiredSetting {
 	if root == nil {
-		return
+		return nil
 	}
+	retired := stripRetiredSettings(root)
 	channels, ok := root["channels"].(map[string]any)
 	if !ok {
-		return
+		return retired
 	}
 	appCfg, ok := channels["app"].(map[string]any)
 	if !ok {
-		return
+		return retired
 	}
 	if relay, ok := appCfg["relay"].(map[string]any); ok {
 		delete(relay, "allowed_public_relay")
@@ -103,6 +106,7 @@ func StripDeprecatedConfigFields(root map[string]any) {
 	if push, ok := appCfg["push"].(map[string]any); ok {
 		delete(push, "unifiedpush")
 	}
+	return retired
 }
 
 func ValidateGlobalPatchMap(patch map[string]any, secretScopeLookup SecretScopeLookup) error {

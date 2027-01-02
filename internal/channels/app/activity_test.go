@@ -154,7 +154,7 @@ func TestActivityEndpointsStaffClarificationBridgeAndWSGating(t *testing.T) {
 				ID:        "ch-1",
 				State:     "failed",
 				ErrorCode: "budget_exceeded",
-				Events:    []appchannel.ActivityTraceEvent{{Sequence: 1, Kind: "message", Summary: "search step", Untrusted: true, CreatedAt: now}},
+				Events:    []appchannel.TeamTraceEvent{{Sequence: 1, Kind: "message", Summary: "search step", Untrusted: true, CreatedAt: now}},
 			},
 		},
 	}
